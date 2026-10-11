@@ -1,0 +1,21 @@
+# AI-DLC project settings — sonduit
+# Docs: https://ai-dlc.dev/docs/concepts/
+
+default_passes: [dev]
+
+git:
+  change_strategy: intent
+  auto_merge: true
+  auto_squash: false
+
+gates:
+  - name: tests
+    command: "cd backend && uv run pytest -q"
+    event: Stop
+    enabled: true
+  - name: lint
+    command: "cd backend && uv run ruff check ."
+    enabled: true
+  - name: format-check
+    command: "cd backend && uv run ruff format --check ."
+    enabled: true
