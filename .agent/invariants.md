@@ -29,6 +29,7 @@ surface it, do not silently pick a side.
 | 17 | One shared aiosqlite connection is the single writer and reader | data layer |
 | 18 | MA is reached only through its command API; env config `MA_BASE_URL`/`MA_ACCESS_TOKEN`/`MA_STREAM_BASE_URL` | architecture |
 | 19 | Provider scope: `provider_config` tracks exactly the active MA music providers; missing row ⇒ in scope; enforced in browse/search | architecture |
+| 20 | HA app options are consumed by the app itself: the image entrypoint (`app/ha_options.py`) reads `/data/options.json` and applies non-empty options to the environment before execing uvicorn | architecture |
 
 ## Data layer
 
@@ -172,6 +173,28 @@ gone providers keeps the table answerable ("which providers do we pull
 from") and prevents a stale disabled flag on a vanished provider.
 Startup reconcile failure only logs (unit 03 criterion 6: an unreachable
 MA must never block app start).
+
+**20. HA app options are consumed by the app itself.** The image CMD runs
+the entrypoint `app/ha_options.py` (`uv run --frozen python -m
+app.ha_options`): it reads `/data/options.json` — the file the Supervisor
+writes the configured options to — and applies every non-blank string
+option to the environment under its own name, then `execv`s uvicorn in
+the exact form the image was verified with (unit 01 report:
+`uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8099`).
+The Supervisor does **not** inject app options into the container's
+environment; the HA developer docs describe the app's own script parsing
+`/data/options.json` (developers.home-assistant.io/docs/apps/configuration,
+"App script"; tutorial "Bonus: Working with app options"). A missing file
+(dev host), an empty/blank/non-string value, or a malformed file leaves
+the environment untouched — the plain env-var configuration (invariants
+15/18) stays the fallback, and a broken options file never blocks app
+start (unit 03 criterion 6 shape).
+WHY: unit 04's "HA app options" deliverable (Settings → Apps → Sonduit)
+was dead configuration without a consumer — the first round-1 review
+finding F1 (major, fact). The entrypoint indirection looks removable
+("just run uvicorn"); it is not — reverting the CMD to bare uvicorn
+silently drops the options consumer (the pinning tests in
+`tests/test_app_packaging.py` exist to make that loud).
 
 ## Stack
 

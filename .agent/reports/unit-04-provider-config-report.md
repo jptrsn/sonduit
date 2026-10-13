@@ -103,11 +103,16 @@ API surface (step 2, commit `0a90cff`; gates green at that commit):
   manual (human) verification per the tests-only device policy
   (2026-10-12); the `options`/`schema` block is declarative packaging
   metadata that no test exercises.
-- The real Supervisor's options→environment injection into a
-  Docker-image app: verified against the HA developer docs (docs-mcp),
-  not a live Supervisor. If the mechanism differs in practice, the
-  options UI would write `/data/options.json` without the app reading
-  it — the plain env path (documented defaults) remains the fallback.
+- The image entrypoint running under a real Supervisor (`docker build` /
+  `docker compose up` / app install executing the entrypoint CMD): manual
+  (human) verification per the tests-only device policy (2026-10-12).
+  CORRECTED in review round 1 (F1): the HA developer docs do **not**
+  document Supervisor auto-injection of options into the environment —
+  the app now consumes `/data/options.json` itself (`app/ha_options.py`,
+  invariant 20); the pure bridge logic is covered by
+  `tests/test_ha_options.py` and the CMD form by
+  `tests/test_app_packaging.py`. The plain env path (invariants 15/18)
+  remains the fallback.
 - A real Music Assistant instance: every MA response in this run is
   fixture data shaped against the MA 2.10.6 source (invariant 18); no
   live MA was contacted. Fixture drift is the residual risk; the exact
@@ -218,3 +223,97 @@ All checks passed!
   app options
 
 No dependency change: `backend/pyproject.toml` and `uv.lock` untouched.
+
+## Review round 1
+
+- FINDING F1 (major, fact — "options are injected into the app's
+  environment under its name" in `app/config.yaml:22-25` and
+  `app/long_description.md:18-19`, with no consumer in the repo):
+  **fixed** (commit `20ae289`). Implemented the bridge the HA developer
+  docs actually document (developers.home-assistant.io/docs/apps/
+  configuration, "App script": "/data/options.json contains the user
+  configuration... You can use Bashio to parse this data"; tutorial
+  "Bonus: Working with app options": the app's own run script consumes
+  the file) rather than the claimed Supervisor-side auto-injection.
+  New `backend/app/ha_options.py`: `apply_options_file()` (pure — only
+  non-blank string option values are exported to the environment under
+  their own name; an absent or malformed file, a non-object payload, and
+  empty/blank/non-string values leave the environment untouched) plus a
+  `main()` entrypoint that applies `/data/options.json` to `os.environ`
+  (logs option names only — the token value is never logged) and
+  `execv`s uvicorn in the exact form the image was verified with
+  (unit 01: `uvicorn app.main:create_app --factory --host 0.0.0.0
+  --port 8099`). `app/Dockerfile` CMD is now
+  `["uv", "run", "--frozen", "python", "-m", "app.ha_options"]`
+  (HEALTHCHECK, EXPOSE, and the `sonduit` non-root USER untouched);
+  both doc claims now describe the actual mechanism. Packaging pins
+  added so a CMD "simplification" cannot silently drop the consumer:
+  `test_dockerfile_cmd_runs_the_options_bridge_entrypoint` and
+  `test_entrypoint_execs_the_verified_uvicorn_form`
+  (`tests/test_app_packaging.py`). Invariant 20 records the mechanism
+  and the WHY. Dev-host behaviour is unchanged: no `/data/options.json`
+  → no-op → plain env vars (invariants 15/18). Container verification
+  of the new CMD remains manual (tests-only policy); the bridge logic
+  and the exec chain are observed below.
+- GATES re-run tails (final tree at `20ae289`):
+  - `uv run pytest -q`:
+    ```
+    ..................................                                       [100%]
+    =============================== warnings summary ===============================
+    .venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+      /Users/oblivious/Documents/sonduit/backend/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+        from starlette.testclient import TestClient as TestClient  # noqa
+
+    -- Docs: https://docs.pytest.org/en/stable/how-to/capture/warnings.html
+    106 passed, 1 warning in 0.55s
+    ```
+  - `uv run ruff check .`:
+    ```
+    All checks passed!
+    ```
+  - `uv run ruff format --check .`:
+    ```
+    36 files already formatted
+    ```
+  (The single pytest warning is the pre-existing starlette TestClient
+  deprecation, unchanged from U1–U4.)
+- OBSERVED additions (behaviour changed — the image entrypoint is new):
+  - `test_missing_options_file_leaves_environment_untouched` → options
+    file absent (the dev-host shape: the host has no `/data`) → applied
+    mapping `{}` and the environment byte-identical — the bridge is a
+    no-op without `/data/options.json`.
+  - `test_non_blank_options_override_existing_environment` → file with
+    `MA_BASE_URL`/`MA_ACCESS_TOKEN`/`SONDUIT_DATA_DIR` → all three
+    exported under their own names and the pre-set `MA_BASE_URL` env
+    value overridden — the finding's failure scenario (options UI sets
+    `MA_BASE_URL`/token → backend actually sees it) is closed.
+  - `test_empty_option_leaves_existing_environment_untouched` +
+    `test_blank_option_leaves_existing_environment_untouched` → `""`
+    and `"   "` option values → the existing env value is preserved
+    (clearing an option in the UI falls back to the env default).
+  - `test_non_string_option_values_are_skipped` → a numeric option
+    value is not coerced onto the environment; the string sibling is
+    still applied.
+  - `test_malformed_json_leaves_environment_untouched` +
+    `test_non_object_json_leaves_environment_untouched` → `"not json {"`
+    and a top-level JSON array → no exception, environment untouched
+    (a corrupt options file never blocks app start — unit 03
+    criterion 6 shape).
+  - `test_main_applies_options_then_execs_the_verified_uvicorn_form` →
+    `main(tmp options file)` applies the file to `os.environ` and calls
+    `execv(sys.executable, [sys.executable, "-m", "uvicorn",
+    "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port",
+    "8099"])` — the unit-01-verified form, unchanged.
+  - Live host run of the new CMD form (`SONDUIT_DATA_DIR=<tmpdir> uv
+    run --frozen python -m app.ha_options`, dev host has no `/data`):
+    the entrypoint exec'd uvicorn; `GET /api/health` →
+    `{"status":"ok","db":"ok"}` on both the bare and the
+    `X-Ingress-Path: /sonduit`-prefixed path (invariants 10/14 still
+    hold under the new entrypoint); the startup log shows the expected
+    `provider scope reconcile failed at startup: could not reach MA`
+    (no live MA on the dev host) with the app still serving.
+  - `test_dockerfile_cmd_runs_the_options_bridge_entrypoint` → the
+    Dockerfile CMD parses to exactly
+    `["uv", "run", "--frozen", "python", "-m", "app.ha_options"]`;
+    `test_entrypoint_execs_the_verified_uvicorn_form` →
+    `UVICORN_ARGS` equals the unit-01-verified uvicorn form.
