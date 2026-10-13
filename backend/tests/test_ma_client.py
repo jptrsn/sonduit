@@ -187,7 +187,7 @@ async def test_search_honors_provider_filter() -> None:
     mock = MockMA(search_results=SEARCH_SPOTIFY_ONLY)
     client = mock.client()
     try:
-        results = await client.search("get lucky", provider=SPOTIFY)
+        results = await client.search("get lucky", providers=[SPOTIFY])
         assert all(r.provider == SPOTIFY for r in results)
         _, body = mock.requests[0]
         assert body["command"] == "music/search"

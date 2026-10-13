@@ -28,12 +28,14 @@ def test_api_list_providers(ma_app) -> None:
     providers = response.json()
     assert [p["provider_id"] for p in providers] == [LOCAL, SPOTIFY, "tidal--t"]
     local = next(p for p in providers if p["provider_id"] == LOCAL)
+    # Unit 04: the response gains the install's scope flag.
     assert local == {
         "provider_id": LOCAL,
         "domain": "filesystem",
         "name": "Local Files",
         "type": "music",
         "active": True,
+        "in_scope": True,
     }
 
 
@@ -52,7 +54,9 @@ def test_api_browse_provider_top_level(ma_app) -> None:
     assert response.status_code == 200
     items = response.json()
     assert any(i["is_folder"] and i["path"] == f"{LOCAL}://Music" for i in items)
-    _, body = mock.requests[0]
+    # The endpoint's own call is the last one recorded (startup reconcile
+    # issues a leading `providers` call).
+    _, body = mock.requests[-1]
     assert body["command"] == "music/browse"
     assert body["args"] == {"path": f"{LOCAL}://"}
 
@@ -76,6 +80,11 @@ def test_api_search_combined_and_filtered(ma_app) -> None:
     assert response.status_code == 200
     results = response.json()
     assert {r["provider"] for r in results} == {LOCAL, SPOTIFY}
+    # Unit 04: the unfiltered search is restricted to the in-scope set
+    # (here: both active providers, seeded enabled at start).
+    _, body = mock.requests[-1]
+    assert body["command"] == "music/search"
+    assert body["args"]["providers"] == [LOCAL, SPOTIFY]
     # The provider filter passes through to MA.
     client.get("/api/search", params={"q": "midnight", "provider": SPOTIFY})
     _, body = mock.requests[-1]
@@ -91,7 +100,9 @@ def test_api_stream_url(ma_app) -> None:
     stream = response.json()
     assert stream["stream_url"] == "http://ma.test:2291/preview?token=eyJ-preview.abc123"
     assert stream["uri"] == f"{LOCAL}://track/f-1"
-    _, body = mock.requests[0]
+    # The endpoint's own call is the last one recorded (startup reconcile
+    # issues a leading `providers` call).
+    _, body = mock.requests[-1]
     assert body["command"] == "music/tracks/preview"
     assert body["args"] == {"provider_instance_id_or_domain": LOCAL, "item_id": "f-1"}
 

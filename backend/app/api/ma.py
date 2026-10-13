@@ -1,5 +1,9 @@
 """Thin API surface over the Music Assistant client (unit 03, invariant 8).
 
+Provider scope (unit 04, US-01): GET /providers marks each provider's
+scope, and browse/search only serve in-scope providers — an out-of-scope
+target raises ProviderDisabledError (structured 404, registered handler).
+
 Endpoints are deliberately thin: they call the client, let its typed errors
 propagate, and return the client's models directly. Resilience (criterion 6)
 lives in the exception handlers registered by ``register_ma_error_handlers``:
@@ -15,7 +19,9 @@ from app.ma.client import (
     MAConnectionError,
     MusicAssistantClient,
 )
-from app.ma.models import BrowseItem, ProviderInfo, SearchResult, StreamUrl
+from app.ma.models import BrowseItem, SearchResult, StreamUrl
+from app.providers import scope
+from app.providers.scope import ProviderDisabledError, ProviderScopeInfo
 
 router = APIRouter()
 
@@ -24,10 +30,25 @@ def _ma(request: Request) -> MusicAssistantClient:
     return request.app.state.ma
 
 
-@router.get("/providers", response_model=list[ProviderInfo])
-async def list_providers(request: Request) -> list[ProviderInfo]:
-    """All music provider instances, active and inactive (criterion 1)."""
-    return await _ma(request).list_providers(provider_type="music")
+def _db(request: Request):
+    return request.app.state.db
+
+
+@router.get("/providers", response_model=list[ProviderScopeInfo])
+async def list_providers(request: Request) -> list[ProviderScopeInfo]:
+    """All music provider instances, each with the install's scope flag.
+
+    A provider with no provider_config row is in scope (US-01 default:
+    all active providers).
+    """
+    providers = await _ma(request).list_providers(provider_type="music")
+    flags = {
+        row["provider_id"]: bool(row["enabled"]) for row in await scope.list_config(_db(request))
+    }
+    return [
+        ProviderScopeInfo(**provider.model_dump(), in_scope=flags.get(provider.provider_id, True))
+        for provider in providers
+    ]
 
 
 @router.get("/providers/{provider_id}/browse", response_model=list[BrowseItem])
@@ -38,15 +59,33 @@ async def browse_provider(
 
     MA's browse is path-based (invariant 18): omit ``path`` for the
     provider's top level, or pass a full browse path (e.g.
-    ``local--1://Music``) for a deeper level.
+    ``local--1://Music``) for a deeper level. Out-of-scope providers are
+    not served (unit 04).
     """
+    if not await scope.is_in_scope(_db(request), provider_id):
+        raise ProviderDisabledError(provider_id)
     return await _ma(request).browse(provider=provider_id, path=path)
 
 
 @router.get("/search", response_model=list[SearchResult])
 async def search(request: Request, q: str, provider: str | None = None) -> list[SearchResult]:
-    """Combined cross-provider search results (criterion 3, spec 6.2)."""
-    return await _ma(request).search(q, provider=provider)
+    """Combined search results, in-scope providers only (unit 04, US-01).
+
+    Without ``provider`` the search spans the active in-scope providers
+    (empty scope -> empty result, no MA call); with it, the named provider
+    must be in scope.
+    """
+    db = _db(request)
+    ma = _ma(request)
+    if provider is not None:
+        if not await scope.is_in_scope(db, provider):
+            raise ProviderDisabledError(provider)
+        return await ma.search(q, providers=[provider])
+    providers = await ma.list_providers(provider_type="music")
+    in_scope_ids = await scope.in_scope_provider_ids(db, providers)
+    if not in_scope_ids:
+        return []
+    return await ma.search(q, providers=in_scope_ids)
 
 
 @router.get("/providers/{provider_id}/items/{item_id:path}/stream-url", response_model=StreamUrl)

@@ -11,8 +11,186 @@ All MA traffic is mocked (httpx MockTransport, tests/ma_fixtures.py) —
 no live MA (AGENTS.md tests-only policy).
 """
 
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
 from app.providers import scope
 from app.providers.scope import ProviderConfigStatus
+from tests.ma_fixtures import LOCAL, PROVIDERS, QOBUZ, QOBUZ_PROVIDER, SPOTIFY, MockMA
+
+
+def _start_app(db_path, mock: MockMA) -> TestClient:
+    """A TestClient (lifespan-run) over an existing DB file with a mock MA."""
+    app = create_app(db_path=db_path, ma_client=mock.client())
+    return TestClient(app)
+
+
+def _refresh(client: TestClient) -> list[dict]:
+    response = client.post("/api/providers/refresh")
+    assert response.status_code == 200
+    return response.json()
+
+
+def _provider_by_id(client: TestClient, provider_id: str) -> dict:
+    response = client.get("/api/providers")
+    assert response.status_code == 200
+    return next(p for p in response.json() if p["provider_id"] == provider_id)
+
+
+# --- API surface (criteria 1-5 over HTTP) -----------------------------------
+
+
+@pytest.fixture()
+def scope_app(tmp_path) -> tuple[TestClient, MockMA]:
+    """Fresh-DB app (lifespan-run) with a mocked MA client (invariant 8)."""
+    mock = MockMA()
+    app = create_app(db_path=tmp_path / "sonduit.db", ma_client=mock.client())
+    with TestClient(app) as test_client:
+        yield test_client, mock
+
+
+def test_first_start_seeds_all_active_providers_as_enabled(scope_app) -> None:
+    """Criterion 1: fresh DB + first start -> one enabled row per active
+    music provider (inactive and non-music providers are not tracked)."""
+    client, _ = scope_app
+    rows = _refresh(client)
+    assert sorted(r["provider_id"] for r in rows) == [LOCAL, SPOTIFY]
+    assert all(r["enabled"] is True for r in rows)
+    assert all(r["updated_at"].endswith("Z") for r in rows)
+
+
+def test_disable_provider_excludes_it_from_browse_and_search(scope_app) -> None:
+    """Criterion 2: PUT enabled=false -> out of scope everywhere."""
+    client, mock = scope_app
+    response = client.put(f"/api/providers/{SPOTIFY}/config", json={"enabled": False})
+    assert response.status_code == 200
+    assert response.json()["provider_id"] == SPOTIFY
+    assert response.json()["enabled"] is False
+
+    # GET /api/providers marks it out of scope; the in-scope one stays in.
+    assert _provider_by_id(client, SPOTIFY)["in_scope"] is False
+    assert _provider_by_id(client, LOCAL)["in_scope"] is True
+
+    # Browse of the disabled provider is refused (structured 404)...
+    response = client.get(f"/api/providers/{SPOTIFY}/browse")
+    assert response.status_code == 404
+    assert response.json()["error"]["type"] == "provider_disabled"
+    # ...and the in-scope provider still browses.
+    assert client.get(f"/api/providers/{LOCAL}/browse").status_code == 200
+
+    # Unfiltered search spans only in-scope providers...
+    results = client.get("/api/search", params={"q": "midnight"}).json()
+    assert {r["provider"] for r in results} == {LOCAL}
+    # ...by passing the in-scope set to MA.
+    _, body = mock.requests[-1]
+    assert body["command"] == "music/search"
+    assert body["args"]["providers"] == [LOCAL]
+
+    # An explicit search for the disabled provider is refused too.
+    response = client.get("/api/search", params={"q": "midnight", "provider": SPOTIFY})
+    assert response.status_code == 404
+    assert response.json()["error"]["type"] == "provider_disabled"
+
+
+def test_enable_provider_reincludes_it(scope_app) -> None:
+    """Criterion 3: PUT enabled=true after a disable -> in scope again."""
+    client, mock = scope_app
+    client.put(f"/api/providers/{SPOTIFY}/config", json={"enabled": False})
+    response = client.put(f"/api/providers/{SPOTIFY}/config", json={"enabled": True})
+    assert response.status_code == 200
+    assert response.json()["enabled"] is True
+
+    assert _provider_by_id(client, SPOTIFY)["in_scope"] is True
+    assert client.get(f"/api/providers/{SPOTIFY}/browse").status_code == 200
+    results = client.get("/api/search", params={"q": "midnight"}).json()
+    assert {r["provider"] for r in results} == {LOCAL, SPOTIFY}
+    _, body = mock.requests[-1]
+    assert body["args"]["providers"] == [LOCAL, SPOTIFY]
+
+
+def test_new_provider_is_seeded_enabled_on_startup_reconcile(tmp_path) -> None:
+    """Criterion 4: a provider that appears in MA between starts is seeded
+    as enabled by the startup reconcile."""
+    db_path = tmp_path / "sonduit.db"
+    with _start_app(db_path, MockMA()):
+        pass
+    with _start_app(db_path, MockMA(providers=list(PROVIDERS) + [QOBUZ_PROVIDER])) as client:
+        rows = {r["provider_id"]: r for r in _refresh(client)}
+        assert sorted(rows) == [LOCAL, QOBUZ, SPOTIFY]
+        assert rows[QOBUZ]["enabled"] is True
+        assert _provider_by_id(client, QOBUZ)["in_scope"] is True
+
+
+def test_new_provider_is_seeded_enabled_on_manual_refresh(scope_app) -> None:
+    """Criterion 4 (manual refresh endpoint): a changed MA provider list is
+    picked up by POST /api/providers/refresh while the app runs."""
+    client, mock = scope_app
+    mock.providers = list(PROVIDERS) + [QOBUZ_PROVIDER]
+    rows = {r["provider_id"]: r for r in _refresh(client)}
+    assert rows[QOBUZ]["enabled"] is True
+    assert _provider_by_id(client, QOBUZ)["in_scope"] is True
+
+
+def test_removed_provider_row_is_dropped_on_reconcile(scope_app) -> None:
+    """Reconcile removes rows for providers no longer active; the user's
+    flag on the surviving row is kept."""
+    client, mock = scope_app
+    assert (
+        client.put(f"/api/providers/{SPOTIFY}/config", json={"enabled": False}).status_code == 200
+    )
+    # MA now lists only the local music provider as active.
+    mock.providers = [p for p in PROVIDERS if p.get("instance_id") == LOCAL]
+    rows = _refresh(client)
+    assert [(r["provider_id"], r["enabled"]) for r in rows] == [(LOCAL, True)]
+
+
+def test_config_survives_app_restart(tmp_path) -> None:
+    """Criterion 5: enable/disable flags persist across a full restart."""
+    db_path = tmp_path / "sonduit.db"
+    with _start_app(db_path, MockMA()) as client:
+        assert (
+            client.put(f"/api/providers/{SPOTIFY}/config", json={"enabled": False}).status_code
+            == 200
+        )
+    with _start_app(db_path, MockMA()) as client:
+        assert _provider_by_id(client, SPOTIFY)["in_scope"] is False
+        assert _provider_by_id(client, LOCAL)["in_scope"] is True
+        # The exclusion still applies after restart.
+        assert client.get(f"/api/providers/{SPOTIFY}/browse").status_code == 404
+        results = client.get("/api/search", params={"q": "midnight"}).json()
+        assert {r["provider"] for r in results} == {LOCAL}
+
+
+def test_search_returns_nothing_when_no_providers_in_scope(scope_app) -> None:
+    """With every provider disabled, an unfiltered search returns [] and
+    does not call MA search at all."""
+    client, mock = scope_app
+    client.put(f"/api/providers/{LOCAL}/config", json={"enabled": False})
+    client.put(f"/api/providers/{SPOTIFY}/config", json={"enabled": False})
+    response = client.get("/api/search", params={"q": "midnight"})
+    assert response.status_code == 200
+    assert response.json() == []
+    assert all(body["command"] != "music/search" for _, body in mock.requests)
+
+
+def test_scope_endpoints_work_while_ma_is_down(tmp_path) -> None:
+    """MA unreachable at start (unit 03 criterion 6): the app still starts,
+    GET /providers is 503, and scope config (local state) still works;
+    unconfigured providers default to in scope."""
+    mock = MockMA(fail="connect")
+    with _start_app(tmp_path / "sonduit.db", mock) as client:
+        assert client.get("/api/health").json() == {"status": "ok", "db": "ok"}
+        assert client.get("/api/providers").status_code == 503
+        response = client.put(f"/api/providers/{SPOTIFY}/config", json={"enabled": False})
+        assert response.status_code == 200
+        assert response.json()["enabled"] is False
+        # No reconcile ever ran: local defaults to in scope, so its browse
+        # attempt reaches MA (and fails there -> 503).
+        assert client.get(f"/api/providers/{LOCAL}/browse").status_code == 503
+        # Refresh also surfaces the MA outage (503), not a 500.
+        assert client.post("/api/providers/refresh").status_code == 503
+
 
 # --- scope service (criteria 1, 4, 5 at the persistence layer) -------------
 
