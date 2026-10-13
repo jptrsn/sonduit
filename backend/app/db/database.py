@@ -110,12 +110,12 @@ class Database:
     async def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
         return await self.conn.execute(sql, params)
 
-    async def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict]:
+    async def query(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> list[dict]:
         cursor = await self.conn.execute(sql, params)
         rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
-    async def scalar(self, sql: str, params: Sequence[Any] = ()) -> Any:
+    async def scalar(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> Any:
         cursor = await self.conn.execute(sql, params)
         row = await cursor.fetchone()
         return row[0] if row is not None else None
