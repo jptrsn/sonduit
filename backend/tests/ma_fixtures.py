@@ -23,6 +23,19 @@ TOKEN = "test-token"
 LOCAL = "local--1"
 SPOTIFY = "spotify--s"
 TIDAL = "tidal--t"
+QOBUZ = "qobuz--q"
+
+# Not in PROVIDERS: tests add it to simulate a provider appearing in MA
+# after first start (unit 04 criterion 4).
+QOBUZ_PROVIDER: dict[str, Any] = {
+    "type": "music",
+    "domain": "qobuz",
+    "name": "Qobuz",
+    "instance_id": QOBUZ,
+    "supported_features": ["browse", "search"],
+    "available": True,
+    "is_streaming_provider": True,
+}
 
 # Fixed, realistic-looking MusicBrainz ids (uuid4 shape).
 MB_ARTIST = "1a2b3c4d-0001-4a2b-8c3d-0000000000a1"
@@ -416,10 +429,13 @@ class MockMA:
         fail: str | None = None,
         search_results: dict[str, Any] | None = None,
         preview_url: str = PREVIEW_URL,
+        providers: list[dict[str, Any]] | None = None,
     ) -> None:
         self.fail = fail
         self.search_results = search_results
         self.preview_url = preview_url
+        # Instance-level so tests can simulate MA provider churn (unit 04).
+        self.providers = list(PROVIDERS) if providers is None else list(providers)
         self.requests: list[tuple[httpx.Request, dict[str, Any]]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -435,7 +451,7 @@ class MockMA:
             return httpx.Response(401, text="unauthorized")
         if command == "providers":
             provider_type = args.get("provider_type")
-            items = [p for p in PROVIDERS if provider_type in (None, p["type"])]
+            items = [p for p in self.providers if provider_type in (None, p["type"])]
             return httpx.Response(200, json=items)
         if command == "music/browse":
             items = BROWSE.get(args.get("path"))
@@ -443,7 +459,15 @@ class MockMA:
                 return httpx.Response(400, text="no such browse path")
             return httpx.Response(200, json=items)
         if command == "music/search":
-            return httpx.Response(200, json=self.search_results or SEARCH)
+            results = {key: list(items) for key, items in (self.search_results or SEARCH).items()}
+            allowed = args.get("providers")
+            if allowed is not None:
+                # MA restricts results to the requested provider instances.
+                results = {
+                    key: [item for item in items if item.get("provider") in allowed]
+                    for key, items in results.items()
+                }
+            return httpx.Response(200, json=results)
         if command == "music/tracks/preview":
             return httpx.Response(200, json=self.preview_url)
         return httpx.Response(400, text=f"unknown command {command}")

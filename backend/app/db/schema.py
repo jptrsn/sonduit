@@ -3,13 +3,14 @@
 - tracks gain the optional MusicBrainz anchor columns (section 6.2).
 - playlists gain user_id; per-user ratings live in user_ratings, not on
   tracks (section 6.1 / invariant 6).
+- provider_config stores the per-install provider scope (unit 04, US-01).
 - schema_version records which schema version a file has been migrated to.
 
 Every statement is idempotent (IF NOT EXISTS); migrate() may run on every
 startup.
 """
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 STATEMENTS: tuple[str, ...] = (
     """
@@ -70,6 +71,16 @@ STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (playlist_id, track_id),
         FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
         FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+    )
+    """,
+    # Unit 04 (US-01): which MA music providers sonduit pulls from.
+    # One row per tracked (active) provider; user enable/disable choice.
+    # updated_at is UTC ISO-8601 TEXT stamped by app.db.now_utc() (invariant 16).
+    """
+    CREATE TABLE IF NOT EXISTS provider_config (
+        provider_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at DATETIME NOT NULL
     )
     """,
     """

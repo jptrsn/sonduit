@@ -105,19 +105,20 @@ class MusicAssistantClient:
         raw = await self._command("music/browse", args)
         return [normalize.normalize_browse_item(item, self._config.base_url) for item in raw]
 
-    async def search(self, query: str, provider: str | None = None) -> list[SearchResult]:
+    async def search(self, query: str, providers: list[str] | None = None) -> list[SearchResult]:
         """Search MA (``music/search`` command), combined across media types.
 
-        ``provider`` restricts results to that provider (MA ``providers``
-        arg); otherwise the search spans all searchable providers.
+        ``providers`` restricts results to those provider instances (MA
+        ``providers`` arg); otherwise the search spans all searchable
+        providers.
         """
         args: dict[str, Any] = {
             "search_query": query,
             "media_types": ["artist", "album", "track", "playlist", "radio"],
             "limit": 50,
         }
-        if provider:
-            args["providers"] = [provider]
+        if providers:
+            args["providers"] = list(providers)
         raw = await self._command("music/search", args)
         return normalize.normalize_search_results(raw, self._config.base_url)
 

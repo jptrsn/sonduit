@@ -1,5 +1,6 @@
 """Sonduit FastAPI application factory and Ingress path handling."""
 
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,13 +12,18 @@ from starlette.staticfiles import StaticFiles
 from app.api.health import router as health_router
 from app.api.ma import register_ma_error_handlers
 from app.api.ma import router as ma_router
+from app.api.providers import register_scope_error_handlers
+from app.api.providers import router as providers_router
 from app.db.database import Database, resolve_db_path
-from app.ma.client import MusicAssistantClient
+from app.ma.client import MAError, MusicAssistantClient
 from app.ma.config import MAConfig
+from app.providers import scope
 
 INGRESS_PATH_HEADER = "X-Ingress-Path"
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+logger = logging.getLogger(__name__)
 
 
 def normalize_ingress_path(raw: str) -> str:
@@ -48,6 +54,13 @@ def create_app(
         await database.open()
         await database.migrate()
         try:
+            await scope.reconcile_with_ma(database, ma)
+        except MAError as exc:
+            # MA may legitimately be down at start (unit 03 criterion 6):
+            # the app still serves. The scope re-reconciles at the next
+            # start or via POST /api/providers/refresh.
+            logger.warning("provider scope reconcile failed at startup: %s", exc)
+        try:
             yield
         finally:
             await database.close()
@@ -57,6 +70,7 @@ def create_app(
     application.state.db = database
     application.state.ma = ma
     register_ma_error_handlers(application)
+    register_scope_error_handlers(application)
 
     @application.middleware("http")
     async def resolve_ingress_path(
@@ -72,6 +86,7 @@ def create_app(
 
     application.include_router(health_router, prefix="/api")
     application.include_router(ma_router, prefix="/api")
+    application.include_router(providers_router, prefix="/api")
     if STATIC_DIR.is_dir():
         application.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
