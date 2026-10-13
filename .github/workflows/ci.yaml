@@ -7,23 +7,38 @@ on:
 
 jobs:
   gates:
-    # Skips until the backend package exists (greenfield start).
-    if: hash-files('backend/pyproject.toml') != ''
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - name: Detect backend
+        id: detect
+        # job-level if cannot use hash-files, so the greenfield guard lives here
+        run: |
+          if [ -f backend/pyproject.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::backend/pyproject.toml not present yet — CI gates skipped (greenfield start)."
+          fi
+      - name: Install uv
+        if: steps.detect.outputs.present == 'true'
+        uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
           enable-cache: true
+          cache-dependency-glob: backend/uv.lock
       - name: Sync
+        if: steps.detect.outputs.present == 'true'
         run: uv sync --frozen
       - name: Tests
+        if: steps.detect.outputs.present == 'true'
         run: uv run pytest -q
       - name: Lint
+        if: steps.detect.outputs.present == 'true'
         run: uv run ruff check .
       - name: Format
+        if: steps.detect.outputs.present == 'true'
         run: uv run ruff format --check .
