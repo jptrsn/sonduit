@@ -31,3 +31,28 @@ Format for new entries (append at the bottom, keep numbers):
   when the first real deploy happens) — e.g. an optional env flag that
   enables the 172.30.32.2 allowlist when running under the Supervisor.
   Do not re-report as new in reviews.
+
+## B2 — Full-track stream URLs require the queue flow in MA 2.10.x (2026-10-13)
+- Status: open
+- What/why: The unit-03 premise ("get_stream_url returns the URL MA provides
+  for the item, including the token flow the API docs prescribe") is stale
+  for current MA. Verified against the MA 2.10.6 source (2026-10-13): the
+  command API has no stream-URL command — 0 of 186 API commands, and
+  `StreamDetails.path` is omitted from client serialization (music-assistant
+  models 1.1.205). Full-track stream URLs are queue-session URLs
+  (`{MA_STREAM_BASE_URL}/single/{session_id}/{queue_id}/{queue_item_id}/
+  {player_id}.{quality}`) minted when playback starts on a player's queue;
+  the stream server is unauthenticated (the session token in the URL is the
+  per-request credential, validated against MA's in-memory session store).
+  The client's `get_stream_url` therefore returns the item-keyed preview
+  token URL (`music/tracks/preview`, 60s TTL) — the only stream-URL-like
+  response MA gives for a (provider, item) pair.
+- Where it hurts: Intent 5 (playback-plan API) — a playback plan's
+  `stream_url` field cannot be filled by the unit-03 seam; full playback
+  needs the queue flow (`player_queues/play_media` + queue item + session)
+  or handing the item URI to HA's `media_player` entities.
+- Disposition: design the queue-based playback plan in intent 5 (spec §6.3
+  "resolved through Music Assistant per request" still holds — the URL is
+  resolved, via a queue, per request). Do not re-report the missing
+  per-item stream-URL command as new in reviews; do not "fix" it by
+  reintroducing a per-item stream-URL assumption (invariant 18).

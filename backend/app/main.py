@@ -9,7 +9,11 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 
 from app.api.health import router as health_router
+from app.api.ma import register_ma_error_handlers
+from app.api.ma import router as ma_router
 from app.db.database import Database, resolve_db_path
+from app.ma.client import MusicAssistantClient
+from app.ma.config import MAConfig
 
 INGRESS_PATH_HEADER = "X-Ingress-Path"
 
@@ -24,14 +28,20 @@ def normalize_ingress_path(raw: str) -> str:
     return path.rstrip("/")
 
 
-def create_app(db_path: str | Path | None = None) -> FastAPI:
+def create_app(
+    db_path: str | Path | None = None,
+    ma_client: MusicAssistantClient | None = None,
+) -> FastAPI:
     """Application factory.
 
     The database is opened (WAL pragmas) and migrated at startup, and closed
     at shutdown. db_path overrides the resolved location; tests point it at
     a temp file, production uses the resolved SONDUIT_DATA_DIR path.
+    ma_client overrides the MA client (unit 03); production builds one from
+    the MA_BASE_URL/MA_ACCESS_TOKEN environment (invariant 8).
     """
     database = Database(resolve_db_path() if db_path is None else Path(db_path))
+    ma = ma_client if ma_client is not None else MusicAssistantClient(MAConfig.from_env())
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -41,9 +51,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             yield
         finally:
             await database.close()
+            await ma.aclose()
 
     application = FastAPI(title="Sonduit", version="1.0.0", lifespan=lifespan)
     application.state.db = database
+    application.state.ma = ma
+    register_ma_error_handlers(application)
 
     @application.middleware("http")
     async def resolve_ingress_path(
@@ -58,6 +71,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return await call_next(request)
 
     application.include_router(health_router, prefix="/api")
+    application.include_router(ma_router, prefix="/api")
     if STATIC_DIR.is_dir():
         application.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
