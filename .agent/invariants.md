@@ -24,6 +24,9 @@ surface it, do not silently pick a side.
 | 12 | Offline sync covers local-library files only | scope guard |
 | 13 | Inbound external scrobble ingestion is parked (out of v1) | scope guard |
 | 14 | Ingress serving: bare path + `X-Ingress-Path` prefix, strip before routing | architecture |
+| 15 | DB file at `$SONDUIT_DATA_DIR/sonduit.db`, else `/data/sonduit.db` if present, else `./data/sonduit.db` | data layer |
+| 16 | All DATETIME columns store UTC ISO-8601 TEXT stamped by `app.db.now_utc()` | data layer |
+| 17 | One shared aiosqlite connection is the single writer and reader | data layer |
 
 ## Data layer
 
@@ -60,6 +63,31 @@ explicit and tunable; an ORM hides them.
 `play_count` / `skip_count` stay on `tracks` for v1.
 WHY: spec §6.1 — multi-user data model decided at the schema level now so
 single-user installs are a special case of the same schema, not a migration.
+
+**15. The database file lives at `$SONDUIT_DATA_DIR/sonduit.db` when the env
+var is set, else `/data/sonduit.db` when `/data` exists (the HA Supervisor's
+persistent mount), else `data/sonduit.db` relative to the CWD.**
+WHY: the Dockerfile already exports `SONDUIT_DATA_DIR=/data`, so the container
+needs no change; dev host runs have no `/data` and should work without env
+vars. Pinning the order keeps "where is my data" answerable in every
+environment without magic.
+
+**16. All DATETIME columns store UTC as ISO-8601 TEXT (`YYYY-MM-DDTHH:MM:SS.ffffffZ`),
+stamped on the Python side by `app.db.now_utc()`.**
+WHY: lexicographic order equals chronological order (list ordering by
+`date_added` relies on it), the value is timezone-unambiguous without SQLite
+UTC-assumption quirks, and one helper keeps invariant 3 (stamp exactly once)
+enforceable. `tracks.rating` (spec §4) stays in the DDL but is never written
+by the repository layer; per-user ratings live in `user_ratings` (invariant 6).
+
+**17. One shared aiosqlite connection is both the single writer and the
+reader.** Write paths open explicit `BEGIN IMMEDIATE` transactions
+(`Database.transaction`); autocommit is otherwise on.
+WHY: aiosqlite serializes every command on a per-connection queue, and WAL +
+`busy_timeout` (invariant 1) is what makes concurrent read/write safe for a
+single-container sidecar (NFR-1). A writer/reader pool would add complexity
+without a proven need; the unit spec's "single writer connection or queue"
+is satisfied by the minimal form.
 
 ## Identity
 
