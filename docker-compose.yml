@@ -1,0 +1,14 @@
+services:
+  sonduit:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    image: ghcr.io/jptrsn/sonduit:1.0.0
+    ports:
+      - "8099:8099"
+    volumes:
+      - sonduit-data:/data
+    restart: unless-stopped
+
+volumes:
+  sonduit-data:

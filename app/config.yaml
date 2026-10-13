@@ -1,0 +1,21 @@
+name: Sonduit
+version: "1.0.0"
+slug: sonduit
+description: >-
+  Media metadata, smart-playlist, and offline-sync engine in front of Music
+  Assistant. Playback and output stay in Music Assistant and Home Assistant
+  media player entities.
+arch:
+  - amd64
+  - aarch64
+image: ghcr.io/jptrsn/sonduit
+startup: services
+ingress: true
+ingress_port: 8099
+homeassistant_api: true
+panel_icon: mdi:music
+panel_title: Sonduit
+watchdog: http://[HOST]:[PORT:8099]/api/health
+map:
+  - type: data
+    path: /data
