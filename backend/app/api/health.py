@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 router = APIRouter()
@@ -14,6 +14,6 @@ class HealthResponse(BaseModel):
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health() -> HealthResponse:
-    # db stays "unavailable" on purpose: the aiosqlite check lands in unit-02.
-    return HealthResponse(status="ok", db="unavailable")
+async def health(request: Request) -> HealthResponse:
+    database = request.app.state.db
+    return HealthResponse(status="ok", db="ok" if await database.ping() else "unavailable")
