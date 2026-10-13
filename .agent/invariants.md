@@ -27,6 +27,7 @@ surface it, do not silently pick a side.
 | 15 | DB file at `$SONDUIT_DATA_DIR/sonduit.db`, else `/data/sonduit.db` if present, else `./data/sonduit.db` | data layer |
 | 16 | All DATETIME columns store UTC ISO-8601 TEXT stamped by `app.db.now_utc()` | data layer |
 | 17 | One shared aiosqlite connection is the single writer and reader | data layer |
+| 18 | MA is reached only through its command API; env config `MA_BASE_URL`/`MA_ACCESS_TOKEN`/`MA_STREAM_BASE_URL` | architecture |
 
 ## Data layer
 
@@ -126,6 +127,27 @@ production HA forwards without the prefix while local dev/curl sends the
 full path with the header. Serving both shapes keeps invariant 10 true in
 both environments. Later units (ingress-ui asset URLs, playback-plan stream
 hints) must build absolute URLs from the header, never a hardcoded prefix.
+
+**18. sonduit reaches Music Assistant only through its command API:
+`POST {MA_BASE_URL}/api` with JSON `{"message_id", "command", "args"}` and
+`Authorization: Bearer {MA_ACCESS_TOKEN}` (header omitted when the token is
+empty); results come back as raw JSON. v1 commands: `providers`,
+`music/browse` (path-based), `music/search`, `music/tracks/preview`.
+Config: `MA_BASE_URL` (default `http://homeassistant:2291`),
+`MA_ACCESS_TOKEN` (default empty), `MA_STREAM_BASE_URL` (default: base URL
+with the port +2 — MA's stream server default). MA 2.10.x has no per-item
+full-track stream-URL command: full-track stream URLs are queue-session
+URLs minted when playback starts, so `get_stream_url` returns the item-keyed
+preview token URL MA does provide (60s TTL).**
+WHY: verified against the MA 2.10.6 source + music-assistant docs
+(2026-10-13, unit 03) — MA 2.9+/2.10 removed the legacy REST routes in favor
+of the command API, browse is path-based, and 0 of 186 API commands return a
+stream URL for an arbitrary (provider, item). Fixtures in
+`backend/tests/ma_fixtures.py` mirror the MA 2.10.x model shapes
+(music-assistant-models 1.1.205). Intent 5 (playback plan) must build
+full-playback URLs via the queue flow (`player_queues/play_media` + queue
+session on `MA_STREAM_BASE_URL`), not by assuming a per-item stream-URL
+endpoint — see blocker B2.
 
 ## Stack
 
