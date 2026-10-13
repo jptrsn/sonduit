@@ -175,12 +175,20 @@ Startup reconcile failure only logs (unit 03 criterion 6: an unreachable
 MA must never block app start).
 
 **20. HA app options are consumed by the app itself.** The image CMD runs
-the entrypoint `app/ha_options.py` (`uv run --frozen python -m
+the entrypoint `app/ha_options.py` (`uv run --frozen --no-sync python -m
 app.ha_options`): it reads `/data/options.json` — the file the Supervisor
 writes the configured options to — and applies every non-blank string
 option to the environment under its own name, then `execv`s uvicorn in
 the exact form the image was verified with (unit 01 report:
 `uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8099`).
+`--no-sync` is load-bearing, not belt-and-braces: the venv is baked by a
+root-owned `RUN uv sync` layer that runs *before* `COPY backend/`, so at
+runtime (uid 1000) uv's editable-install freshness check sees a stale
+project and attempts a re-sync that fails with EACCES on the root-owned
+`.venv` — a container restart loop observed in container verification
+2026-10-13 (`--no-dev` does not fix it; the re-trigger is the project
+freshness check, not the dev extras). The runtime environment is
+immutable by design; the pinning test asserts the exact CMD form.
 The Supervisor does **not** inject app options into the container's
 environment; the HA developer docs describe the app's own script parsing
 `/data/options.json` (developers.home-assistant.io/docs/apps/configuration,
