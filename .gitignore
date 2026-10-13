@@ -26,6 +26,9 @@ frontend/dist/
 .ai-dlc/**/scratchpad.md
 .ai-dlc/**/.briefs/
 
+# Overnight pipeline run-scratch (ledger is never committed)
+.agent/reports/overnight-ledger.md
+
 # OS / editor
 .DS_Store
 .idea/

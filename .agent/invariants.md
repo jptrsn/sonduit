@@ -1,0 +1,107 @@
+# Invariants — sonduit
+
+Established facts and settled decisions. Each entry has a **WHY** — a change
+that conflicts with a numbered invariant is a fact-check against that WHY, not
+a style opinion. Append new entries at the end; never renumber. Code that
+contradicts an invariant is either a bug or the invariant is stale — stop and
+surface it, do not silently pick a side.
+
+## Index
+
+| # | Invariant | Area |
+|---|---|---|
+| 1 | SQLite always opens in WAL mode | data layer |
+| 2 | Lazy insertion is the only write path into `tracks` | data layer |
+| 3 | `date_added` is stamped UTC exactly once, at row creation | data layer |
+| 4 | One row per `(provider, provider_item_id)`; cross-provider dedup is query-time only | data layer |
+| 5 | No ORM — raw SQL via aiosqlite | data layer |
+| 6 | Per-user state lives in user-scoped tables, not on `tracks` | data layer |
+| 7 | `user_id` resolves from `X-Remote-User-Id`, missing header → default user | identity |
+| 8 | All Music Assistant calls go through the `app/ma/` client module | architecture |
+| 9 | sonduit never re-streams or buffers audio | architecture |
+| 10 | All API and static routes honor `X-Ingress-Path` | architecture |
+| 11 | Stack: FastAPI + aiosqlite + Pydantic v2, uv-managed, in `backend/` | stack |
+| 12 | Offline sync covers local-library files only | scope guard |
+| 13 | Inbound external scrobble ingestion is parked (out of v1) | scope guard |
+
+## Data layer
+
+**1. SQLite always opens in WAL mode** (`PRAGMA journal_mode=WAL`, plus
+`foreign_keys=ON`, sane `busy_timeout`).
+WHY: NFR-1 — the event listener writes metrics while browse/search queries
+read; WAL is what makes concurrent read/write safe on a home server.
+
+**2. Lazy insertion is the only write path into `tracks`.** A row is created
+only on (a) explicit playlist inclusion, (b) rating assignment, or
+(c) a tracked playback/scrobble event. Browsing and searching never write
+`tracks`.
+WHY: US-05 / FR-2.2 — the catalog must not bloat by indexing everything the
+user merely looked at; the local DB stays a lightweight, meaningful subset.
+
+**3. `date_added` is stamped in UTC exactly once, at row creation.** It is
+never rewritten on updates.
+WHY: US-06 — the lazy-insert moment is the semantic anchor for
+"recently added" queries; rewriting it on later updates destroys the meaning.
+
+**4. One row per `(provider, provider_item_id)`** (unique constraint
+`uq_provider_track`). Cross-provider duplicates of the same real-world track
+are collapsed **at query time** via MusicBrainz IDs (fallback: normalized
+title/artist/album + duration bucket) — never merged in storage.
+WHY: spec §6.2 — each provider's item-ID space is its own; storage-level
+merging would lose provenance and make per-provider playback impossible.
+
+**5. No ORM.** All SQL is raw, via aiosqlite.
+WHY: spec §6.6 — pragmas, WAL, and covering compound indexes must stay
+explicit and tunable; an ORM hides them.
+
+**6. Per-user state lives in user-scoped tables, not as columns on `tracks`.**
+`user_ratings (track_id, user_id, rating 0–100)`; `playlists.user_id`. Global
+`play_count` / `skip_count` stay on `tracks` for v1.
+WHY: spec §6.1 — multi-user data model decided at the schema level now so
+single-user installs are a special case of the same schema, not a migration.
+
+## Identity
+
+**7. `user_id` resolves from the Ingress `X-Remote-User-Id` header; a missing
+header resolves to the single default user.**
+WHY: Ingress single-user installs send no per-user identity; the app must
+degrade to one user rather than fail.
+
+## Architecture
+
+**8. All Music Assistant calls go through the `app/ma/` client module.** No
+other code imports httpx for MA calls.
+WHY: unit-03 spec — one seam that is mockable in tests, and the single place
+where MA's stream-URL/token-flow quirks get pinned down and verified against
+the MA docs.
+
+**9. sonduit never re-streams or buffers audio.** Stream URLs are short-lived
+and resolved through Music Assistant per request; the playback-plan API
+returns them, it does not proxy bytes.
+WHY: spec §6.3 — sonduit is a metadata/sync sidecar; re-streaming would make
+it a media server and pull in caching, gapless, and bandwidth concerns the
+project explicitly does not want.
+
+**10. All API and static routes honor `X-Ingress-Path`.**
+WHY: Ingress serves the app under a per-install path prefix; any route that
+ignores the header 404s in production while working in dev.
+
+## Stack
+
+**11. Backend stack is FastAPI + aiosqlite + Pydantic v2, uv-managed, in
+`backend/`.**
+WHY: spec §6.6 — locked decision. Swapping any of these is a spec change, not
+a refactor.
+
+## Scope guards
+
+**12. Offline file sync covers local-library files only** — what Music
+Assistant can legitimately hand out. No offline download of licensed streams.
+WHY: spec §6.4 — licensing; downloading Spotify/Tidal/etc. content is out of
+scope, full stop.
+
+**13. Inbound external scrobble ingestion is parked (not in v1).** No Last.fm
+history pull, no scrobble webhook endpoint, no inbound scrobble API in v1.
+WHY: spec §7 — the mechanism is unvalidated (Last.fm has no public webhook;
+`recenttracks` polling is only a hypothesis). Building it now would freeze an
+unproven design.

@@ -1,0 +1,128 @@
+# AGENTS.md
+
+Instructions for AI agents working in this repository.
+
+**This file is a router, not a manual.** It carries only what you need *before
+you know what you need*. Everything else lives in `project_specification.md`,
+`.ai-dlc/`, and `.agent/` and should be read when the task makes it relevant —
+not loaded up front.
+
+## The project
+
+Sonduit is a containerized Home Assistant App (sidecar service): a media
+metadata, smart-playlist, and offline-sync engine in front of Music Assistant.
+Playback and output are handled entirely by Music Assistant and HA media
+player entities — sonduit only owns metadata, playlists, and sync. Backend:
+FastAPI + aiosqlite (WAL) + Pydantic v2, uv-managed, in `backend/`. Frontend
+(later intent): React + Vite + MUI SPA served by FastAPI under the Ingress
+path. Mobile clients are separate, non-interdependent projects.
+
+## Read these, in this order
+
+| File | When | Why |
+|---|---|---|
+| `project_specification.md` | **Always, before writing code** | The spec: §1 architecture, §4 schema, §5 implementation guidance, §6 settled design decisions. §6 decisions are locked — changing one requires a spec change, not a code change. |
+| `.agent/invariants.md` | **Always, before writing code** | Numbered invariants, each with a WHY. A change that conflicts with an invariant is a fact-check against its WHY, not a style opinion. |
+| `.agent/blockers.md` | **Always** | Open defects deliberately left unfixed. Do not re-report them as new; do not silently fix one — say so in your report. |
+| `.ai-dlc/backlog.md` | Scoping work | Intent sequencing (v1 sequence + parked items). |
+| `.ai-dlc/<intent>/intent.md` + `unit-NN-*.md` | Building an intent | The active intent's spec and each unit's completion criteria. |
+| `.agent/verification-protocol.md` | Verifying or reporting | What counts as evidence, and the required report format. |
+| `.agent/overnight-pipeline.md` | **Only** when executing the unattended overnight run | Process definition + run configuration. |
+| `.agent/reports/` | Rarely | Historical evidence of what was verified. **Not guidance** — anything still binding was promoted into `invariants.md`. |
+
+## Never commit or push without being asked
+
+**Stop when the work is done and say so. Do not run `git commit` or
+`git push` unless you have been explicitly asked.**
+
+"Build the unit", "fix it", "make the change" are instructions to edit files
+— not to commit them, and certainly not to push. Leave the changes in the
+working tree and report what you changed.
+
+The one standing exception: the commit+push steps named in
+`.agent/overnight-pipeline.md` are the explicit authorization required by
+this rule for unattended runs. They do not authorize commits anywhere else.
+
+## How to work here
+
+**Confirm scope before editing.** State what you understand the task to be
+and what you intend to change, then proceed. Most waste comes from confident
+work on a misread task.
+
+**Stay in scope.** Raise adjacent problems in your report rather than fixing
+them. If you deviate from what was asked, say so explicitly — deviation is
+often right, silent deviation never is.
+
+**Verify claims against the code.** Instructions you are given, including
+from this file, may be stale. Check before building on them.
+
+**When something looks wrong in `invariants.md`, stop and say so.** Do not
+silently change it.
+
+**Ask before adding a dependency.** The dependency list in
+`backend/pyproject.toml` is deliberately short.
+
+## Done means
+
+- `cd backend && uv run pytest -q` → passes
+- `cd backend && uv run ruff check .` → clean
+- `cd backend && uv run ruff format --check .` → clean
+- The behaviour you changed was **observed** — in this repo, via the test
+  suite (mocked Music Assistant, FastAPI `TestClient`). If a completion
+  criterion requires a container (docker build / `docker compose up`), that
+  check is manual (human) work, excluded from unattended runs: record it in
+  the report's NOT VERIFIED section. If the unobservable criterion is the
+  *point* of the task, the task is **BLOCKED**, not complete — say so
+  plainly.
+- A report in `.agent/reports/` using the template in
+  `.agent/verification-protocol.md`
+- `.agent/invariants.md` updated with anything a future session must not undo
+
+Green gates are not evidence that anything works. A test that exercises the
+behaviour is.
+
+## Tests
+
+The suite (in `backend/tests/`) is derived from invariants and spec
+requirements, not from the implementation. If you add a test, cite the
+invariant or requirement it guards. A test that merely restates current
+behaviour is worse than none.
+
+**A failing test is a finding.** Report it; do not adjust the test to match
+the code without saying so.
+
+## Services and the host
+
+- **No live services are required.** Music Assistant is mocked in tests
+  (httpx MockTransport / fixture data). The app's MA base URL and access
+  token come from environment with sane defaults.
+- **Docker is available on the dev host but container verification
+  (docker build / `docker compose up`) is manual (human) work**, excluded
+  from unattended runs (tests-only device policy, decided 2026-10-12).
+- If a live Music Assistant / Home Assistant instance is ever used for
+  manual verification, it holds the user's real, curated library: **read
+  freely, never modify** (no deletes, no edits). Induce failure cases from
+  sonduit's side instead.
+
+## Three traps that are worth paying for up front
+
+**A negative test result is a claim about two things: the feature and the
+test.** Before concluding absence, confirm the harness can see a
+known-present thing.
+
+**Running more than one agent at once? Give each its own git worktree.** Two
+sessions sharing a working copy will clobber each other.
+
+```
+git worktree add ../sonduit-<task> -b <task>
+```
+
+**Mocked MA responses are fixture data, not the real API shape.** When a unit
+touches MA API behaviour (stream URLs, tokens, browse shape), verify against
+the `music-assistant` docs in docs-mcp — fixtures drift.
+
+## Commit messages
+
+When you have been asked to commit (see the rule above), explain *why*, not
+what — the diff shows what. Where a change is non-obvious or looks like
+something a future reader would "tidy up", say what breaks if they do.

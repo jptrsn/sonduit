@@ -31,7 +31,9 @@ both in Docker and in local dev.
 
 - [ ] `cd backend && uv sync` succeeds from a clean checkout; `uv.lock` present.
 - [ ] `docker compose up` builds the image and the app process stays up; logs
-      show startup.
+      show startup. **Manual (human) verification — excluded from unattended
+      runs (tests-only device policy, decided 2026-10-12); must be listed in
+      the phase report's NOT VERIFIED section.**
 - [ ] `GET /api/health` returns 200 JSON (db: "unavailable" pre unit-02).
 - [ ] Requesting with `X-Ingress-Path: /api/sonduit` serves the app under that
       prefix (verified by test or curl against compose).
