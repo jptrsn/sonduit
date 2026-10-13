@@ -7,7 +7,8 @@ on:
 
 jobs:
   gates:
-    runs-on: ubuntu-latest
+    # pinned: ubuntu-latest migrates to a new base image 2026-10-19
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: backend
@@ -15,7 +16,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Detect backend
         id: detect
-        # job-level if cannot use hash-files, so the greenfield guard lives here
+        # job-level if cannot use hash-files, so the greenfield guard lives
+        # here; it must run at the repo root (backend/ may not exist yet)
+        working-directory: .
         run: |
           if [ -f backend/pyproject.toml ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
