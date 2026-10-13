@@ -1,0 +1,22 @@
+# Build context is the repo root (docker-compose.yml) and app/Dockerfile runs
+# `uv sync --frozen --no-dev` before `COPY backend/ ./`. Anything below would
+# otherwise be shipped into the image from whatever host builds it.
+
+# host virtualenv (its interpreter symlinks point at host paths) — would
+# overwrite the venv `uv sync` creates inside the image
+.venv
+backend/.venv
+
+# tool caches
+**/__pycache__/
+**/.ruff_cache/
+**/.pytest_cache/
+
+# test code is not part of the runtime image
+backend/tests/
+
+# repo metadata not referenced by the Dockerfile
+.git
+.agent
+.ai-dlc
+docker-compose.yml
