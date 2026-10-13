@@ -1,5 +1,14 @@
 FROM python:3.12-slim
 
+# Required on the Dockerfile itself when the image is not built by the Home
+# Assistant builder actions (home-assistant-apps docs, "App Dockerfile").
+# BUILD_VERSION is the build arg the builder passes; the default matches
+# app/config.yaml `version` for manual builds.
+ARG BUILD_VERSION=1.0.0
+LABEL io.hass.version="$BUILD_VERSION" \
+    io.hass.type="app" \
+    io.hass.arch="aarch64|amd64"
+
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 WORKDIR /app/backend
