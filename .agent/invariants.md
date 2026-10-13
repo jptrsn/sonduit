@@ -23,6 +23,7 @@ surface it, do not silently pick a side.
 | 11 | Stack: FastAPI + aiosqlite + Pydantic v2, uv-managed, in `backend/` | stack |
 | 12 | Offline sync covers local-library files only | scope guard |
 | 13 | Inbound external scrobble ingestion is parked (out of v1) | scope guard |
+| 14 | Ingress serving: bare path + `X-Ingress-Path` prefix, strip before routing | architecture |
 
 ## Data layer
 
@@ -85,6 +86,18 @@ project explicitly does not want.
 **10. All API and static routes honor `X-Ingress-Path`.**
 WHY: Ingress serves the app under a per-install path prefix; any route that
 ignores the header 404s in production while working in dev.
+
+**14. Ingress serving: the app serves all routes at the bare path AND under
+the `X-Ingress-Path` prefix; when the header is present the middleware
+strips the prefix before routing, and `request.state.ingress_path`
+(normalized prefix, `""` for absent/root) is the single source of truth for
+absolute URL generation.**
+WHY: The HA Ingress docs say the header "may be filtered to obtain the base
+URL" but do not document whether the proxy rewrites the forwarded path;
+production HA forwards without the prefix while local dev/curl sends the
+full path with the header. Serving both shapes keeps invariant 10 true in
+both environments. Later units (ingress-ui asset URLs, playback-plan stream
+hints) must build absolute URLs from the header, never a hardcoded prefix.
 
 ## Stack
 
