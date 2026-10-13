@@ -11,13 +11,13 @@ INGRESS = {"X-Ingress-Path": "/api/sonduit"}
 def test_api_under_ingress_prefix_is_served(client):
     response = client.get("/api/sonduit/api/health", headers=INGRESS)
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "db": "unavailable"}
+    assert response.json() == {"status": "ok", "db": "ok"}
 
 
 def test_api_without_header_is_served_at_bare_path(client):
     response = client.get("/api/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "db": "unavailable"}
+    assert response.json() == {"status": "ok", "db": "ok"}
 
 
 def test_static_panel_under_ingress_prefix_is_served(client):
@@ -43,4 +43,4 @@ def test_ingress_prefix_is_segment_aware(client):
 def test_header_without_leading_slash_is_normalized(client):
     response = client.get("/api/sonduit/api/health", headers={"X-Ingress-Path": "api/sonduit"})
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "db": "unavailable"}
+    assert response.json() == {"status": "ok", "db": "ok"}

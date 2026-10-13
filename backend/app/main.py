@@ -1,6 +1,7 @@
 """Sonduit FastAPI application factory and Ingress path handling."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -8,6 +9,7 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 
 from app.api.health import router as health_router
+from app.db.database import Database, resolve_db_path
 
 INGRESS_PATH_HEADER = "X-Ingress-Path"
 
@@ -22,8 +24,26 @@ def normalize_ingress_path(raw: str) -> str:
     return path.rstrip("/")
 
 
-def create_app() -> FastAPI:
-    application = FastAPI(title="Sonduit", version="1.0.0")
+def create_app(db_path: str | Path | None = None) -> FastAPI:
+    """Application factory.
+
+    The database is opened (WAL pragmas) and migrated at startup, and closed
+    at shutdown. db_path overrides the resolved location; tests point it at
+    a temp file, production uses the resolved SONDUIT_DATA_DIR path.
+    """
+    database = Database(resolve_db_path() if db_path is None else Path(db_path))
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await database.open()
+        await database.migrate()
+        try:
+            yield
+        finally:
+            await database.close()
+
+    application = FastAPI(title="Sonduit", version="1.0.0", lifespan=lifespan)
+    application.state.db = database
 
     @application.middleware("http")
     async def resolve_ingress_path(
