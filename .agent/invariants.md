@@ -28,6 +28,7 @@ surface it, do not silently pick a side.
 | 16 | All DATETIME columns store UTC ISO-8601 TEXT stamped by `app.db.now_utc()` | data layer |
 | 17 | One shared aiosqlite connection is the single writer and reader | data layer |
 | 18 | MA is reached only through its command API; env config `MA_BASE_URL`/`MA_ACCESS_TOKEN`/`MA_STREAM_BASE_URL` | architecture |
+| 19 | Provider scope: `provider_config` tracks exactly the active MA music providers; missing row ⇒ in scope; enforced in browse/search | architecture |
 
 ## Data layer
 
@@ -148,6 +149,29 @@ stream URL for an arbitrary (provider, item). Fixtures in
 full-playback URLs via the queue flow (`player_queues/play_media` + queue
 session on `MA_STREAM_BASE_URL`), not by assuming a per-item stream-URL
 endpoint — see blocker B2.
+
+**19. Provider scope (US-01): `provider_config (provider_id, enabled,
+updated_at)` tracks exactly the active MA music providers. Reconcile runs
+at app start and on `POST /api/providers/refresh`: newly-active providers
+are seeded as enabled, rows for providers that are no longer active are
+removed, and user flags on surviving rows are preserved. A provider with
+no row is in scope (default = all active). Scope is enforced at the API
+layer: browse/search targeting an out-of-scope provider → 404
+`provider_disabled`; unfiltered search spans the active in-scope
+providers only (empty scope → empty result, no MA call).
+Enable/disable is `PUT /api/providers/{id}/config` — an upsert, so scope
+stays configurable before the first successful reconcile and while MA is
+unreachable (scope is local state).**
+WHY: US-01 — the catalog scope is a per-install user choice that must
+survive restart and MA provider churn, and must be *enforced*
+(browse/search only serve in-scope providers), not merely displayed.
+"No row = in scope" keeps first run and the MA-down window at the
+documented default without a seed flag — flipping it to out-of-scope
+would empty the catalog until the first reconcile. Dropping rows for
+gone providers keeps the table answerable ("which providers do we pull
+from") and prevents a stale disabled flag on a vanished provider.
+Startup reconcile failure only logs (unit 03 criterion 6: an unreachable
+MA must never block app start).
 
 ## Stack
 
