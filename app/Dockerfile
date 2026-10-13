@@ -30,4 +30,9 @@ EXPOSE 8099
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/api/health', timeout=3)"]
 
-CMD ["uv", "run", "--frozen", "uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8099"]
+# Entrypoint (runs as the sonduit user, like everything above it):
+# app/ha_options.py applies /data/options.json — the file the Supervisor
+# writes the configured app options to (HA app docs, "App script") — to
+# the environment, then execs uvicorn in this exact form. A run without
+# /data/options.json (dev host) is a no-op: plain env vars, invariants 15/18.
+CMD ["uv", "run", "--frozen", "python", "-m", "app.ha_options"]

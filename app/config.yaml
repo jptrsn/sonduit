@@ -19,10 +19,12 @@ watchdog: http://[HOST]:[PORT:8099]/api/health
 map:
   - type: data
     path: /data
-# App options (HA app docs, "Options / Schema"): each option is injected
-# into the app's environment under its name, which is the env var the
-# backend reads (MA_BASE_URL/MA_ACCESS_TOKEN per invariant 18,
-# SONDUIT_DATA_DIR per invariant 15).
+# App options (HA app docs, "App script"): the Supervisor writes the
+# configured options to /data/options.json; the image entrypoint
+# (app/ha_options.py) applies every non-empty option as the environment
+# variable of the same name before execing uvicorn (MA_BASE_URL/
+# MA_ACCESS_TOKEN per invariant 18, SONDUIT_DATA_DIR per invariant 15).
+# Empty or absent options leave the environment default in effect.
 options:
   MA_BASE_URL: http://homeassistant:2291
   MA_ACCESS_TOKEN: ""

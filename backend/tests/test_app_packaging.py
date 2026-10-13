@@ -15,8 +15,15 @@ Guards requirements that live in the HA app docs, not in the app code:
   (the venv with its host interpreter symlinks, tool caches, tests) would
   otherwise be shipped into the image and overwrite what the image built
   for itself; `.dockerignore` must keep it out of the context.
+- HA app docs, "App script" (unit-04 review round 1, finding F1): the
+  Supervisor writes app options to `/data/options.json` and the app's own
+  script consumes them — there is no Supervisor-side injection into the
+  environment. The image CMD must therefore run the bridge entrypoint
+  (`app.ha_options`), not uvicorn directly, and the entrypoint must exec
+  uvicorn in the exact form the image was verified with (unit-01 report).
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -63,6 +70,32 @@ def test_dockerfile_version_label_matches_config_version():
         assert match, f"build arg {version} is not defined in the Dockerfile"
         version = match.group(1)
     assert version == _config_version()
+
+
+def test_dockerfile_cmd_runs_the_options_bridge_entrypoint():
+    text = DOCKERFILE.read_text()
+    match = re.search(r"^CMD\s+(\[.*\])\s*$", text, re.M)
+    assert match, "CMD missing from app/Dockerfile"
+    cmd = json.loads(match.group(1))
+    assert cmd == ["uv", "run", "--frozen", "python", "-m", "app.ha_options"]
+
+
+def test_entrypoint_execs_the_verified_uvicorn_form():
+    # The entrypoint must exec uvicorn in the exact form the image was
+    # verified with (unit-01 report); this keeps the form answerable
+    # even though the CMD no longer spells it out.
+    from app.ha_options import UVICORN_ARGS
+
+    assert UVICORN_ARGS == (
+        "-m",
+        "uvicorn",
+        "app.main:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8099",
+    )
 
 
 def test_dockerignore_keeps_dev_host_state_out_of_the_build_context():

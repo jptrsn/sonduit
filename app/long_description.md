@@ -14,9 +14,11 @@ independent mobile clients.
 
 Sonduit is configured through environment variables, all with sane
 defaults for a standard Home Assistant + Music Assistant Supervisor
-install. In an app install, the MA and data-dir settings are exposed as
-app options (Settings → Apps → Sonduit); each option is passed to the
-container as the environment variable of the same name.
+install. In an app install, the MA and data-dir settings are also
+exposed as app options (Settings → Apps → Sonduit): the Supervisor
+stores them in `/data/options.json`, and on startup the app applies
+every non-empty option as the environment variable of the same name.
+Clearing an option to empty leaves the environment default in effect.
 
 | Variable | Default | Description |
 |---|---|---|
