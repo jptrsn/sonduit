@@ -149,3 +149,75 @@ All checks passed!
   disposition for a pre-submission security pass.
 - The starlette TestClient deprecation warning (httpx2) is a library-internal
   notice; no sonduit action taken in U1.
+
+## Review round 1
+
+- FINDING F1 (major · fact — `app/Dockerfile:12`: no `.dockerignore`; a
+  build host that has run `uv sync` ships `backend/.venv` (48 MB, host
+  interpreter symlinks), `backend/tests/`, and tool caches into the image,
+  overwriting the venv `uv sync --frozen --no-dev` created in-image):
+  fixed (commit `fc8d80f`). Added repo-root `.dockerignore` (the compose
+  build context): `.venv` + `backend/.venv`, `**/__pycache__/`,
+  `**/.ruff_cache/`, `**/.pytest_cache/`, `backend/tests/`, plus
+  `.git`, `.agent`, `.ai-dlc`, `docker-compose.yml` — everything the
+  Dockerfile does not reference. `test_dockerignore_keeps_dev_host_state_out_of_the_build_context`
+  pins the required entries so a future "tidy-up" cannot re-open the leak.
+  `docker build` itself remains NOT VERIFIED (tests-only policy); the
+  patterns were verified by inspection against the context layout (only
+  `backend/pyproject.toml`, `backend/uv.lock`, and `backend/` are
+  referenced by the Dockerfile).
+- FINDING F2 (major · fact — `app/Dockerfile`: no `io.hass.*` labels; the
+  HA app docs ("App Dockerfile", home-assistant-apps in docs-mcp) require
+  `io.hass.version` / `io.hass.type="app"` / `io.hass.arch` on the
+  Dockerfile when not built by the HA builder actions, and this repo has
+  no builder actions — `ci.yaml` runs gates only — while the image's
+  stated consumption is the Supervisor): fixed (commit `fc8d80f`). Added
+  `ARG BUILD_VERSION=1.0.0` +
+  `LABEL io.hass.version="$BUILD_VERSION" io.hass.type="app"
+  io.hass.arch="aarch64|amd64"`. Deliberate deviation from the finding's
+  suggested `ARG APP_VERSION`: the docs' build-args table names
+  `BUILD_VERSION` as the arg the builder passes (read from
+  `config.yaml`), so when a publish pipeline lands the label tracks the
+  config version automatically; for manual builds the `1.0.0` default
+  matches `app/config.yaml` `version`, as the docs require (config
+  version must match the image tag). `test_dockerfile_carries_io_hass_labels`
+  and `test_dockerfile_version_label_matches_config_version` pin the
+  labels and the version agreement.
+- GATES re-run tails:
+
+  `uv run pytest -q`:
+
+  ```
+  ..........                                                               [100%]
+  =============================== warnings summary ===============================
+  .venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+    /Users/oblivious/Documents/sonduit/backend/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+      from starlette.testclient import TestClient as TestClient  # noqa
+
+  -- Docs: https://docs.pytest.org/en/stable/how-to/capture/warnings.html
+  10 passed, 1 warning in 0.03s
+  ```
+
+  `uv run ruff check .`:
+
+  ```
+  All checks passed!
+  ```
+
+  `uv run ruff format --check .`:
+
+  ```
+  8 files already formatted
+  ```
+
+- OBSERVED additions (behaviour changed: image packaging, pinned by tests):
+  - `test_dockerfile_carries_io_hass_labels` (parses `app/Dockerfile` LABEL
+    instructions) → `io.hass.type == "app"`, `io.hass.arch` covers
+    `amd64` + `aarch64`, `io.hass.version` present → passed.
+  - `test_dockerfile_version_label_matches_config_version` (resolves the
+    label's `$BUILD_VERSION` reference to the `ARG` default and compares
+    against `app/config.yaml` `version`) → `"1.0.0" == "1.0.0"` → passed.
+  - `test_dockerignore_keeps_dev_host_state_out_of_the_build_context`
+    (parses repo-root `.dockerignore` entries) → all required entries
+    (`.venv`, `backend/.venv`, `**/__pycache__/`, `**/.ruff_cache/`,
+    `**/.pytest_cache/`, `backend/tests/`) present → passed.
