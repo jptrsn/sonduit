@@ -9,7 +9,7 @@ passes: [dev]
 active_pass: "dev"
 iterates_on: ""
 created: 2026-10-10
-status: active
+status: completed
 quality_gates:
   - name: tests
     command: "cd backend && uv run pytest -q"

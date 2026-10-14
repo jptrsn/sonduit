@@ -1,4 +1,4 @@
-# Overnight pipeline — sonduit `backend-foundation` (unattended serial build → PR → review → merge)
+# Overnight pipeline — sonduit (unattended serial build → PR → review → merge)
 
 This is the authoritative process definition for an **unattended overnight run**
 of serial units: build → PR → review → (fix → re-review)\* → merge → next
@@ -26,6 +26,27 @@ re-litigate):**
    unit's `.ai-dlc` frontmatter status is synced `pending → completed` and
    committed to `main` (AI-DLC state sync, user decision 2026-10-12).
 
+## Current state & next work (updated 2026-10-14)
+
+**The run configured below (`backend-foundation`, U1–U4) is COMPLETE** — all
+units built, reviewed, and merged (PRs #1–#4), plus a post-run
+container-verification defect fix (PR #5, merged as `6ec7330`; report in
+`.agent/reports/container-verification-report.md`). `main` is clean at that
+merge. The run ledgers (`.agent/reports/overnight-ledger.md`,
+`.agent/reports/overnight-ledger-f1-nosync.md`) are run history.
+
+**A fresh session asked for "the next work" picks this up:** intent 2
+`lazy-indexing-telemetry` is next in the backlog but is **not yet
+elaborated** (no `intent.md` / unit specs), so this build pipeline cannot run
+for it yet. The next work is a *design* task: elaborate intent 2 from
+`project_specification.md` (US-06/US-09, FR-2.2/FR-2.3, NFR-1, §5; FR-2.4
+stays PARKED per invariant 13) in the format of
+`.ai-dlc/backend-foundation/`, then re-instantiate this document's Run
+configuration for the new units (units, prior state, fresh gitignored ledger
+path) and kick off a fresh session with the Kickoff message. The full
+handoff, including what intent 1 already ships as foundations, is in
+`.ai-dlc/backlog.md` under "Next up".
+
 ## Assumptions (checked at instantiation)
 
 - Harness that can spawn **fresh-context subagents** (opencode Task tool,
@@ -46,6 +67,11 @@ adaptation (adaptations happen before kickoff only).
 
 A fresh session must be able to execute the entire run from this document +
 this section alone.
+
+**The configuration below is the COMPLETED `backend-foundation` run, kept for
+audit — do not execute it** (its `prior state` row is stale by design of
+this run's start point). See "Current state & next work" above; the next run
+re-instantiates this section before kickoff.
 
 | Key | Value |
 |---|---|

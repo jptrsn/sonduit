@@ -172,7 +172,7 @@ When implementing this specification in an agentic coding environment, adhere to
 
 | # | Intent slug | Summary | Status |
 |---|-------------|---------|--------|
-| 1 | `backend-foundation` | FastAPI scaffold, HA app packaging, SQLite WAL schema, Music Assistant provider abstraction, provider config | **active** |
+| 1 | `backend-foundation` | FastAPI scaffold, HA app packaging, SQLite WAL schema, Music Assistant provider abstraction, provider config | **done** |
 | 2 | `lazy-indexing-telemetry` | HA playback event listener, metrics pipeline, lazy-insertion routine | queued |
 | 3 | `playlist-engine` | Static playlist CRUD + smart playlist JSON→SQL rule compiler | queued |
 | 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | queued |
