@@ -32,7 +32,13 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 
 # Entrypoint (runs as the sonduit user, like everything above it):
 # app/ha_options.py applies /data/options.json — the file the Supervisor
-# writes the configured app options to (HA app docs, "App script") — to
+# writes the configured options to (HA app docs, "App script") — to
 # the environment, then execs uvicorn in this exact form. A run without
 # /data/options.json (dev host) is a no-op: plain env vars, invariants 15/18.
-CMD ["uv", "run", "--frozen", "python", "-m", "app.ha_options"]
+# --no-sync is load-bearing: the venv is baked by a root-owned RUN layer and
+# `uv sync` ran before COPY backend/, so at runtime (uid 1000) uv's
+# freshness check sees a stale editable install and attempts a re-sync that
+# dies with EACCES on the root-owned .venv (container restart loop, found in
+# container verification 2026-10-13). The runtime environment is immutable
+# by design; --no-sync says exactly that. See invariant 20.
+CMD ["uv", "run", "--frozen", "--no-sync", "python", "-m", "app.ha_options"]

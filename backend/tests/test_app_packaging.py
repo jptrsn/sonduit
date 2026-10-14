@@ -77,7 +77,17 @@ def test_dockerfile_cmd_runs_the_options_bridge_entrypoint():
     match = re.search(r"^CMD\s+(\[.*\])\s*$", text, re.M)
     assert match, "CMD missing from app/Dockerfile"
     cmd = json.loads(match.group(1))
-    assert cmd == ["uv", "run", "--frozen", "python", "-m", "app.ha_options"]
+    # --no-sync is load-bearing (invariant 20): without it the non-root
+    # runtime hits EACCES re-syncing the root-owned baked venv.
+    assert cmd == [
+        "uv",
+        "run",
+        "--frozen",
+        "--no-sync",
+        "python",
+        "-m",
+        "app.ha_options",
+    ]
 
 
 def test_entrypoint_execs_the_verified_uvicorn_form():
