@@ -44,6 +44,15 @@ DEFAULT_OPEN_TIMEOUT = 10.0
 _TASK_NAME = "ha-event-listener"
 
 
+class HACommandError(Exception):
+    """HA answered a WS command with ``success: false``.
+
+    The session cannot complete its contract (bootstrap/subscribe) and
+    ends; the reconnect loop retries with backoff. A failed command must
+    never degrade the listener to a connected-but-unsubscribed state.
+    """
+
+
 class HAEventListener:
     """Delivers HA ``media_player.*`` state changes to an async callback.
 
@@ -52,7 +61,10 @@ class HAEventListener:
     Backoff: connection failures double the delay from ``min_delay`` up to
     ``max_delay``; after ``auth_invalid`` the delay is a constant
     ``auth_failed_delay`` (a wrong token will not fix itself) until a
-    session authenticates, which resets the chain to ``min_delay``.
+    session authenticates, which resets the chain to ``min_delay``. A
+    ``success: false`` result from ``get_states``/``subscribe_events``
+    ends the session the same way (``HACommandError`` → backoff → retry);
+    the listener never runs a connected-but-unsubscribed session.
     """
 
     def __init__(
@@ -176,7 +188,12 @@ class HAEventListener:
                     self._ws = None
 
     async def _bootstrap(self, ws: ClientConnection) -> None:
-        """get_states → deliver media_player states as seeds → subscribe."""
+        """get_states → deliver media_player states as seeds → subscribe.
+
+        A ``success: false`` result raises ``HACommandError`` (the session
+        ends → reconnect with backoff); the listener never sends
+        ``subscribe_events`` after a failed bootstrap.
+        """
         states = await self._call(ws, {"type": "get_states"})
         if isinstance(states, list):
             for state in states:
@@ -188,7 +205,12 @@ class HAEventListener:
         await self._call(ws, {"type": "subscribe_events", "event_type": STATE_CHANGED})
 
     async def _call(self, ws: ClientConnection, message: dict[str, Any]) -> Any:
-        """Send an id'd command and await its result message."""
+        """Send an id'd command and await its result message.
+
+        Raises ``HACommandError`` on a ``success: false`` result, ending
+        the session (the reconnect loop retries with backoff) instead of
+        degrading it to a connected-but-unsubscribed zombie.
+        """
         message_id = self._next_id
         self._next_id += 1
         await ws.send(json.dumps({**message, "id": message_id}))
@@ -200,10 +222,9 @@ class HAEventListener:
                 and reply.get("id") == message_id
             ):
                 if reply.get("success") is False:
-                    logger.warning(
-                        "HA WS command %r failed: %r", message.get("type"), reply.get("error")
+                    raise HACommandError(
+                        f"HA WS command {message.get('type')!r} failed: {reply.get('error')!r}"
                     )
-                    return None
                 return reply.get("result")
             # Unexpected message before the result (possible only before the
             # subscription exists); ignore it.

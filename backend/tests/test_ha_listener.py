@@ -243,3 +243,68 @@ async def test_stop_closes_connection_and_leaves_no_tasks() -> None:
         await listener.stop()  # idempotent
     finally:
         await server.stop()
+
+
+async def test_failed_get_states_ends_session_and_reconnects() -> None:
+    # Review round 1 (F1) + unit report ASSUMPTIONS: a success:false
+    # result ends the session (→ reconnect with backoff), and the
+    # listener never degrades to a connected-but-unsubscribed state
+    # (invariant 21 "connected reflects state", D7/D10).
+    tv = make_state("media_player.tv", "playing", media_content_id="spotify--s://track/1")
+    server = await MockHAServer(token="tok", states=[tv], fail_commands={"get_states"}).start()
+    try:
+        recorder = Recorder()
+        listener = _listener(server.uri, recorder, min_delay=0.02, max_delay=0.08)
+        await listener.start()
+        try:
+            # The failed session ended: a second connection was opened
+            # (in the old code the session ran on the first connection
+            # forever and this never happened).
+            await wait_for(lambda: server.connection_count >= 2, timeout=5.0)
+            # No zombie: connected settles back to False between attempts.
+            await wait_for(lambda: not listener.connected)
+            assert recorder.calls == []  # no seeds from a failed bootstrap
+            assert server.subscribed_count == 0  # subscribe never sent
+        finally:
+            await listener.stop()
+        assert listener.connected is False
+    finally:
+        await server.stop()
+
+
+async def test_failed_subscribe_events_ends_session_and_reconnects() -> None:
+    # Review round 1 (F1) + unit report ASSUMPTIONS: a failed
+    # subscribe_events must end the session (→ reconnect with backoff),
+    # not run the read loop with connected=True while unsubscribed.
+    tv = make_state("media_player.tv", "playing", media_content_id="spotify--s://track/1")
+    server = await MockHAServer(
+        token="tok", states=[tv], fail_commands={"subscribe_events"}
+    ).start()
+    try:
+        recorder = Recorder()
+        listener = _listener(server.uri, recorder, min_delay=0.02, max_delay=0.08)
+        await listener.start()
+        try:
+            # Known-present control: get_states succeeded, so the
+            # bootstrap seed IS delivered (old_state=None marker).
+            await wait_for(lambda: len(recorder.calls) >= 1)
+            assert recorder.calls[0] == ("media_player.tv", None, tv)
+            # But the failed subscription ended the session: the
+            # listener reconnected (the old zombie stayed on connection 1).
+            await wait_for(lambda: server.connection_count >= 2, timeout=5.0)
+            await wait_for(lambda: not listener.connected)
+            assert server.subscribed_count == 0  # no connection ever subscribed
+            # No live events reach an unsubscribed listener: the
+            # user-visible "telemetry silently dead" shape is impossible.
+            old = make_state("media_player.tv", "playing", media_position=1)
+            new = make_state("media_player.tv", "playing", media_position=2)
+            await server.send_state_changed("media_player.tv", old, new)
+            await asyncio.sleep(0.15)
+            assert not any(
+                call[0] == "media_player.tv" and call[1] is not None for call in recorder.calls
+            )
+        finally:
+            await listener.stop()
+        assert listener.connected is False
+    finally:
+        await server.stop()

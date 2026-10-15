@@ -39,10 +39,17 @@ class MockHAServer:
     """An asyncio ``websockets.serve`` speaking the minimal HA protocol."""
 
     def __init__(
-        self, *, token: str = "test-token", states: list[dict[str, Any]] | None = None
+        self,
+        *,
+        token: str = "test-token",
+        states: list[dict[str, Any]] | None = None,
+        fail_commands: set[str] | None = None,
     ) -> None:
         self.token = token
         self.states = states if states is not None else []
+        # Command types (e.g. {"get_states", "subscribe_events"}) that
+        # answer with the HA error shape (success: false + error object).
+        self.fail_commands = fail_commands if fail_commands is not None else set()
         self._server: Server | None = None
         self._connections: list[_Connection] = []
         # One received-message list per accepted connection, in order.
@@ -134,29 +141,33 @@ class MockHAServer:
                     if not accepted:
                         # HA closes with 4001 (unauthorized) after auth_invalid.
                         await ws.close(code=4001)
-                elif mtype == "get_states":
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "id": message.get("id"),
-                                "type": "result",
-                                "success": True,
-                                "result": self.states,
-                            }
-                        )
-                    )
-                elif mtype == "subscribe_events":
-                    conn.subscribed = True
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "id": message.get("id"),
-                                "type": "result",
-                                "success": True,
-                                "result": None,
-                            }
-                        )
-                    )
+                elif mtype in ("get_states", "subscribe_events"):
+                    if mtype in self.fail_commands:
+                        result: dict[str, Any] = {
+                            "id": message.get("id"),
+                            "type": "result",
+                            "success": False,
+                            "error": {
+                                "code": "mock_failure",
+                                "message": f"mocked {mtype} failure",
+                            },
+                        }
+                    elif mtype == "get_states":
+                        result = {
+                            "id": message.get("id"),
+                            "type": "result",
+                            "success": True,
+                            "result": self.states,
+                        }
+                    else:
+                        conn.subscribed = True
+                        result = {
+                            "id": message.get("id"),
+                            "type": "result",
+                            "success": True,
+                            "result": None,
+                        }
+                    await ws.send(json.dumps(result))
         finally:
             if conn in self._connections:
                 self._connections.remove(conn)
