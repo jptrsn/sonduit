@@ -2,31 +2,38 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-14)
+## Next up (updated 2026-10-15)
 
-Intent 2 `lazy-indexing-telemetry` is next but is **not yet elaborated** — it
-has no `intent.md` or unit specs, and the overnight build pipeline
-(`.agent/overnight-pipeline.md`) can only build spec'd units. A session
-asked to "pick up the next work" does this:
+Intent 2 `lazy-indexing-telemetry` is **elaborated** (2026-10-15).
+`.ai-dlc/lazy-indexing-telemetry/` holds `intent.md` — US-06/US-09,
+FR-2.2/FR-2.3, NFR-1/NFR-2, §5 step 2 (the scrobble-webhook sentence stays
+**PARKED** per invariant 13) — plus three unit specs (U1 HA event listener,
+U2 playback session tracker, U3 telemetry pipeline & wiring). The intent
+pins the verified external facts (HA WS proxy for apps, the MA
+`media_content_id`/URI shape) and the settled play/skip semantics
+(D1–D10, incl. the position rule for skips).
 
-1. **Elaborate intent 2** from `project_specification.md`: US-06 (lazy
-   insertion moment, UTC `date_added`), US-09 (passive HA playback event
-   monitoring → `play_count`/`skip_count`/`last_played`/`last_skipped`),
-   FR-2.2 (insertion triggers), FR-2.3 (UTC stamping), NFR-1, §5 guidance
-   steps. FR-2.4 (external scrobble ingestion) stays **PARKED** (invariant
-   13). Format modeled on `.ai-dlc/backend-foundation/` (intent.md with
-   quality gates + `unit-NN-*.md` with completion criteria).
-2. Build on what intent 1 already ships — the metrics primitives exist:
-   `get_or_insert_track` (lazy-insertion, invariant 3), `update_playback_stats`,
-   `resolve_user_id` (`backend/app/db/repositories.py`), the MA client
-   (invariant 18) and provider scope (invariant 19). The new intent adds the
-   HA playback event listener + async metrics pipeline on top of those, not
-   the primitives.
-3. **Re-instantiate the next overnight run**: update the Run configuration in
-   `.agent/overnight-pipeline.md` (units, prior state, fresh gitignored
-   ledger path — the `overnight-ledger*.md` pattern is already ignored),
-   commit + push, then start a fresh opencode session with the Kickoff
-   message in that document.
+The overnight pipeline's Run configuration (`.agent/overnight-pipeline.md`)
+has been **re-instantiated** for this run: units U1–U3 on
+`ai-dlc/lazy-indexing-telemetry/unit-*` branches, prior state = intent 1
+merged, fresh ledger `.agent/reports/overnight-ledger-lazy-indexing.md`
+(gitignored pattern), `websockets` added to the review-grounding libraries
+(indexed in docs-mcp).
+
+**New runtime dependency introduced by the elaboration:** `websockets`
+(asyncio WS client) — the HA WebSocket API is the only push channel an HA
+app has for passive event monitoring, and the stack has no WS client
+(`websockets` is flagged in `intent.md` and the run configuration; U1 adds
+it to `backend/pyproject.toml`).
+
+Remaining to start the run: **commit + push the elaboration, then start a
+fresh opencode session with the Kickoff message** in
+`.agent/overnight-pipeline.md`. The run builds on what intent 1 already
+ships — the metrics primitives (`get_or_insert_track`,
+`update_playback_stats`, `resolve_user_id` in `backend/app/db/`), the MA
+client (invariant 18) and provider scope (invariant 19); intent 2 adds the
+HA playback event listener + session tracker + async metrics pipeline on
+top of those, not the primitives.
 
 | # | Slug | Summary | Status |
 |---|------|---------|--------|

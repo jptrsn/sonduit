@@ -26,26 +26,23 @@ re-litigate):**
    unit's `.ai-dlc` frontmatter status is synced `pending → completed` and
    committed to `main` (AI-DLC state sync, user decision 2026-10-12).
 
-## Current state & next work (updated 2026-10-14)
+## Current state & next work (updated 2026-10-15)
 
-**The run configured below (`backend-foundation`, U1–U4) is COMPLETE** — all
-units built, reviewed, and merged (PRs #1–#4), plus a post-run
-container-verification defect fix (PR #5, merged as `6ec7330`; report in
-`.agent/reports/container-verification-report.md`). `main` is clean at that
-merge. The run ledgers (`.agent/reports/overnight-ledger.md`,
+**Intent 2 `lazy-indexing-telemetry` is ELABORATED** (2026-10-15):
+`.ai-dlc/lazy-indexing-telemetry/` holds `intent.md` (with the verified
+external facts — HA WS proxy, MA `media_content_id`/URI shape — and the
+settled play/skip semantics) plus three unit specs. **The run configuration
+below is the live configuration for that run** — it has been re-instantiated
+for it (units, prior state, fresh gitignored ledger path). Kick off a fresh
+session with the Kickoff message to start it.
+
+The previous run (`backend-foundation`, U1–U4) is COMPLETE: all units built,
+reviewed, and merged (PRs #1–#4), plus a post-run container-verification
+defect fix (PR #5, merged as `6ec7330`; report in
+`.agent/reports/container-verification-report.md`). Its run configuration is
+superseded by the one below and preserved in git history (commit `15ee939`).
+The run ledgers (`.agent/reports/overnight-ledger.md`,
 `.agent/reports/overnight-ledger-f1-nosync.md`) are run history.
-
-**A fresh session asked for "the next work" picks this up:** intent 2
-`lazy-indexing-telemetry` is next in the backlog but is **not yet
-elaborated** (no `intent.md` / unit specs), so this build pipeline cannot run
-for it yet. The next work is a *design* task: elaborate intent 2 from
-`project_specification.md` (US-06/US-09, FR-2.2/FR-2.3, NFR-1, §5; FR-2.4
-stays PARKED per invariant 13) in the format of
-`.ai-dlc/backend-foundation/`, then re-instantiate this document's Run
-configuration for the new units (units, prior state, fresh gitignored ledger
-path) and kick off a fresh session with the Kickoff message. The full
-handoff, including what intent 1 already ships as foundations, is in
-`.ai-dlc/backlog.md` under "Next up".
 
 ## Assumptions (checked at instantiation)
 
@@ -56,9 +53,11 @@ handoff, including what intent 1 already ships as foundations, is in
 - **CI that runs on PRs.** ✅ `.github/workflows/ci.yaml` (skips until
   `backend/pyproject.toml` exists — greenfield start).
 - A **standing instructions file** at the repo root. ✅ `AGENTS.md`.
-- Discrete, spec'd **units of work**. ✅ `.ai-dlc/backend-foundation/unit-*.md`.
-- A way to **observe behaviour**. ✅ test suite (mocked MA + TestClient) —
-  see adaptation 1.
+- Discrete, spec'd **units of work**. ✅
+  `.ai-dlc/lazy-indexing-telemetry/unit-*.md` (intent 2, elaborated
+  2026-10-15).
+- A way to **observe behaviour**. ✅ test suite (mocked MA, in-test mock HA
+  WS server, TestClient) — see adaptation 1.
 
 If an assumption stops holding mid-run, that is a hard blocker, not an
 adaptation (adaptations happen before kickoff only).
@@ -68,25 +67,26 @@ adaptation (adaptations happen before kickoff only).
 A fresh session must be able to execute the entire run from this document +
 this section alone.
 
-**The configuration below is the COMPLETED `backend-foundation` run, kept for
-audit — do not execute it** (its `prior state` row is stale by design of
-this run's start point). See "Current state & next work" above; the next run
-re-instantiates this section before kickoff.
+**The configuration below is the live `lazy-indexing-telemetry` run**
+(re-instantiated 2026-10-15 from the elaborated intent in
+`.ai-dlc/lazy-indexing-telemetry/`). It supersedes the completed
+`backend-foundation` configuration, which is preserved in git history
+(commit `15ee939`).
 
 | Key | Value |
 |---|---|
 | `repo` | `jptrsn/sonduit`, remote `origin` (`git@github.com:jptrsn/sonduit.git`), base branch `main`, merge style **merge commit** (`gh pr merge <n> --merge`) |
-| `units` | Strict chain (each depends on the previous): **U1** `unit-01-ha-app-scaffold` — branch `ai-dlc/backend-foundation/unit-01-ha-app-scaffold` — spec `.ai-dlc/backend-foundation/unit-01-ha-app-scaffold.md` — "HA App Scaffold & FastAPI Shell". **U2** `unit-02-sqlite-database` — branch `ai-dlc/backend-foundation/unit-02-sqlite-database` — spec `.ai-dlc/backend-foundation/unit-02-sqlite-database.md` — "SQLite Layer (WAL, Schema, Repositories)". **U3** `unit-03-ma-provider-client` — branch `ai-dlc/backend-foundation/unit-03-ma-provider-client` — spec `.ai-dlc/backend-foundation/unit-03-ma-provider-client.md` — "Music Assistant Provider Abstraction". **U4** `unit-04-provider-config` — branch `ai-dlc/backend-foundation/unit-04-provider-config` — spec `.ai-dlc/backend-foundation/unit-04-provider-config.md` — "Provider Scope Configuration" |
-| `prior state` | Nothing built: no code, no branches, no PRs. First unit starts at build (Step 1, U1); Step 0 opens no PR |
+| `units` | Strict chain (each depends on the previous): **U1** `unit-01-ha-event-listener` — branch `ai-dlc/lazy-indexing-telemetry/unit-01-ha-event-listener` — spec `.ai-dlc/lazy-indexing-telemetry/unit-01-ha-event-listener.md` — "HA Event Listener (WebSocket)". **U2** `unit-02-playback-sessions` — branch `ai-dlc/lazy-indexing-telemetry/unit-02-playback-sessions` — spec `.ai-dlc/lazy-indexing-telemetry/unit-02-playback-sessions.md` — "Playback Session Tracker (play/skip semantics)". **U3** `unit-03-telemetry-pipeline` — branch `ai-dlc/lazy-indexing-telemetry/unit-03-telemetry-pipeline` — spec `.ai-dlc/lazy-indexing-telemetry/unit-03-telemetry-pipeline.md` — "Telemetry Pipeline & Wiring (lazy insertion + metrics + API)" |
+| `prior state` | Intent 1 (`backend-foundation`) is fully merged to `main` (PRs #1–#5). `backend/` exists, gates are runnable, the lazy-indexing primitives (`get_or_insert_track`, `update_playback_stats`, `resolve_user_id`), the MA client, and the provider scope are shipped. Nothing of intent 2 is built: no `app/ha/`, no `app/telemetry/`, no `websockets` dep. First unit starts at build (Step 1, U1); Step 0 opens no PR |
 | `standing file` | `AGENTS.md` — "Done means" there: the three quality gates green; behaviour observed via the test suite; report in `.agent/reports/`; `invariants.md` updated |
-| `gates` | `cd backend && uv run pytest -q`; `cd backend && uv run ruff check .`; `cd backend && uv run ruff format --check .` — all must exit 0. Note: `backend/` does not exist until U1 creates it; the gates are only runnable from U1 onward |
+| `gates` | `cd backend && uv run pytest -q`; `cd backend && uv run ruff check .`; `cd backend && uv run ruff format --check .` — all must exit 0. `backend/` already exists (intent 1); gates runnable from the start. U1 adds the `websockets` dependency — the gates re-verify after `uv sync` |
 | `report format` | `.agent/reports/unit-NN-<slug>-report.md` per `.agent/verification-protocol.md` — mandatory fields: status line, GO/NO-GO CHECK, OBSERVED, NOT VERIFIED, DEVIATIONS, GATES, UNKNOWN |
-| `external deps` | **None required.** Music Assistant is mocked in tests (httpx MockTransport / fixture data); no live MA/HA instance is used by the run. If one is ever pointed at during a build, it holds the user's real library — read-only, never modify |
-| `device policy` | **Not applicable — tests-only** (user decision 2026-10-12). No container, no docker compose, no docker build. Behaviour is observed through pytest (mocked MA, TestClient). U1's compose criterion is manual (human) and must appear in its NOT VERIFIED section. Nothing to clean up beyond git state |
-| `review grounding` | Procedure: the `agentic-code-review` skill (docs-mcp-grounded, evidence per finding, consolidated report + verdict). Grounding libraries (pre-indexed in docs-mcp): `fastapi`, `pydantic`, `aiosqlite`, `httpx`, `pytest`, `pytest-asyncio`, `music-assistant`, `home-assistant`, `home-assistant-apps`, `docker`, `code-review-guide`. Contract: `.agent/invariants.md`. Open defects that must not be re-reported: `.agent/blockers.md` (currently empty). Unit spec: the unit's own file |
-| `unit exceptions` | None — all four units go through the same build → PR → review → merge flow |
+| `external deps` | **None required.** Music Assistant is mocked in tests (httpx MockTransport / fixture data). Home Assistant is mocked by an in-test asyncio WS server (the unit-01 test helper reused by U3) — no live MA/HA instance is used by the run. If one is ever pointed at during a build, it holds the user's real library — read-only, never modify |
+| `device policy` | **Not applicable — tests-only** (user decision 2026-10-12). No container, no docker compose, no docker build. Behaviour is observed through pytest (mocked MA, mocked HA WS, TestClient). No unit criterion this run requires a container, so nothing is deferred to NOT VERIFIED on that ground. Nothing to clean up beyond git state |
+| `review grounding` | Procedure: the `agentic-code-review` skill (docs-mcp-grounded, evidence per finding, consolidated report + verdict). Grounding libraries (pre-indexed in docs-mcp): `fastapi`, `pydantic`, `aiosqlite`, `httpx`, `pytest`, `pytest-asyncio`, `music-assistant`, `home-assistant`, `home-assistant-apps`, `docker`, `code-review-guide`, and — added for this run — `websockets` (the U1/U3 WS client). Contract: `.agent/invariants.md`. Open defects that must not be re-reported: `.agent/blockers.md` (B1 ingress port, B2 full-track stream URLs). Unit spec: the unit's own file |
+| `unit exceptions` | None — all three units go through the same build → PR → review → merge flow |
 | `review cap` | 3 |
-| `ledger path` | `.agent/reports/overnight-ledger.md` — **gitignored, must never be committed** |
+| `ledger path` | `.agent/reports/overnight-ledger-lazy-indexing.md` — **gitignored (the `overnight-ledger*.md` pattern), must never be committed** |
 
 ## Process invariants — do not re-litigate mid-run
 
@@ -143,10 +143,12 @@ Read .agent/overnight-pipeline.md and execute it from the start, using the run c
 
 ## The ledger
 
-`.agent/reports/overnight-ledger.md` — append-only, the single source of
-truth across subagent boundaries and orchestrator compaction. Created by the
-orchestrator in Step 0. It is run scratch, not a deliverable, and **must
-never be committed** (confirm it is gitignored in Step 0). Entry format:
+`<ledger path>` from the Run configuration (this run:
+`.agent/reports/overnight-ledger-lazy-indexing.md`) — append-only, the
+single source of truth across subagent boundaries and orchestrator
+compaction. Created by the orchestrator in Step 0. It is run scratch, not a
+deliverable, and **must never be committed** (confirm it is gitignored in
+Step 0). Entry format:
 
 ```
 ## <UTC timestamp> — <STEP NAME>
@@ -190,14 +192,15 @@ subagent's summary.
 4. `<cfg:prior state>` names no pushed unit without a PR — open nothing.
 5. Proceed to **Step 1** for U1.
 
-### Step 1 — build unit N (N ∈ {1, 2, 3, 4})
+### Step 1 — build unit N (N ∈ {1, 2, 3})
 
 1. Gate `PREVIOUS_MERGED` (skip for U1). Then:
    `git checkout main && git pull && git checkout -b <branch N>`.
 2. Record the verification plan in the ledger: **tests-only policy — no
    container** (adaptation 1); the unit's completion criteria are the
-   acceptance test; any criterion requiring docker build/compose goes to the
-   report's NOT VERIFIED section (U1's compose criterion).
+   acceptance test; no unit criterion this run requires a container, so
+   nothing is deferred to the report's NOT VERIFIED section on that ground
+   (this run's mocked-HA-WS / mocked-MA tests are the observation).
 3. Spawn the **build subagent** (template below). Wait for its return.
 4. Verify `BUILD_VERIFIED` (the orchestrator re-runs the gates itself).
    If the subagent returned `BLOCKED:` → hard blocker policy.
@@ -228,7 +231,7 @@ subagent's summary.
 3. Gate `MERGED`. Ledger entry with the merge SHA.
 4. `git checkout main && git pull`.
 5. **AI-DLC state sync** (adaptation 2): in
-   `.ai-dlc/backend-foundation/unit-NN-<slug>.md`, change the frontmatter
+   `.ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md`, change the frontmatter
    `status: pending` → `status: completed`; commit to `main` with message
    `docs(ai-dlc): mark unit-NN-<slug> completed`. Ledger entry.
 
@@ -236,10 +239,10 @@ subagent's summary.
 
 Ledger entry `PIPELINE COMPLETE` (or `PIPELINE STOPPED — <reason>`)
 containing: every PR with its number, state and head SHA; what was merged;
-what is left for the human — this run: the deferred container verification
-for U1 (docker build / `docker compose up`); every ASSUMPTIONS and BLOCKED
-entry from the ledger; device state: n/a (tests-only, no container). The
-session's last message mirrors this summary.
+what is left for the human — this run: nothing container-related
+(tests-only; no unit criterion requires a container); every ASSUMPTIONS and
+BLOCKED entry from the ledger; device state: n/a (tests-only, no container).
+The session's last message mirrors this summary.
 
 ## The unattended contract
 
@@ -253,7 +256,7 @@ Standing instructions: read AGENTS.md at the repository root before doing anythi
 This is an UNATTENDED run. There is no human at the terminal and nothing you do will be approved interactively:
 - NEVER call the `question` tool (or any human-confirmation tool), and never run anything that blocks on input (no `git rebase -i`, no `--interactive` flags, no editors).
 - If something is ambiguous, choose the minimal interpretation consistent with the unit spec, record it under ASSUMPTIONS in your report, and proceed. Do not widen scope to fix adjacent problems.
-- If you are truly blocked (a gate fails three times on the same fix, the verification environment is gone and cannot be recreated, the spec is ambiguous in a way that changes the shape of the build): stop working. Append a ledger entry to .agent/reports/overnight-ledger.md (reason, exact git state, the next action a human or fresh session would take), commit your current work ("WIP: " prefix if gates do not pass), push the branch, and return a summary that starts with "BLOCKED:".
+- If you are truly blocked (a gate fails three times on the same fix, the verification environment is gone and cannot be recreated, the spec is ambiguous in a way that changes the shape of the build): stop working. Append a ledger entry to .agent/reports/overnight-ledger-lazy-indexing.md (reason, exact git state, the next action a human or fresh session would take), commit your current work ("WIP: " prefix if gates do not pass), push the branch, and return a summary that starts with "BLOCKED:".
 ```
 
 ## Hard blocker policy
@@ -277,7 +280,11 @@ with the final summary naming the blocker. It does not attempt the next unit.
   on the host; Python 3.12 per the locked stack. `uv.lock` is committed from
   U1 onward; use `uv sync --frozen` for a reproducible env.
 - **No live services.** Music Assistant is mocked (httpx MockTransport /
-  fixture data). The only network dependency is the GitHub remote.
+  fixture data). Home Assistant is mocked by an in-test asyncio WS server
+  (unit-01's test helper, reused by unit-03) — the intent's "Verified
+  external facts" pin the HA WS protocol and the MA `media_content_id`/URI
+  shape; fixtures must mirror them. The only network dependency is the
+  GitHub remote.
 - **Docker** is installed on the host but is **not** part of this run
   (tests-only policy, adaptation 1). Do not run docker build / compose in an
   unattended session.
@@ -286,9 +293,11 @@ with the final summary naming the blocker. It does not attempt the next unit.
   install deps there (`cd backend && uv sync`) or symlink the main checkout's
   venv.
 - **Spec**: `project_specification.md` (§1 architecture, §4 schema, §6
-  settled design decisions); unit specs under
-  `.ai-dlc/backend-foundation/`. The `.ai-dlc/` files are specs + backlog —
-  the pipeline does not run AI-DLC's own execute flow.
+  settled design decisions); this run's intent spec
+  `.ai-dlc/lazy-indexing-telemetry/intent.md` (design decisions D1–D10 +
+  Verified external facts) and unit specs under
+  `.ai-dlc/lazy-indexing-telemetry/`. The `.ai-dlc/` files are specs +
+  backlog — the pipeline does not run AI-DLC's own execute flow.
 
 ## Prompt templates
 
@@ -300,21 +309,22 @@ lines are never edited.
 ### Build (Step 1)
 
 ```
-Your task: build Phase U<N> of backend-foundation, as defined in
-.ai-dlc/backend-foundation/unit-NN-<slug>.md (read the unit's own block:
+Your task: build Phase U<N> of lazy-indexing-telemetry, as defined in
+.ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md (read the unit's own block:
 scope and completion criteria). Branch <branch> already exists and is checked
 out; you are on it.
 
 Read, in order: .agent/invariants.md (index first, then everything relevant),
-.agent/blockers.md, project_specification.md §4 and §6, the previous unit's
-report if any (.agent/reports/unit-NN-<slug>-report.md, N-1), and the unit
-spec itself.
+.agent/blockers.md, .ai-dlc/lazy-indexing-telemetry/intent.md (its "Verified
+external facts" and design decisions D1–D10 are the contract for this unit),
+project_specification.md (the US/FR lines the unit cites), the previous
+unit's report if any (.agent/reports/unit-NN-<slug>-report.md, N-1), and the
+unit spec itself.
 
 The unit's "Done means" is in AGENTS.md; the unit's own completion criteria
 are the acceptance test. Verification policy: tests-only — no container.
-Behaviour is observed through the pytest suite (mocked MA, TestClient).
-Criteria requiring docker build/compose are out of scope for this run and go
-in the report's NOT VERIFIED section (U1's compose criterion).
+Behaviour is observed through the pytest suite (mocked MA, the in-test mock
+HA WS server, TestClient). No unit criterion this run requires a container.
 
 Commits: commit AND push to origin <branch> after each build step you have
 verified (the quality gates green at that point). Commit messages explain
@@ -352,13 +362,16 @@ ruff format --check . (the unit's behaviour verification is already recorded
 in the phase report — cite it, do not re-run it). Grounding libraries are
 pre-indexed in docs-mcp: fastapi, pydantic, aiosqlite, httpx, pytest,
 pytest-asyncio, music-assistant, home-assistant, home-assistant-apps, docker,
-code-review-guide.
+code-review-guide, websockets.
 
 Repo-specific review focus: .agent/invariants.md is a contract — a finding
 that conflicts with a numbered invariant is a fact-check against the
 invariant's WHY, not a style opinion. .agent/blockers.md lists open defects
 that are deliberately unfixed; do not re-report them as new. Unit spec:
-.ai-dlc/backend-foundation/unit-NN-<slug>.md.
+.ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md. The intent's "Verified
+external facts" (.ai-dlc/lazy-indexing-telemetry/intent.md) pin the HA WS
+protocol and the MA URI shape — treat them as fact-checked; a finding that
+contradicts them must bring its own primary-source evidence.
 
 You are read-only toward the repo and GitHub: no edits to tracked files, no
 push, no merge, no gh writes (no PR comments — the orchestrator posts your
@@ -402,8 +415,9 @@ Return (and only this):
 ## Crash recovery
 
 If the orchestrator session dies mid-run, start a fresh session with the
-Kickoff message. It will: read this document; read
-`.agent/reports/overnight-ledger.md`; check `RUN_UNIQUE` (a ledger whose last
+Kickoff message. It will: read this document; read the run's ledger
+(`<ledger path>` from the Run configuration); check `RUN_UNIQUE` (a ledger
+whose last
 entry is < 30 min old with `next:` not `PIPELINE COMPLETE` means another run
 may be live — stop); inspect `git status`, open PRs and `gh pr checks` to
 establish ground truth; then continue from the latest `next:`. Nothing in the
