@@ -31,6 +31,7 @@ surface it, do not silently pick a side.
 | 19 | Provider scope: `provider_config` tracks exactly the active MA music providers; missing row ⇒ in scope; enforced in browse/search | architecture |
 | 20 | HA app options are consumed by the app itself: the image entrypoint (`app/ha_options.py`) reads `/data/options.json` and applies non-empty options to the environment before execing uvicorn | architecture |
 | 21 | HA event transport: `app/ha/` is the sole HA WebSocket client (websockets asyncio API); D8 config resolution; `old_state is None` is the bootstrap/seed marker | architecture |
+| 22 | A failed HA WS command (`success: false`) ends the session (→ reconnect with backoff); never a connected-but-unsubscribed session | architecture |
 
 ## Data layer
 
@@ -246,3 +247,17 @@ the seed marker and the domain filter are the contract the session tracker
 silently breaks the whole telemetry loop, and a "simpler" single retry or a
 blocking start would violate D7 (HA restarts are routine; dev hosts have no
 HA at all).
+
+**22. A `success: false` result from `get_states` or `subscribe_events`
+ends the HA WS session.** The listener raises (`HACommandError`), the
+session maps to the `"error"` outcome, and the reconnect loop retries with
+backoff. The listener never runs a connected-but-unsubscribed session;
+`connected` reflects a live session only.
+WHY: review round 1, finding F1 (2026-10-15) — the shipped code logged a
+failed command and continued, so a failed `subscribe_events` left the
+listener reporting `connected: true` while delivering zero events and
+never retrying until TCP died: exactly the "connected reflects state"
+failure D7/D10 exist to prevent, and the opposite of the unit-01 report's
+own ASSUMPTIONS ("the session ends → reconnect with backoff"). Units 02/03
+key on `connected` as the telemetry loop's liveness signal; a zombie
+session would silently disable the whole loop while looking healthy.

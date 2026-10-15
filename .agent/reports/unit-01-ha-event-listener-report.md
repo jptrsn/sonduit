@@ -90,6 +90,32 @@ Full suite stability: `uv run pytest -q` run 5 consecutive times, 124
 passed each (11.4–11.5 s) — no timing flakiness observed in the WS
 tests.
 
+Review round 1 (F1 — a `success: false` command result must end the
+session; commit `c219a1b`):
+
+- `test_failed_get_states_ends_session_and_reconnects` → mock answers
+  `get_states` with HA's documented error shape (`success: false` +
+  `error` object, per the HA WS API docs "Error handling"): the listener
+  opened a second connection (the first session ended on the failure),
+  `connected` settled back to `False` between attempts, `recorder.calls
+  == []` (no seeds from a failed bootstrap), and
+  `server.subscribed_count == 0` (`subscribe_events` was never sent
+  after the failed `get_states`).
+- `test_failed_subscribe_events_ends_session_and_reconnects` → mock
+  fails only `subscribe_events`: the bootstrap seed WAS still delivered
+  as `("media_player.tv", None, <state>)` (known-present control that
+  the callback path works), then the session ended — a second
+  connection was opened, `connected` back to `False`,
+  `subscribed_count == 0`, and an injected `state_changed` produced no
+  delivery (no live events can reach an unsubscribed listener).
+- Discrimination check (negative-result trap): with the pre-fix
+  `listener.py` in place and the new mock mode as the driver, both tests
+  FAIL (10 s `wait_for` timeouts — the old code stays on connection 1
+  with `connected=True`, the zombie shape). On the fixed listener both
+  pass.
+- Full suite re-run after the fix: 126 passed, 11.73 s (124 + 2 new);
+  `tests/test_ha_listener.py` alone 10 passed.
+
 ## NOT VERIFIED — implemented but not exercised, and why
 
 - `docker build` / `docker compose up` and the listener running against a
@@ -190,3 +216,52 @@ All checks passed!
   (worktree-verified at that commit: 116 passed, ruff clean)
 - `c1a9efd` feat(ha): HA WebSocket event listener with reconnect backoff
   (gates green at that commit: 124 passed, ruff clean)
+- `c219a1b` fix(ha): end the WS session when get_states/subscribe_events
+  fail (review round 1, F1; gates green at that commit: 126 passed,
+  ruff clean)
+
+## Review round 1
+
+- FINDING F1 (major, fact): fixed (commit `c219a1b`). A `success: false`
+  result for `get_states`/`subscribe_events` now raises `HACommandError`
+  from `_call` instead of logging and returning `None`: the session ends
+  (`_session`'s `finally` clears `connected`), `_run_loop` maps the raise
+  to the existing `"error"` outcome → reconnect with backoff, and
+  `_bootstrap` never sends `subscribe_events` after a failed
+  `get_states`. This makes the code match the ASSUMPTIONS above ("the
+  session ends (→ reconnect with backoff)") — the alternative (keeping
+  continue-on-error) was not viable: the zombie `connected: true`
+  with zero delivery is the exact shape D7/D10's "connected reflects
+  state" exists to prevent, and nothing in the unit spec or invariants
+  sanctions it. `MockHAServer` gained `fail_commands` (answers with HA's
+  documented error shape, verified against the HA WS API docs
+  "Error handling"); two new tests pin reconnect + no-zombie for both
+  commands, both verified to fail against the pre-fix listener.
+  Invariant 22 records the settled behaviour.
+- GATES re-run tails (final tree, verbatim):
+
+```
+$ uv run pytest -q
+......................................................                   [100%]
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /Users/oblivious/Documents/sonduit/backend/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture/warnings.html
+126 passed, 1 warning in 11.74s
+```
+
+```
+$ uv run ruff check .
+All checks passed!
+```
+
+```
+$ uv run ruff format --check .
+42 files already formatted
+```
+
+- OBSERVED additions (behaviour changed): see the "Review round 1"
+  block appended to the OBSERVED section above (both new tests, the
+  pre-fix discrimination run, and the 126-passed full suite).
