@@ -30,6 +30,8 @@ surface it, do not silently pick a side.
 | 18 | MA is reached only through its command API; env config `MA_BASE_URL`/`MA_ACCESS_TOKEN`/`MA_STREAM_BASE_URL` | architecture |
 | 19 | Provider scope: `provider_config` tracks exactly the active MA music providers; missing row ⇒ in scope; enforced in browse/search | architecture |
 | 20 | HA app options are consumed by the app itself: the image entrypoint (`app/ha_options.py`) reads `/data/options.json` and applies non-empty options to the environment before execing uvicorn | architecture |
+| 21 | HA event transport: `app/ha/` is the sole HA WebSocket client (websockets asyncio API); D8 config resolution; `old_state is None` is the bootstrap/seed marker | architecture |
+| 22 | A failed HA WS command (`success: false`) ends the session (→ reconnect with backoff); never a connected-but-unsubscribed session | architecture |
 
 ## Data layer
 
@@ -223,3 +225,39 @@ history pull, no scrobble webhook endpoint, no inbound scrobble API in v1.
 WHY: spec §7 — the mechanism is unvalidated (Last.fm has no public webhook;
 `recenttracks` polling is only a hypothesis). Building it now would freeze an
 unproven design.
+
+**21. HA event transport (intent 2, unit 01): `backend/app/ha/` is the sole
+WebSocket client for the Home Assistant event bus, on the `websockets`
+asyncio API (the only new runtime dependency in intent 2; invariant 11's
+stack otherwise unchanged). `HAConfig.from_env()` resolution (D8):
+`HA_WS_URL` override → supervisor proxy `ws://supervisor/core/websocket`
+(when `SUPERVISOR_TOKEN` present) → `HA_BASE_URL` (default
+`http://homeassistant:8123`) as `ws(s)://<host>/api/websocket`; token
+`SUPERVISOR_TOKEN` → `HA_ACCESS_TOKEN`; no token → `enabled=False` and no
+connection attempt. `HAEventListener` authenticates with
+`{"type": "auth", "access_token": ...}`, bootstraps via `get_states`, then
+subscribes to `state_changed`; it delivers only `media_player.*` state
+changes as `(entity_id, old_state, new_state)` with the raw state dicts —
+**`old_state is None` is the bootstrap/seed marker** everything downstream
+keys on. Reconnect is forever: exponential backoff 1 s → 30 s cap, constant
+60 s while `auth_invalid` persists; nothing ever escapes `start()` (D7).**
+WHY: intent 2 D1/D7/D8 and the verified HA WS protocol facts (2026-10-15) —
+the seed marker and the domain filter are the contract the session tracker
+(unit 02) and pipeline (unit 03) are built against; changing either shape
+silently breaks the whole telemetry loop, and a "simpler" single retry or a
+blocking start would violate D7 (HA restarts are routine; dev hosts have no
+HA at all).
+
+**22. A `success: false` result from `get_states` or `subscribe_events`
+ends the HA WS session.** The listener raises (`HACommandError`), the
+session maps to the `"error"` outcome, and the reconnect loop retries with
+backoff. The listener never runs a connected-but-unsubscribed session;
+`connected` reflects a live session only.
+WHY: review round 1, finding F1 (2026-10-15) — the shipped code logged a
+failed command and continued, so a failed `subscribe_events` left the
+listener reporting `connected: true` while delivering zero events and
+never retrying until TCP died: exactly the "connected reflects state"
+failure D7/D10 exist to prevent, and the opposite of the unit-01 report's
+own ASSUMPTIONS ("the session ends → reconnect with backoff"). Units 02/03
+key on `connected` as the telemetry loop's liveness signal; a zombie
+session would silently disable the whole loop while looking healthy.
