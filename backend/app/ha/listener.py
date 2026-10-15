@@ -1,0 +1,247 @@
+"""WebSocket client for the Home Assistant event bus (intent 2, unit 01).
+
+The transport half of the telemetry loop: connects to HA's WebSocket API
+(Supervisor proxy or direct), authenticates with the supervisor/long-lived
+token, bootstraps current states via ``get_states``, subscribes to
+``state_changed``, and delivers ``media_player.*`` state changes to an
+async callback. Reconnects forever with exponential backoff; never blocks
+app start (intent D7). No DB access, no session logic (units 02/03).
+
+Protocol contract (intent 2 "Verified external facts" #2 — do not
+re-derive): connect → ``auth_required`` → ``{"type": "auth",
+"access_token": ...}`` → ``auth_ok``/``auth_invalid``; then
+``get_states`` returns all current states and ``subscribe_events`` with
+``event_type: "state_changed"`` streams
+``{"type": "event", "event": {...}}`` messages.
+"""
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from typing import Any
+
+from websockets.asyncio.client import ClientConnection, connect
+
+from .config import HAConfig
+
+logger = logging.getLogger(__name__)
+
+# Callback receiving (entity_id, old_state, new_state) with the raw state
+# dicts. old_state is None for bootstrap states from get_states — the
+# seed marker units 02/03 key on.
+StateCallback = Callable[[str, dict[str, Any] | None, dict[str, Any] | None], Awaitable[None]]
+
+MEDIA_PLAYER_PREFIX = "media_player."
+STATE_CHANGED = "state_changed"
+
+DEFAULT_MIN_DELAY = 1.0
+DEFAULT_MAX_DELAY = 30.0
+DEFAULT_AUTH_FAILED_DELAY = 60.0
+DEFAULT_OPEN_TIMEOUT = 10.0
+
+_TASK_NAME = "ha-event-listener"
+
+
+class HAEventListener:
+    """Delivers HA ``media_player.*`` state changes to an async callback.
+
+    ``start()`` spawns the (re)connect loop as a background task and never
+    raises: HA being down or the token being wrong degrades to retries.
+    Backoff: connection failures double the delay from ``min_delay`` up to
+    ``max_delay``; after ``auth_invalid`` the delay is a constant
+    ``auth_failed_delay`` (a wrong token will not fix itself) until a
+    session authenticates, which resets the chain to ``min_delay``.
+    """
+
+    def __init__(
+        self,
+        config: HAConfig,
+        callback: StateCallback,
+        *,
+        min_delay: float = DEFAULT_MIN_DELAY,
+        max_delay: float = DEFAULT_MAX_DELAY,
+        auth_failed_delay: float = DEFAULT_AUTH_FAILED_DELAY,
+        open_timeout: float = DEFAULT_OPEN_TIMEOUT,
+    ) -> None:
+        self._config = config
+        self._callback = callback
+        self._min_delay = min_delay
+        self._max_delay = max_delay
+        self._auth_failed_delay = auth_failed_delay
+        self._open_timeout = open_timeout
+        self._task: asyncio.Task[None] | None = None
+        self._stop = asyncio.Event()
+        self._ws: ClientConnection | None = None
+        self._connected = False
+        self._next_id = 1
+
+    @property
+    def enabled(self) -> bool:
+        return self._config.enabled
+
+    @property
+    def connected(self) -> bool:
+        """True while an authenticated session is reading the event bus."""
+        return self._connected
+
+    async def start(self) -> None:
+        """Start the (re)connect loop. A no-op when disabled or running."""
+        if not self._config.enabled or self._task is not None:
+            return
+        self._stop.clear()
+        self._task = asyncio.create_task(self._run_loop(), name=_TASK_NAME)
+
+    async def stop(self) -> None:
+        """Close the connection and cancel the loop; safe to call twice."""
+        self._stop.set()
+        task, self._task = self._task, None
+        if task is None:
+            self._connected = False
+            return
+        ws, self._ws = self._ws, None
+        if ws is not None:
+            with suppress(Exception):
+                await ws.close()
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+        self._connected = False
+
+    async def _run_loop(self) -> None:
+        delay = self._min_delay
+        auth_failed = False
+        while not self._stop.is_set():
+            try:
+                outcome = await self._session()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("HA event listener session failed", exc_info=True)
+                outcome = "error"
+            self._connected = False
+            if self._stop.is_set():
+                break
+            if outcome == "auth_invalid":
+                auth_failed = True
+                sleep_for = self._auth_failed_delay
+            elif outcome == "connected":
+                auth_failed = False
+                delay = self._min_delay
+                sleep_for = delay
+            elif auth_failed:
+                sleep_for = self._auth_failed_delay
+            else:
+                sleep_for = delay
+                delay = min(delay * 2, self._max_delay)
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=sleep_for)
+            except TimeoutError:
+                pass
+
+    async def _session(self) -> str:
+        """Run one connection attempt; return its outcome.
+
+        Outcomes: ``"connected"`` (authenticated, then the connection
+        ended), ``"auth_invalid"`` (token rejected), ``"error"``
+        (handshake or protocol failure).
+        """
+        async with connect(self._config.ws_url, open_timeout=self._open_timeout) as ws:
+            self._ws = ws
+            try:
+                first = await self._recv_json(ws)
+                if not isinstance(first, dict) or first.get("type") != "auth_required":
+                    logger.warning("HA WS handshake did not start with auth_required: %r", first)
+                    return "error"
+                await ws.send(json.dumps({"type": "auth", "access_token": self._config.token}))
+                reply = await self._recv_json(ws)
+                if not isinstance(reply, dict) or reply.get("type") != "auth_ok":
+                    if isinstance(reply, dict) and reply.get("type") == "auth_invalid":
+                        logger.warning(
+                            "HA rejected the access token; backing off for %.0fs",
+                            self._auth_failed_delay,
+                        )
+                        return "auth_invalid"
+                    logger.warning("HA WS auth handshake failed: %r", reply)
+                    return "error"
+                self._connected = True
+                await self._bootstrap(ws)
+                async for raw in ws:
+                    await self._dispatch(raw)
+                return "connected"
+            finally:
+                self._connected = False
+                if self._ws is ws:
+                    self._ws = None
+
+    async def _bootstrap(self, ws: ClientConnection) -> None:
+        """get_states → deliver media_player states as seeds → subscribe."""
+        states = await self._call(ws, {"type": "get_states"})
+        if isinstance(states, list):
+            for state in states:
+                if not isinstance(state, dict):
+                    continue
+                entity_id = state.get("entity_id")
+                if isinstance(entity_id, str) and entity_id.startswith(MEDIA_PLAYER_PREFIX):
+                    await self._safe_call(entity_id, None, state)
+        await self._call(ws, {"type": "subscribe_events", "event_type": STATE_CHANGED})
+
+    async def _call(self, ws: ClientConnection, message: dict[str, Any]) -> Any:
+        """Send an id'd command and await its result message."""
+        message_id = self._next_id
+        self._next_id += 1
+        await ws.send(json.dumps({**message, "id": message_id}))
+        while True:
+            reply = await self._recv_json(ws)
+            if (
+                isinstance(reply, dict)
+                and reply.get("type") == "result"
+                and reply.get("id") == message_id
+            ):
+                if reply.get("success") is False:
+                    logger.warning(
+                        "HA WS command %r failed: %r", message.get("type"), reply.get("error")
+                    )
+                    return None
+                return reply.get("result")
+            # Unexpected message before the result (possible only before the
+            # subscription exists); ignore it.
+
+    async def _dispatch(self, raw: str | bytes) -> None:
+        """Deliver one event-bus message to the callback, if it qualifies."""
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            logger.debug("dropping unparseable HA WS message", exc_info=True)
+            return
+        if not isinstance(message, dict) or message.get("type") != "event":
+            return
+        event = message.get("event")
+        if not isinstance(event, dict) or event.get("event_type") != STATE_CHANGED:
+            return
+        data = event.get("data")
+        if not isinstance(data, dict):
+            return
+        entity_id = data.get("entity_id")
+        if not isinstance(entity_id, str) or not entity_id.startswith(MEDIA_PLAYER_PREFIX):
+            return
+        old_state = data.get("old_state")
+        new_state = data.get("new_state")
+        if old_state is not None and not isinstance(old_state, dict):
+            return
+        if new_state is not None and not isinstance(new_state, dict):
+            return
+        await self._safe_call(entity_id, old_state, new_state)
+
+    async def _safe_call(
+        self, entity_id: str, old_state: dict[str, Any] | None, new_state: dict[str, Any] | None
+    ) -> None:
+        try:
+            await self._callback(entity_id, old_state, new_state)
+        except Exception:
+            logger.exception("HA state callback failed for %s", entity_id)
+
+    @staticmethod
+    async def _recv_json(ws: ClientConnection) -> Any:
+        return json.loads(await ws.recv())
