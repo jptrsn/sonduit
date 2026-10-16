@@ -347,3 +347,115 @@ GATES (verbatim tails):
 
 Commit: `1396717` (pushed to
 `origin/ai-dlc/lazy-indexing-telemetry/unit-02-playback-sessions`).
+
+---
+
+UNIT 02 (playback-sessions): COMPLETE
+
+(Finalized by the orchestrator from the step sections above; the step
+sections are the evidence, this section is the consolidated mandatory
+fields.)
+
+GO/NO-GO CHECK (each completion criterion → the OBSERVED evidence that
+covers it):
+- Criterion 1 (parse_ma_uri accept/reject): GO — Step 1: 4 accept rows →
+  exact `MARef(provider, media_type, item_id)`; 14 reject rows (all 7 Scope
+  shapes + empty segments, single colon, double scheme, `""`, `None`,
+  `42`) → `None`.
+- Criterion 2 (track_fields_from_state): GO — Step 1: full attributes →
+  exactly {title, artist, album, duration, artwork_url} and the repo's own
+  `_validate_track_fields` accepts the dict; `media_title` None/`""`/blank →
+  whole result `None`; relative/empty `entity_picture` omitted, absolute
+  https kept; unknown/extra attributes ignored; missing optional attributes
+  omit their key; `media_duration` coerced to int.
+- Criterion 3 (seed): GO — Step 2: `playing` and `buffering` active
+  resolvable seed → exactly one `play` with full fields; `paused` seed →
+  none; 5 unresolvable seed rows → none; double seed → still one.
+- Criterion 4 (dedup, N ≥ 10): GO — Step 2: 12-event stream (position
+  ticks, play→buffering→play, volume change, pause→resume, same content) →
+  exactly one `play` total, zero skips.
+- Criterion 5 (skip rule matrix): GO — Step 3: 22-row matrix, all 7
+  required rows + boundary pins (ratio exactly 0.5 no-skip, 99/200 skip,
+  pos 0 skip, pos exactly 30 no-skip / 29 skip) + missing/malformed-data
+  rows + counted-play gate rows + new-state independence + at-most-one-per
+  session; every row passed against the Step-2 implementation unchanged.
+- Criterion 6 (stop semantics): GO — Step 3: 5 stop rows (content absent,
+  content `""`, → `off`, → `idle`, → `off` with a content change) → no skip
+  in any; the break state takes precedence over a simultaneous content
+  change.
+- Criterion 7 (session lifecycle): GO — Step 2: same URI after `idle`/`off`
+  gap → fresh `play`; identical state re-fired without a gap → nothing;
+  `unavailable` mid-session → no transition, session ends, resume → fresh
+  `play`.
+- Criterion 8 (feed ordering): GO — Step 2: a single interrupting event
+  returned `[skip(A, fields=None), play(B, full fields)]` in that order.
+- Criterion 9 (reset): GO — Step 2: seed A → `reset()` → feed A → fresh
+  `play`; seed A → `reset()` → early A→B change → `play` only, no skip.
+- Criterion 10 (quality gates): GO — orchestrator's final runs, GATES
+  below (205 passed / 126 baseline before this unit → +79 new tests).
+
+OBSERVED — see the three step sections above (each entry cites the
+criterion it covers; 33 + 19 + 27 = 79 new tests, full suite 205 passed).
+
+NOT VERIFIED — implemented but not exercised, and why:
+- Nothing of this unit requires a container: the tracker is pure logic and
+  every criterion is observed through the pytest suite (in-test event
+  streams; unit-01's mock HA state builder for the state shapes). No
+  docker build / compose check is part of this unit's criteria.
+- The tracker is deliberately NOT wired into `app/main.py` / the HA
+  listener (unit Scope: "No changes to `app/ha/`, `app/main.py`, or the DB
+  in this unit"); that wiring is unit 03's scope, so "listener event →
+  DB write" is not exercised here by design.
+
+DEVIATIONS — anything not done as the unit specified:
+- none (consolidated from all three steps: `resolve.py` untouched by steps
+  2–3, no earlier-unit files touched, no spec changes).
+
+GATES (orchestrator's own final runs at head `aa9df4c`, verbatim tails):
+  uv run pytest -q:            205 passed, 1 warning in 11.84s
+  uv run ruff check .:         All checks passed!
+  uv run ruff format --check .: 48 files already formatted
+(the 1 warning is the pre-existing StarletteDeprecationWarning from
+fastapi.testclient, present on main before this unit)
+
+ASSUMPTIONS (consolidated from the step sections):
+1. `parse_ma_uri` is shape-only: any well-formed
+   `<provider>://<media_type>/<item_id>` parses (S1-A1).
+2. Intent D2's track-only filter is applied by the tracker: "resolvable" =
+   parses AND `media_type == "track"` (S1-A1, S2-A1).
+3. "Non-empty segments" read literally (no strip); exactly one `://`;
+   non-string input → `None` (S1-A2).
+4. Blank (whitespace-only) `media_artist`/`media_album_name` omitted,
+   mirroring title; values stored raw; non-numeric `media_duration`
+   omitted, numeric coerced to `int` (S1-A3).
+5. "Complete TRACK_FIELDS dict" = the 5 derivable keys; `mb_*` never
+   derived from events (D5) (S1-A4).
+6. A session is established on the first seed/event presenting a non-empty
+   `media_content_id` for the entity, even when non-active or unresolvable;
+   re-seeding the same (entity, content) emits nothing and leaves
+   `play_counted` untouched (S2-A2).
+7. `seed` with different pre-existing content ends that session without a
+   skip (S2-A3).
+8. A resolvable track with no usable `media_title` still yields a counted
+   `play` (`fields=None`); dropping no-title plays is the pipeline's D5 job
+   (unit 03), not the tracker's (S2-A4).
+9. Position rule: non-numeric `media_position`/`media_duration` treated as
+   absent; `media_duration <= 0` treated as absent (ratio undefined →
+   `pos < 30` fallback); `old_state is None` → no skip (S2-A5; pinned as
+   contract by S3's data-shape rows).
+10. `feed` consumes `old_state` only for the position rule; session
+    continuity is the tracker's internal per-entity state (stream assumed
+    consistent — the listener is single-writer, invariant 21) (S2-A6).
+11. `idle`/`off`/`unavailable` (or a malformed new_state lacking a `state`
+    string) end the session without a skip, taking precedence over a
+    simultaneous content change (S2-A7; pinned by S3's stop rows).
+12. Criterion 6 names `off`; the normative stop semantics name
+    `idle`/`off` — both pinned (S3-A2).
+
+UNKNOWN — behaviour I could not explain:
+- none.
+
+BLOCKERS:
+- none. (Step 3's first matrix run failed 24/27 on the subagent's own
+  incomplete expectations — omitted the seed's own `play`; corrected the
+  test, not the code. Recorded in Step 3's section; no finding.)
