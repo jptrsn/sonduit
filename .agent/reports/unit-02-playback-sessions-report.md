@@ -202,3 +202,148 @@ GATES (verbatim tails):
 
 Commit: `25132c5` (pushed to
 `origin/ai-dlc/lazy-indexing-telemetry/unit-02-playback-sessions`).
+
+## Step 3 — Skip-rule matrix (exhaustive)
+
+Status: STEP VERIFIED (gates green, committed + pushed, tree clean).
+
+Files created/modified:
+- created `backend/tests/test_sessions_skip.py` (27-row table-driven
+  matrix — every row a raw event stream replayed on a fresh
+  `SessionTracker`; 22 rows for criterion 5, 5 rows for criterion 6)
+- modified: none. `sessions.py` required NO fix — every matrix row
+  passed against the step-2 implementation unchanged (see DEVIATIONS).
+
+OBSERVED — actions taken and results seen (unit-02 completion criteria in
+parentheses). Every expected sequence includes the seed's own play
+(`SEED_A` is an active resolvable state), so each row pins the whole
+stream:
+- Ran `test_skip_rule_matrix[early-exit-under-50pct-skip-plus-play]`
+  (seed A; one feed event, old A `media_position=10`/`media_duration=200`
+  → new B) → `[play(A), skip(A), play(B)]` (criterion 5, "early exit
+  (< 50 %) → skip + play(new)").
+- Ran `[late-exit-over-50pct-play-only]` (old A `pos=150`/`dur=200` → B)
+  → `[play(A), play(B)]` (criterion 5, "late exit (≥ 50 %) → play(new)
+  only").
+- Ran `[no-duration-pos-under-30-skip]` (old A `pos=20`, no
+  `media_duration` → B) → `[play(A), skip(A), play(B)]` (criterion 5,
+  "dur absent with pos < 30 → skip").
+- Ran `[no-duration-pos-over-30-no-skip]` (old A `pos=60`, no duration →
+  B) → `[play(A), play(B)]` (criterion 5, "dur absent with pos ≥ 30 → no
+  skip").
+- Ran `[no-position-no-skip]` (old A `dur=200`, no `media_position` → B)
+  → `[play(A), play(B)]` (criterion 5, "pos absent → no skip").
+- Ran `[early-exit-to-unresolvable-radio-skip-only]` (old A `pos=10`/
+  `dur=200` → radio URI, non-track) → `[play(A), skip(A)]` — skip without
+  a play for the radio (criterion 5, "exit to an unresolvable item (radio)
+  early → skip").
+- Ran `[exit-after-pause-early-skip]` (seed A; pause event at
+  `pos=10`; feed old A *paused* `pos=10`/`dur=200` → B) → `[play(A),
+  skip(A), play(B)]` (criterion 5, "exit after pause (play was counted,
+  position early) → skip").
+- Ran `[exactly-50pct-no-skip]` (old A `pos=100`/`dur=200` → B) →
+  `[play(A), play(B)]` (boundary: the ratio comparison is strict `<`, so
+  exactly 50 % is a late exit).
+- Ran `[just-under-50pct-skip]` (`pos=99`/`dur=200` → B) → skip emitted
+  (boundary pin).
+- Ran `[zero-position-skip]` (`pos=0`/`dur=200` → B) → skip emitted.
+- Ran `[no-duration-pos-exactly-30-no-skip]` (`pos=30`, no duration → B)
+  → no skip (boundary: `pos < 30` is strict).
+- Ran `[no-duration-pos-just-under-30-skip]` (`pos=29`, no duration → B)
+  → skip emitted (boundary pin).
+- Ran `[no-position-no-duration-no-skip]` (old A with neither
+  `media_position` nor `media_duration` → B) → `[play(A), play(B)]`
+  (undercount over wrong skips, D3's WHY).
+- Ran `[non-numeric-position-taken-as-absent-no-skip]` (`pos="10"`
+  string, `dur=200` → B) → no skip (pins step-2 ASSUMPTIONS 5).
+- Ran `[non-numeric-duration-falls-back-to-30s-skip]` (`pos=20`,
+  `dur="200"` string → B) → skip (pins step-2 ASSUMPTIONS 5: non-numeric
+  duration is absent → `pos < 30` fallback).
+- Ran `[zero-duration-falls-back-under-30-skip]` (`pos=10`, `dur=0` → B)
+  → skip (pins step-2 ASSUMPTIONS 5: `dur <= 0` is absent).
+- Ran `[zero-duration-falls-back-over-30-no-skip]` (`pos=45`, `dur=0` →
+  B) → no skip (pins step-2 ASSUMPTIONS 5).
+- Ran `[play-never-counted-no-skip]` (seed A while *paused* — session
+  exists, play never counted; early exit → B) → `[play(B)]` only (skip
+  rule's "only if its play was counted").
+- Ran `[unresolvable-session-never-skips]` (seed radio; old radio
+  `pos=10`/`dur=200` → B) → `[play(B)]` only — position data present but
+  the gate is the counted play, not the data (normative "skip … for the
+  session's track, only if its play was counted").
+- Ran `[change-to-paused-new-content-skip-only-then-play]` (old A
+  `pos=10`/`dur=200` → B *paused*; then B paused → B playing) →
+  `[play(A), skip(A), play(B)]` — the skip decision is independent of the
+  new state's activity, and B's play waits for its first active moment.
+- Ran `[unresolvable-to-unresolvable-no-transition]` (radio session via
+  feed; radio → different radio URI, early position) → `[]` (no counted
+  play, no resolvable new content).
+- Ran `[skip-at-most-one-per-session]` (old A `pos=10`/`dur=200` → B;
+  then a B position tick) → `[play(A), skip(A), play(B)]` — the tick
+  re-emits nothing (skip max one per session).
+- Ran `[stop-content-cleared-no-skip]` (old A `pos=10`/`dur=200` → state
+  with `media_content_id` absent) → `[play(A)]` and nothing after
+  (criterion 6, "active → content cleared → no skip").
+- Ran `[stop-content-cleared-empty-string-no-skip]` (→
+  `media_content_id=""`) → no skip (criterion 6; "cleared" covers empty
+  as well as absent).
+- Ran `[stop-to-off-no-skip]` (old A early → `off`) → no skip (criterion
+  6, "active → off → no skip").
+- Ran `[stop-to-idle-no-skip]` (old A early → `idle`) → no skip
+  (normative stop semantics name `idle`/`off`; criterion 6 names `off`).
+- Ran `[stop-to-off-with-content-change-no-skip]` (old A `pos=10`/
+  `dur=200` → `off` carrying `media_content_id` = B) → no skip (pins
+  step-2 ASSUMPTIONS 7: a break state takes precedence over a
+  simultaneous content change).
+- Ran full suite `uv run pytest -q` → 205 passed (27 new), no
+  regressions in unit-01 or step-1/step-2 tests.
+
+Note (test-side correction, not a code finding): the first matrix run
+failed 24/27 rows because the expected sequences omitted the seed's own
+`play` (I asserted only the interrupting event's output). The
+implementation was right, the expectations were incomplete — corrected
+the test expectations, re-ran, 27/27 green. No `sessions.py` change was
+ever required.
+
+sessions.py fix: none (no matrix row proved a deviation).
+
+ASSUMPTIONS:
+1. "Exhaustive" = the 7 criterion-5 rows + boundary pins for the strict
+   comparisons (ratio exactly 0.5, ratio just under, `pos` exactly 30 /
+   29, `pos` 0) + missing/malformed-data rows (both absent, non-numeric
+   pos/dur, `dur` 0) + the "only if its play was counted" gate (paused
+   start, unresolvable session) + new-state independence (exit to paused
+   B; unresolvable→unresolvable) + at-most-one-per-session. Each row is a
+   raw event stream; expected sequences assert the whole stream
+   (including seed transitions), so "no skip" rows pin "nothing after the
+   play", not "no skip among other noise".
+2. Criterion 6 names `off`; the normative stop semantics name
+   `idle`/`off`, so the stop block pins both (`stop-to-idle-no-skip`)
+   plus the `off`-with-content-change precedence row (step-2 ASSUMPTIONS
+   7).
+3. The data-shape rows pin step 2's ASSUMPTIONS 5 as contract, per the
+   step's instruction ("the matrix must test the actual contract,
+   including those interpretations").
+4. The step text names `overnight-ledger-lazy-indexing-telemetry.md`; the
+   ledger this run has actually used (all U2 S1/S2 entries) is
+   `overnight-ledger-lazy-indexing.md`. Appended the Step-3 ledger entry
+   there to keep a single ledger — the named file does not exist.
+
+DEVIATIONS: none — no `sessions.py` change (the matrix exposed no bug),
+no `resolve.py`/`app/ha/`/`app/main.py`/DB touch, no spec change.
+
+invariants.md / blockers.md: unchanged by this step — same call as steps
+1–2. The exhaustive matrix confirms (does not alter) the D3/D4
+session-semantics promotion candidate: with criteria 1–9 now all pinned
+by tests, the orchestrator should promote the D3/D4 semantics (skip rule
+incl. the strict comparisons and stop-precedence, one play per session,
+D2 track-only resolution boundary) when finalizing unit completion.
+
+GATES (verbatim tails):
+- `uv run pytest -q`: `205 passed, 1 warning in 12.15s` (the 1 warning is
+  the pre-existing StarletteDeprecationWarning from fastapi.testclient,
+  present on main)
+- `uv run ruff check .`: `All checks passed!`
+- `uv run ruff format --check .`: `48 files already formatted`
+
+Commit: `1396717` (pushed to
+`origin/ai-dlc/lazy-indexing-telemetry/unit-02-playback-sessions`).
