@@ -25,16 +25,30 @@ re-litigate):**
 2. **Step 3 (merge) carries one repo-specific addition**: after `MERGED`, the
    unit's `.ai-dlc` frontmatter status is synced `pending → completed` and
    committed to `main` (AI-DLC state sync, user decision 2026-10-12).
+3. **Build work is delegated per build step, not per unit** (user decision,
+   2026-10-15). Root cause it addresses: a model call that spends its entire
+   output token budget on reasoning (`reasoning=16384, output=0,
+   finish=length`) makes opencode treat the empty assistant message as the
+   subagent's final answer — the subagent exits with an empty result and
+   zero work, no error logged. It hit 6/6 whole-unit build attempts and 0/4
+   short-scope tasks (see Repo facts, "Subagent empty-return signature").
+   One build-step subagent per build step; each step is small enough to
+   complete in a handful of model turns (≤ ~4 files incl. tests), leaves the
+   gates green, and hands off via the report/ledger/git.
 
-## Current state & next work (updated 2026-10-15)
+## Current state & next work (updated 2026-10-15, run in progress)
 
-**Intent 2 `lazy-indexing-telemetry` is ELABORATED** (2026-10-15):
-`.ai-dlc/lazy-indexing-telemetry/` holds `intent.md` (with the verified
-external facts — HA WS proxy, MA `media_content_id`/URI shape — and the
-settled play/skip semantics) plus three unit specs. **The run configuration
-below is the live configuration for that run** — it has been re-instantiated
-for it (units, prior state, fresh gitignored ledger path). Kick off a fresh
-session with the Kickoff message to start it.
+**Intent 2 `lazy-indexing-telemetry`** (`.ai-dlc/lazy-indexing-telemetry/`:
+`intent.md` with the verified external facts + settled play/skip semantics,
+plus three unit specs) is the live run. Progress: **U1 built, reviewed and
+merged (PR #6, merge commit `be5153e`)**; U2 and U3 not started. The run hit
+a hard blocker on 2026-10-15 (repeated empty build-subagent returns; root
+cause: a model call exhausting its output token budget on reasoning — see
+adaptation 3 and Repo facts), after which build delegation was refactored to
+per-build-step (adaptation 3) and U2/U3 specs gained explicit `## Build
+steps` sections. **Next: resume U2 under the Step-1 per-build-step flow** —
+ground truth is the run ledger (`.agent/reports/overnight-ledger-lazy-indexing.md`)
++ git; a fresh session resumes per the Kickoff message + Crash recovery.
 
 The previous run (`backend-foundation`, U1–U4) is COMPLETE: all units built,
 reviewed, and merged (PRs #1–#4), plus a post-run container-verification
@@ -105,10 +119,12 @@ this section alone.
 3. **Orchestrator/subagent split.** The fresh session (orchestrator) does all
    git/gh/PR mechanics, gate re-verification, ledger writes, and merge
    decisions. It never writes feature code. Work is delegated to fresh
-   subagents: one **build** subagent per unit, one **review** subagent per
-   review round, one **fix** subagent per fix round. Fresh context per spawn
-   is the context strategy, and the generator–evaluator split means the
-   reviewer never sees the builder's reasoning.
+   subagents: one **build-step** subagent per build step (build work is
+   scoped so that no agent carries more than one step — see Step 1 and
+   adaptation 3), one **review** subagent per review round, one **fix**
+   subagent per fix round. Fresh context per spawn is the context strategy,
+   and the generator–evaluator split means the reviewer never sees the
+   builder's reasoning.
 4. **Review rounds are capped** (3). A final "changes requested" verdict at
    the cap is a hard blocker, not another round.
 5. **Commit + push are authorized** at the points this document names. That
@@ -132,9 +148,10 @@ Read .agent/overnight-pipeline.md and execute it from the start, using the run c
   active unit branch during its loop). Keeps its context small: everything
   load-bearing goes in the ledger, not in conversation. Spawns one subagent
   at a time; never two concurrently (invariant 1).
-- **Build subagent** — implements one unit in the main working tree on the
-  unit branch, including behaviour verification (test suite) and the phase
-  report.
+- **Build-step subagent** — implements one build step in the main working
+  tree on the unit branch, including behaviour verification (test suite) and
+  its report section (the orchestrator finalizes the phase report after the
+  last step).
 - **Review subagent** — follows the `agentic-code-review` skill. Own
   `git worktree` under `/tmp`, read-only toward the repo and GitHub, no
   writes. Returns the consolidated report + verdict.
@@ -174,6 +191,7 @@ subagent's summary.
 |---|---|---|---|
 | `RUN_UNIQUE` | start | no other orchestration running | ledger absent, or last entry > 2 h old. If present and < 30 min old with `next:` not `PIPELINE COMPLETE` → stop and write a ledger entry saying so |
 | `PREVIOUS_MERGED` | unit start | prior unit's PR merged | `gh pr view <n> --json state -q .state` → `MERGED` (not applicable for U1 — it is first) |
+| `STEP_VERIFIED` | build step k → k+1 | step increment landed + gates green | orchestrator re-runs all three `<gates>` commands (all exit 0); a new commit exists on the unit branch; the report has a `## Step k` section; `git status --short` empty |
 | `BUILD_VERIFIED` | build → PR | gates pass + report exists | orchestrator re-runs all three `<gates>` commands in the tree (all exit 0); the unit's phase report exists in `.agent/reports/` per `<report format>` with every mandatory field; `git status --short` empty |
 | `PR_OPEN` | build → review | PR exists with the report referenced | `gh pr view <n> --json number,url` |
 | `REVIEW_POSTED` | review → decision | report posted on the PR | `gh api repos/jptrsn/sonduit/issues/<n>/comments` shows it |
@@ -192,7 +210,7 @@ subagent's summary.
 4. `<cfg:prior state>` names no pushed unit without a PR — open nothing.
 5. Proceed to **Step 1** for U1.
 
-### Step 1 — build unit N (N ∈ {1, 2, 3})
+### Step 1 — build unit N (N ∈ {1, 2, 3}), per build step
 
 1. Gate `PREVIOUS_MERGED` (skip for U1). Then:
    `git checkout main && git pull && git checkout -b <branch N>`.
@@ -201,11 +219,37 @@ subagent's summary.
    acceptance test; no unit criterion this run requires a container, so
    nothing is deferred to the report's NOT VERIFIED section on that ground
    (this run's mocked-HA-WS / mocked-MA tests are the observation).
-3. Spawn the **build subagent** (template below). Wait for its return.
-4. Verify `BUILD_VERIFIED` (the orchestrator re-runs the gates itself).
-   If the subagent returned `BLOCKED:` → hard blocker policy.
-5. If the tree is not pushed, push: `git push -u origin <branch N>`.
-6. Open the PR: `gh pr create --base main --head <branch N>` — title
+3. **Build-step plan.** If the unit spec has a `## Build steps` section, use
+   it as the plan (verify it covers every completion criterion; note any
+   gap in the ledger). Otherwise derive the plan from the unit spec's Scope
+   + Completion Criteria: each step = one coherent increment (≤ ~4 files,
+   tests included) mapped to the criteria it satisfies, with the full suite
+   green after each step. A step that would need more than ~4 files, or
+   whose test surface is a criterion matrix of its own, is split further.
+   Record the plan (step id, subject, files, criteria) in the ledger. The
+   plan is a record, not a contract: step k may adjust the shape of later
+   steps (ledger entry); completed steps are never reopened.
+4. **For each step k = 1..K:**
+   a. Spawn the **build-step subagent** (template below) for step k. Wait
+      for its return.
+   b. Verify `STEP_VERIFIED` (the orchestrator re-runs the gates itself).
+      - Subagent returned `BLOCKED:` → hard blocker policy.
+      - Subagent returned empty / no work → check the empty-return
+        signature (Repo facts), retry once with the identical prompt; a
+        second empty/no-work on the same step → hard blocker (the step is
+        small enough that two consecutive failures is a real signal).
+   c. Ledger entry: step k, commit SHA, criteria covered, gate results.
+5. **Finalize the phase report.** The orchestrator composes the mandatory
+   fields from the step sections + its own gate runs: status line;
+   GO/NO-GO CHECK (every completion criterion → the OBSERVED entry that
+   covers it); NOT VERIFIED (consolidated from the step sections + the
+   tests-only policy); DEVIATIONS (consolidated); GATES (the
+   orchestrator's own final verbatim runs); UNKNOWN; ASSUMPTIONS
+   (consolidated); BLOCKERS.
+6. Verify `BUILD_VERIFIED` (gates re-run green; report complete with every
+   mandatory field; `git status --short` empty).
+7. If the tree is not pushed, push: `git push -u origin <branch N>`.
+8. Open the PR: `gh pr create --base main --head <branch N>` — title
    `Phase U<N>: <subject from the phase report>`, body: 2–3-line summary,
    "Full report: `.agent/reports/unit-NN-<slug>-report.md`", and the one-line
    behaviour-verification claim (what the test suite observed). Gate
@@ -292,6 +336,21 @@ with the final summary naming the blocker. It does not attempt the next unit.
 - **Review worktree**: `git worktree add /tmp/sonduit-review-pr<n> <branch>`;
   install deps there (`cd backend && uv sync`) or symlink the main checkout's
   venv.
+- **Subagent empty-return signature (diagnosed 2026-10-15):** a model call
+  that spends its entire output token budget on reasoning (`tokens:
+  reasoning=16384, output=0`, `finish: "length"`) makes opencode treat the
+  resulting empty assistant message as the subagent's final answer — the
+  subagent exits with an empty result, zero work, and no error logged
+  anywhere (`length` is a normal finish reason). It hit 6/6 whole-unit build
+  attempts and 0/4 short-scope tasks (probes, read-only diagnostics,
+  reviews, a fix round), always at the first big open-ended generation step
+  of a large context. Mitigation: per-build-step delegation (Step 1) keeps
+  each spawn's scope and context small. If a subagent returns empty: inspect
+  its last assistant message in `~/.local/share/opencode/opencode.db`
+  (`message` table: `json_extract(data,'$.tokens')`, `json_extract(data,
+  '$.finish')`) before retrying. The budget at stake is `limit.output`
+  (16384) for the active model in `~/.config/opencode/opencode.json`;
+  raising it is a user decision, not a pipeline action.
 - **Spec**: `project_specification.md` (§1 architecture, §4 schema, §6
   settled design decisions); this run's intent spec
   `.ai-dlc/lazy-indexing-telemetry/intent.md` (design decisions D1–D10 +
@@ -306,44 +365,52 @@ Spawn with the Task tool, `subagent_type: general`. The orchestrator fills
 the `<…>` values from the run configuration; the contract and the standing
 lines are never edited.
 
-### Build (Step 1)
+### Build step (Step 1, per step)
 
 ```
-Your task: build Phase U<N> of lazy-indexing-telemetry, as defined in
-.ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md (read the unit's own block:
-scope and completion criteria). Branch <branch> already exists and is checked
-out; you are on it.
+Your task: implement build step <k> of <K> for Phase U<N> (<unit slug>) of
+lazy-indexing-telemetry: <step subject, verbatim from the unit spec's
+Build steps section>. Branch <branch> is checked out; steps 1..<k-1> are
+committed and pushed (their report sections describe what already exists).
 
-Read, in order: .agent/invariants.md (index first, then everything relevant),
-.agent/blockers.md, .ai-dlc/lazy-indexing-telemetry/intent.md (its "Verified
-external facts" and design decisions D1–D10 are the contract for this unit),
-project_specification.md (the US/FR lines the unit cites), the previous
-unit's report if any (.agent/reports/unit-NN-<slug>-report.md, N-1), and the
-unit spec itself.
+Read, in order — only what this step needs:
+1. The unit spec's Build steps section + the completion criteria this step
+   must satisfy: .ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md
+2. .agent/invariants.md — the index first, then only the invariants the
+   unit spec or this step cites.
+3. The intent's Verified external facts + the D-decisions the unit spec
+   cites: .ai-dlc/lazy-indexing-telemetry/intent.md
+4. The existing code of the files you will touch or call, and the previous
+   step's report section: .agent/reports/unit-NN-<slug>-report.md
 
-The unit's "Done means" is in AGENTS.md; the unit's own completion criteria
-are the acceptance test. Verification policy: tests-only — no container.
-Behaviour is observed through the pytest suite (mocked MA, the in-test mock
-HA WS server, TestClient). No unit criterion this run requires a container.
+Scope: implement ONLY step <k> — <files this step creates/modifies, verbatim
+from the plan>. Do not implement later steps. Do not refactor files owned by
+earlier steps except where this step's spec requires it (then record it as a
+DEVIATION). Verification policy: tests-only — no container; behaviour is
+observed through the pytest suite (mocked MA, the in-test mock HA WS server,
+TestClient). No unit criterion this run requires a container.
 
-Commits: commit AND push to origin <branch> after each build step you have
-verified (the quality gates green at that point). Commit messages explain
-why, per AGENTS.md. This pipeline's commit+push steps are the explicit
-authorization AGENTS.md requires.
+Verify: `cd backend && uv run pytest -q`, `uv run ruff check .`,
+`uv run ruff format --check .` — all three green. Then commit AND push to
+origin <branch> (commit message explains why, per AGENTS.md; this pipeline's
+commit+push steps are the explicit authorization AGENTS.md requires).
 
-Before returning: all three gates pass in the tree (`cd backend && uv run
-pytest -q`, `uv run ruff check .`, `uv run ruff format --check .`); the phase
-report is written (.agent/reports/unit-NN-<slug>-report.md, per
-.agent/verification-protocol.md, every mandatory field); invariants.md /
-blockers.md updated if the unit required it; git status clean; a final ledger
-entry is appended.
+Handoff (file-based — the next step's subagent sees only these): append a
+"## Step <k> — <subject>" section to
+.agent/reports/unit-NN-<slug>-report.md (create the file with the header
+"# Phase report — unit-NN-<slug>" if it does not exist): files created/
+modified; OBSERVED entries for this step's new tests (action → result,
+citing the completion criteria they cover); ASSUMPTIONS; DEVIATIONS; the
+commit SHA. invariants.md / blockers.md updated if this step required it.
+Append a ledger entry. Leave git status clean.
 
 Return (and only this):
-- SUMMARY: what you built, one line per build step
+- SUMMARY: one line
+- FILES: created/modified
 - GATES: each gate command's result, verbatim tails
 - OBSERVED: the OBSERVED entries' one-line distillate (action → result)
-- REPORT: path
 - ASSUMPTIONS: list, or "none"
+- DEVIATIONS: list, or "none"
 - BLOCKERS: anything you raised in .agent/blockers.md, or "none"
 ```
 
@@ -433,6 +500,11 @@ is the complete state.
   multi-hour build in one context is where models lose coherence and start
   wrapping up early; the handoff artifacts (report, invariants, ledger)
   carry state instead of the window.
+- **Build delegation is per build step, not per unit** because the one
+  failure class observed on this stack is a single model call that exhausts
+  its output token budget on reasoning and emits nothing (see Repo facts);
+  small scope per spawn keeps both the context and the size of any single
+  generation below that failure threshold, and makes a retry cheap.
 - **The orchestrator re-runs gates itself** because a subagent's "all green"
   is a claim, and the standing rule in this repo is that claims are
   verified against the code (AGENTS.md).

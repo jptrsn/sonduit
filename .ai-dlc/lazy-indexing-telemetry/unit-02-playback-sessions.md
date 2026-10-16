@@ -74,6 +74,27 @@ an implementation).
     the skip of the *old* content (skip first, then play).
 - No changes to `app/ha/`, `app/main.py`, or the DB in this unit.
 
+## Build steps
+
+(The overnight pipeline builds one step per subagent, gates green after
+each step; criteria numbers refer to Completion Criteria below.)
+
+- **Step 1 — MA URI + state-field resolution**
+  (`app/telemetry/__init__.py`, `app/telemetry/resolve.py`,
+  `tests/test_resolve.py`): `parse_ma_uri` and `track_fields_from_state`
+  exactly per Scope. Covers criteria 1–2 (table-driven accept/reject;
+  full / missing-`media_title` / relative-picture attributes).
+- **Step 2 — Session tracker: session model**
+  (`app/telemetry/sessions.py`, `tests/test_sessions_core.py`): `Transition`
+  + `SessionTracker` (`seed`/`feed`/`reset`) implementing the full
+  normative semantics. Tests cover seeding, dedup (N ≥ 10 ticks), session
+  lifecycle (idle gap / repeat-one / `unavailable`), `reset()`, and feed
+  ordering `[skip(old), play(new)]`. Covers criteria 3, 4, 7, 8, 9.
+- **Step 3 — Skip-rule matrix (exhaustive)**
+  (`tests/test_sessions_skip.py`; `sessions.py` only if the matrix exposes
+  a bug): the full table-driven skip matrix plus stop semantics (content
+  cleared / `off` → no skip). Covers criteria 5, 6.
+
 ## Completion Criteria
 
 - [ ] `parse_ma_uri` accepts valid MA 2.x track URIs and returns structured

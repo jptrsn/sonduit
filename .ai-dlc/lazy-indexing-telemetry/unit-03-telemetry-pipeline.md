@@ -59,6 +59,26 @@ D6/D10).
 - No schema changes. No MA client calls (invariant 8 untouched). No scrobble
   endpoint of any kind (invariant 13).
 
+## Build steps
+
+(The overnight pipeline builds one step per subagent, gates green after
+each step; criteria numbers refer to Completion Criteria below.)
+
+- **Step 1 — Telemetry pipeline + skip-path lookup**
+  (`app/telemetry/pipeline.py`, `app/db/repositories.py` — add the
+  read-only `get_track` helper only, `tests/test_pipeline.py`):
+  `TelemetryPipeline` per Scope (queue, worker, bootstrap reset+seed vs
+  feed, transitions → repo calls, per-event error isolation, drop-oldest,
+  counters, start/stop), tested at pipeline level against the repositories
+  (temp DB; fault-injected DB for error isolation). Covers criteria 1–7
+  (first play, `date_added` exactly once, skip path, dedup, unresolvable,
+  error isolation, queue drop).
+- **Step 2 — API + app wiring** (`app/api/telemetry.py`, `app/main.py`,
+  `tests/test_telemetry_app.py`): `GET /api/telemetry` router, `create_app`
+  lifespan wiring + the `ma_client`-style injection seam, and the
+  TestClient tests. Covers criteria 8–11 (HA down at startup, no token,
+  ingress, shutdown) plus an app-level end-to-end smoke of criterion 1.
+
 ## Completion Criteria
 
 - [ ] **End-to-end, first play of an unindexed track** (mock HA WS server
