@@ -1,5 +1,5 @@
 ---
-status: pending
+status: completed
 workflow: tdd
 depends_on: [unit-01-ha-event-listener]
 discipline: backend
