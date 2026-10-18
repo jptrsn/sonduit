@@ -29,7 +29,14 @@ FULL_FIELDS = {
 }
 
 
-def _state(uri: str, state_name: str = "playing", title: str = "Song", **extra: object) -> dict:
+def _state(
+    uri: str,
+    state_name: str = "playing",
+    title: str = "Song",
+    *,
+    entity: str = ENTITY,
+    **extra: object,
+) -> dict:
     attributes = {
         "media_content_id": uri,
         "media_content_type": "music",
@@ -41,7 +48,7 @@ def _state(uri: str, state_name: str = "playing", title: str = "Song", **extra: 
         "entity_picture": "https://example.com/cover.jpg",
         **extra,
     }
-    return make_state(ENTITY, state_name, **attributes)
+    return make_state(entity, state_name, **attributes)
 
 
 def _kinds(transitions: list[Transition]) -> list[str]:
@@ -93,6 +100,31 @@ def test_double_seed_same_entity_content_emits_still_one_play() -> None:
     second = tracker.seed(ENTITY, _state(TRACK_A, "playing", media_position=10))
     assert _kinds(first) == ["play"]
     assert second == []
+
+
+def test_seed_resolvable_track_without_title_still_counts_play() -> None:
+    # ASSUMPTION 8 (review r1 finding 1): a track whose state lacks a usable
+    # media_title still emits a counted play (fields=None); dropping no-title
+    # plays is the pipeline's D5 job (unit 03), not the tracker's — and the
+    # counted play makes a later early exit skip-eligible.
+    transitions = SessionTracker().seed(ENTITY, _state(TRACK_A, title=""))
+    assert [(t.kind, t.fields) for t in transitions] == [("play", None)]
+
+
+def test_sessions_are_isolated_per_entity() -> None:
+    # The tracker is per-player (unit-02 Scope): sessions are keyed by
+    # entity_id, so one entity's transitions never touch another's session.
+    other = "media_player.living_room"
+    tracker = SessionTracker()
+    assert _kinds(tracker.seed(ENTITY, _state(TRACK_A))) == ["play"]
+    assert _kinds(tracker.seed(other, _state(TRACK_A, entity=other))) == ["play"]
+    old = _state(TRACK_A, "playing", media_position=10, media_duration=200, entity=other)
+    new = _state(TRACK_B, "playing", title="Next", entity=other)
+    assert _kinds(tracker.feed(other, old, new)) == ["skip", "play"]
+    # ENTITY's session is untouched: the same content still ticks silently.
+    assert (
+        tracker.feed(ENTITY, _state(TRACK_A), _state(TRACK_A, "playing", media_position=30)) == []
+    )
 
 
 def test_seed_unresolvable_then_content_change_emits_no_skip() -> None:

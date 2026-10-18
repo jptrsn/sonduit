@@ -190,6 +190,14 @@ MATRIX = [
         [PLAY_B],
         id="unresolvable-session-never-skips",
     ),
+    pytest.param(
+        [
+            _seed(_a(media_position=0, media_duration=200, media_title="")),
+            _feed(_a(media_position=10, media_duration=200, media_title=""), NEW_B),
+        ],
+        [PLAY_A, SKIP_A, PLAY_B],
+        id="no-title-play-still-counted-early-exit-skip",
+    ),
     # --- criterion 5: the skip decision is independent of the new state ----
     pytest.param(
         [

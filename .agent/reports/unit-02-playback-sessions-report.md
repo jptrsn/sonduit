@@ -459,3 +459,31 @@ BLOCKERS:
 - none. (Step 3's first matrix run failed 24/27 on the subagent's own
   incomplete expectations — omitted the seed's own `play`; corrected the
   test, not the code. Recorded in Step 3's section; no finding.)
+
+## Review round 1
+- Reviewer: independent subagent (agentic-code-review skill, worktree at PR
+  head `485892e`); full report posted as PR #7 comment. Verdict: APPROVE
+  (1 minor, 1 nit — no blocker/major).
+- FINDING 1 (minor): report's step-2 line claimed "no-title-free play pins"
+  but no test exercised a title-less resolvable track — ASSUMPTION 8 was
+  documented, not pinned. FIXED (this commit): `test_seed_resolvable_track_
+  without_title_still_counts_play` (core) + matrix row
+  `no-title-play-still-counted-early-exit-skip` (a no-title play is counted,
+  so a later early exit still skips). The step-2 line above is corrected by
+  this section: the pins now exist and are round-1 additions.
+- FINDING 2 (nit): no per-entity isolation test for a per-player tracker.
+  FIXED (this commit): `test_sessions_are_isolated_per_entity` (two entities
+  seeded on the same URI → two plays; an early exit on one entity skips only
+  its own session; the other entity's session still ticks silently).
+- Orchestration note: reviewer suggested finding 1 could wait for unit 03;
+  orchestrator fixed both pre-merge (cheap, pins the contract unit 03 builds
+  on). Recorded in the ledger as a deviation from "APPROVE → exit loop".
+- GATES re-run tails (post-fix, full suite):
+  - `uv run pytest -q`: `208 passed, 1 warning in 11.96s` (pre-existing
+    StarletteDeprecationWarning, present on main)
+  - `uv run ruff check .`: `All checks passed!`
+  - `uv run ruff format --check .`: `49 files already formatted`
+- OBSERVED additions: the 3 new tests above — no-title seed → exactly one
+  counted play with `fields=None`; no-title session + early exit → skip
+  still emitted; per-entity isolation holds (skip confined to the acting
+  entity, other entity's active session untouched).
