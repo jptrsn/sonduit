@@ -194,7 +194,9 @@ def test_group_with_twenty_children_compiles():
     rules = validate_rules({"logic": "ALL", "conditions": conditions})
     sql, params = compile_items(rules, "alice")
     assert len([key for key in params if key.startswith("p")]) == MAX_GROUP_CHILDREN
-    assert sql.count(" AND ") == MAX_GROUP_CHILDREN - 1
+    # The join line carries one " AND " of its own; count the WHERE joiners only.
+    where = sql.split("WHERE ", 1)[1].split("\n", 1)[0]
+    assert where.count(" AND ") == MAX_GROUP_CHILDREN - 1
 
 
 @pytest.mark.parametrize(
@@ -211,8 +213,12 @@ def test_vacuous_groups_compile_to_constant_conditions(logic, expected_sql):
 # ---------------------------------------------------------------- join gating
 
 
-def test_join_absent_without_rating_reference():
-    """Criterion 6: a query with no rating reference contains no user_ratings."""
+def test_join_gating_for_counts_when_rating_unreferenced():
+    """Criterion 6: a count without any rating reference contains no user_ratings.
+
+    Items queries differ: the select always projects COALESCE(ur.rating, 0),
+    so they need the join even when no condition or sort references rating.
+    """
     rules = validate_rules(
         {
             "logic": "ALL",
@@ -220,20 +226,26 @@ def test_join_absent_without_rating_reference():
             "sort": {"field": "date_added", "direction": "desc"},
         }
     )
-    sql, params = compile_items(rules, "alice")
-    assert "user_ratings" not in sql
-    assert params == {"owner": "alice", "p1": 1}
+    count_sql, count_params = compile_count(rules, "alice")
+    assert "user_ratings" not in count_sql
+    assert count_params == {"owner": "alice", "p1": 1}
+    items_sql, items_params = compile_items(rules, "alice")
+    assert "LEFT JOIN user_ratings" in items_sql
+    assert items_params == {"owner": "alice", "p1": 1}
 
 
 @pytest.mark.parametrize("logo", ["ALL", "ANY"])
-def test_join_absent_for_vacuous_groups_even_when_sorting_by_a_plain_field(logo):
-    """Criterion 6: no condition references rating -> no join."""
+def test_vacuous_groups_gate_count_join_by_conditions_only(logo):
+    """Criterion 6: a conditionless count's join is gated on the tree alone."""
     rules = validate_rules(
         {"logic": logo, "conditions": [], "sort": {"field": "title", "direction": "asc"}}
     )
-    sql, _ = compile_items(rules, "alice")
-    assert "user_ratings" not in sql
-    assert "ORDER BY t.title ASC" in sql
+    count_sql, _ = compile_count(rules, "alice")
+    assert "user_ratings" not in count_sql
+    assert "ORDER BY" not in count_sql
+    items_sql, _ = compile_items(rules, "alice")
+    assert "LEFT JOIN user_ratings" in items_sql
+    assert "ORDER BY t.title ASC" in items_sql
 
 
 def test_join_present_when_a_condition_references_rating():

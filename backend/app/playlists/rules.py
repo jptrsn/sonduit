@@ -372,7 +372,7 @@ def rule_fields_catalog() -> dict:
     }
 
 
-def _referenced_fields(node: RuleNode) -> set[str]:
+def _referenced_fields(node: RuleNode | SmartRules) -> set[str]:
     if isinstance(node, LeafRule):
         return {node.field}
     found: set[str] = set()
@@ -427,13 +427,16 @@ def _compile(
     params: dict[str, Any] = {"owner": owner_user_id}
     where = compile_condition(rules, params)
 
-    # The join is emitted only when rating is referenced by a condition or by
-    # an items query's sort; a count has no sort, so only conditions count. A
-    # conditionless tree never touches `ur` (D4).
+    # The join is emitted only when the query needs the owner's rating: an
+    # items SELECT always projects COALESCE(ur.rating, 0), so it always needs
+    # it; a count needs it only when a condition or the (items-only) sort
+    # references rating. `_referenced_fields` walks the root itself, so a
+    # root-level rating leaf gates the join in too (D4).
     referenced = _referenced_fields(rules)
     if paged and rules.sort is not None:
         referenced.add(rules.sort.field)
-    join = f" {USER_RATINGS_JOIN}" if "rating" in referenced else ""
+    needs_rating = paged or "rating" in referenced
+    join = f" {USER_RATINGS_JOIN}" if needs_rating else ""
 
     parts = [f"SELECT {select}", f"FROM tracks AS t{join}", f"WHERE {where}"]
     order_by = _order_by(rules) if paged else None

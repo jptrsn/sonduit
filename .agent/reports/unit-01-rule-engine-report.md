@@ -166,4 +166,80 @@ ASSUMPTIONS:
 
 DEVIATIONS: none.
 
+Commit: `0cd9bb6` (pushed to `origin/ai-dlc/playlist-engine/unit-01-rule-engine`).
+
+## Step 3 — Semantic suite against real SQLite
+
+Files created/modified:
+
+- `backend/tests/test_rules_semantics.py` (22 tests, `db` fixture — real
+  migrated temp-file SQLite, WAL).
+- `backend/app/playlists/rules.py` — the suite exposed one compiler bug,
+  fixed here (see F1 below).
+- `backend/tests/test_rules_compile.py` — four S2 assertions updated to the
+  corrected join contract (F1); the S2 OBSERVED row claiming "no
+  `user_ratings`" for an items query without a rating reference is
+  superseded by this section.
+
+OBSERVED (all from `tests/test_rules_semantics.py` on the real DB):
+
+| action | result | criteria |
+|---|---|---|
+| `test_nested_all_any_yields_exactly_the_expected_set`, `test_all_children_all_must_hold`, `test_any_children_any_holds` | nested `(play_count = 0 AND artist LIKE %NOVA%) OR title = Gamma` → exactly {s2, s3}; ALL/ANY conjunction/disjunction hold | 7 |
+| `test_vacuous_all_is_every_track` (count 5), `test_vacuous_any_is_nothing` (count 0) | `ALL []` = everything; `ANY []` = none | 7 |
+| `test_nested_vacuous_group_follows_its_logic` | nested `ANY []` under ALL kills the AND-branch; nested `ALL []` under ANY matches all | 7 |
+| `test_same_rule_differs_per_owner` (alice {s1,s3}, bob {s4}, percy ∅) | same rule, different membership per owner; counts 2/1 | 7 |
+| `test_rating_selects_the_owners_value` (3 owners) | the returned `rating` column is the owner's; 0 when unrated | 7 |
+| `test_changing_the_owners_rating_changes_membership` | a rating upsert immediately widens membership | 7 |
+| `test_never_played_matches_neither_side_of_a_date_comparison` | NULL `last_played` matches neither `< X` nor `>= X` | 8 |
+| `test_null_artist_matches_neither_contains_nor_equals` | NULL `artist` matches neither `contains` nor `=` | 8 |
+| `test_never_rated_track_does_not_match_rating_equals_zero` | unrated tracks match neither `rating = 0` (alice ∅, percy ∅) while a stored `= 5` matches — the NULL-semantics resolution pinned | 8 |
+| `test_contains_payload_is_literal_and_leaves_tracks_intact` | `x'; DROP TABLE tracks; --` matches only the seeded literal title; `tracks` row count intact | 9 |
+| `test_wildcards_in_values_behave_as_literals` (`100%` ≠ `1000`, `a_b` ≠ `axb`), `test_backslash_in_value_is_literal` | `%`, `_`, `\` behave as literals | 9 |
+| `test_limit_and_sort_return_exactly_limit_rows_in_order` | exactly `limit` rows, in `play_count DESC` order | 10 |
+| `test_repeated_executions_return_identical_order_including_ties` | identical order across executions, ties included | 10 |
+| `test_sort_by_rating_orders_by_the_owners_value` (2 owners), `test_sort_ascending_and_descending_are_mirrors`, `test_limit_with_rating_sort_is_deterministic` (2 params) | rating sort is the owner's, direction reaches SQLite, stable | 10 |
+| `test_count_matches_items_membership_regardless_of_limit` | count = full membership (3) with `limit 1` | 10 (D7) |
+
+FINDINGS FROM THE SUITE (rules.py changed in this step — the plan allows
+"rules.py only if the suite exposes a bug"; both are real):
+
+- **F1 — join gating was wrong for items queries (fixed).** The S2 contract
+  ("emit the join iff rating is referenced by a condition or the sort")
+  produced `no such column: ur.rating` on the real DB: `compile_items`
+  always projects `COALESCE(ur.rating, 0) AS rating` (D4's items select),
+  so an items query without any rating reference still needed the join.
+  Fix: `_compile` gates the join on `paged OR "rating" in referenced` —
+  items always join (the projection needs it); counts join iff a condition
+  references rating (counts have no sort). This is a **DEVIATION from D4's
+  wording** ("the join appears only when rating is referenced"): D4's items
+  select clause and D7's item shape (`rating (owner's)`) require the column
+  in every items row, so the join must be present for items unconditionally.
+  The four S2 compile assertions encoding the old contract were updated
+  (count-side gating is the one D4's wording describes).
+- **F2 — `rating = 0` contradicts D2 inside the intent (resolved, pinned).**
+  D2 says "a track the owner never rated matches `rating = 0` (via
+  COALESCE)" while the same paragraph pins SQL NULL semantics ("comparisons
+  against NULL are false"). With the COALESCE'd expression in the
+  predicate, `= 0` would match every unrated track; with the raw `ur.rating`
+  it matches none. The compiler (S2) chose the raw value — uniform NULL
+  semantics across all operators — and this suite pins that outcome.
+  Reverting to the COALESCE predicate would change `= 0` semantics for
+  every operator's complement; a future change is a spec decision, not a
+  tidy-up.
+
+ASSUMPTIONS: none new (S2's assumptions carry; the tiebreak direction is
+consistent with the sort direction — `ORDER BY <expr> <dir>, t.id <dir>` —
+which is what makes the repeated-execution test pass).
+
+DEVIATIONS:
+
+1. **D4 join-gating wording** (F1): items queries always carry the
+   `user_ratings` join because the select projects the owner's rating; only
+   the count query is gated. Behaviour pinned by
+   `test_join_gating_for_counts_when_rating_unreferenced` and
+   `test_vacuous_groups_gate_count_join_by_conditions_only`.
+2. **D2 "rating = 0 via COALESCE"** (F2): implemented per D2's own NULL
+   rule instead; pinned by `test_never_rated_track_does_not_match_rating_equals_zero`.
+
 Commit: (recorded in the ledger after commit+push.)
