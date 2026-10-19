@@ -64,20 +64,39 @@ D6/D10).
 (The overnight pipeline builds one step per subagent, gates green after
 each step; criteria numbers refer to Completion Criteria below.)
 
-- **Step 1 — Telemetry pipeline + skip-path lookup**
+- **Step 1 — Pipeline data flow: ingest, dispatch, transitions → DB**
   (`app/telemetry/pipeline.py`, `app/db/repositories.py` — add the
   read-only `get_track` helper only, `tests/test_pipeline.py`):
-  `TelemetryPipeline` per Scope (queue, worker, bootstrap reset+seed vs
-  feed, transitions → repo calls, per-event error isolation, drop-oldest,
-  counters, start/stop), tested at pipeline level against the repositories
-  (temp DB; fault-injected DB for error isolation). Covers criteria 1–7
-  (first play, `date_added` exactly once, skip path, dedup, unresolvable,
-  error isolation, queue drop).
-- **Step 2 — API + app wiring** (`app/api/telemetry.py`, `app/main.py`,
+  `TelemetryPipeline` per Scope — queue, single worker, dispatch
+  (bootstrap `old_state is None` → `reset()` + `seed`; anything else →
+  `feed`), play → `get_or_insert_track` (lazy insertion, D5) →
+  `update_playback_stats(row_id, "played")`, skip → `get_track` →
+  `update_playback_stats(row_id, "skipped")` (a missing row on the skip
+  path is an `errors` case with a log line, not an insert), all seven
+  counters declared (this step increments the ones it exercises),
+  cancel-safe `start()`/`stop()`. Tested at pipeline level against the
+  repositories (temp DB). Covers criteria 1–5 (first play incl. the
+  `date_added` stamp, `date_added` exactly once, skip path, dedup,
+  unresolvable).
+- **Step 2 — Pipeline failure handling: error isolation + drop-oldest**
+  (extend `app/telemetry/pipeline.py` + `tests/test_pipeline.py`):
+  per-event error isolation (catch, log, count `errors`, worker
+  continues), queue full → drop the **oldest** event + count `dropped`,
+  the maxsize injection seam (a small maxsize for tests), and the
+  fault-injected-DB test (a DB failure mid-worker does not stop the
+  stream from continuing to apply). Covers criteria 6–7.
+- **Step 3 — API + app wiring** (`app/api/telemetry.py`, `app/main.py`,
   `tests/test_telemetry_app.py`): `GET /api/telemetry` router, `create_app`
   lifespan wiring + the `ma_client`-style injection seam, and the
   TestClient tests. Covers criteria 8–11 (HA down at startup, no token,
   ingress, shutdown) plus an app-level end-to-end smoke of criterion 1.
+
+(Split history: the original Step 1 (criteria 1–7) was split at the
+data-flow / failure-handling boundary after two consecutive empty
+build-step returns on it (2026-10-16, ledger). The split is a
+blast-radius measure: empty returns are a stochastic per-turn model
+failure (a reasoning turn that exhausts the output budget), observed at
+both high and low context weights — a smaller step makes a retry cheap.
 
 ## Completion Criteria
 
