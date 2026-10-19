@@ -100,6 +100,10 @@ ACCEPT_CASES = {
         "limit": None,
         "sort": None,
     },
+    "bare date value": {
+        "logic": "ALL",
+        "conditions": [{"field": "last_played", "op": ">=", "value": "2026-10-01"}],
+    },
 }
 
 
@@ -157,6 +161,15 @@ REJECT_CASES = {
     ),
     "non-ISO date": (
         {"logic": "ALL", "conditions": [{"field": "date_added", "op": "<", "value": "yesterday"}]},
+        "ISO-8601",
+    ),
+    "offset-bearing timestamp": (
+        {
+            "logic": "ALL",
+            "conditions": [
+                {"field": "last_played", "op": "<=", "value": "2026-10-15T02:00:00+02:00"}
+            ],
+        },
         "ISO-8601",
     ),
     "rating above 100": (

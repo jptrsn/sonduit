@@ -10,7 +10,13 @@ Intent 3 `playlist-engine`, unit 01 "Rule Engine (grammar + JSON→SQL
 compiler)". TDD discipline. Verification policy: tests-only — no container
 (adaptation 4: build steps execute in the main session).
 
-## GO/NO-GO CHECK (completion criteria → OBSERVED)
+## GO/NO-GO CHECK
+
+- **What it was:** the unit's 12 completion criteria
+  (`.ai-dlc/playlist-engine/unit-01-rule-engine.md`) — the acceptance test.
+- **Did you run it:** YES
+- **What you observed:** every criterion maps to the tests below (full
+  per-step OBSERVED tables in the Step sections).
 
 | # | Criterion | Covered by (OBSERVED, step section) |
 |---|---|---|
@@ -21,7 +27,7 @@ compiler)". TDD discipline. Verification policy: tests-only — no container
 | 5 | Group compilation: AND/OR, parenthesized at every level, root WHERE = tree | Step 2: `test_root_logic_selects_the_joiner`, `test_nested_groups_are_parenthesized_at_every_depth`, `test_root_where_is_the_whole_tree`, `test_group_with_twenty_children_compiles` |
 | 6 | Join gating: join iff rating referenced (condition or sort); sort on rating orders by COALESCE; no rating reference → no `user_ratings` (count) | Step 2 (as updated by Step 3 F1): `test_join_gating_for_counts_when_rating_unreferenced`, `test_join_present_when_a_condition_references_rating`, `test_join_present_when_only_the_sort_references_rating`, `test_join_present_when_nested_rating_reference`, `test_vacuous_groups_gate_count_join_by_conditions_only`. Items-query join is unconditional (see DEVIATION 1). |
 | 7 | Semantics: nested sets, vacuous ALL=all/ANY=none, per-owner membership | Step 3: `test_nested_all_any_yields_exactly_the_expected_set`, `test_vacuous_all_is_every_track`, `test_vacuous_any_is_nothing`, `test_same_rule_differs_per_owner`, `test_rating_selects_the_owners_value`, `test_changing_the_owners_rating_changes_membership` |
-| 8 | NULL semantics: last_played, artist, rating | Step 3: `test_never_played_matches_neither_side_of_a_date_comparison`, `test_null_artist_matches_neither_contains_nor_equals`, `test_never_rated_track_does_not_match_rating_equals_zero` |
+| 8 | NULL semantics: last_played, artist, rating | Step 3: `test_never_played_matches_neither_side_of_a_date_comparison`, `test_null_artist_matches_neither_contains_nor_equals`, `test_never_rated_track_matches_rating_equals_zero` (renamed + flipped in review round 1 to D2 as written) |
 | 9 | Injection safety: payload stays literal; %/_/\ literal | Step 3: `test_contains_payload_is_literal_and_leaves_tracks_intact`, `test_wildcards_in_values_behave_as_literals`, `test_backslash_in_value_is_literal`; Step 2: `test_injection_payload_is_only_a_bound_value` |
 | 10 | Limit+sort determinism; no LIMIT without ORDER BY | Step 3: `test_limit_and_sort_return_exactly_limit_rows_in_order`, `test_repeated_executions_return_identical_order_including_ties`, `test_count_matches_items_membership_regardless_of_limit`, `test_limit_with_rating_sort_is_deterministic`; Step 2: `test_limit_is_emitted_only_with_order_by`, `test_no_limit_clause_without_limit` (string assertions) |
 | 11 | `rule_fields_catalog()` == matrix + bounds (single source of truth) | Step 1: `test_catalog_matches_module_constants`, `test_catalog_covers_every_field_the_validator_knows`, `test_catalog_returns_a_fresh_structure` |
@@ -40,13 +46,15 @@ compiler)". TDD discipline. Verification policy: tests-only — no container
 - Step 3 (semantics, real SQLite): nested ALL/ANY return exactly the expected
   sets; `ALL []` = all 5 tracks, `ANY []` = none; the same rule yields
   different membership per owner (alice 2, bob 1, percy 0); NULL
-  `last_played`/`artist` match neither comparison side and an unrated track
-  matches no rating predicate; `x'; DROP TABLE tracks; --` and `%`/`_`/`\`
+   `last_played`/`artist` match neither comparison side and an unrated track
+   matches `rating = 0` (via COALESCE) and no other rating predicate;
+   `x'; DROP TABLE tracks; --` and `%`/`_`/`\`
   values behave as literals with `tracks` intact; limit+sort returns exactly
   `limit` rows in stable order across repeated executions; `compile_count`
   counts full membership regardless of `limit`.
 - The suite exposed one real compiler bug (items join gating, fixed in S3 —
-  F1) and pinned the D2 `rating = 0` NULL-semantics resolution (F2).
+  F1) and pinned D2's `rating = 0` COALESCE semantics (F2: the suspected
+  D2 contradiction was a misreading, resolved by fix in review round 1).
 
 ## NOT VERIFIED
 
@@ -65,13 +73,14 @@ compiler)". TDD discipline. Verification policy: tests-only — no container
    AS rating` (D4's own items shape, D7's item shape); only `compile_count`
    is gated on rating references. Reverting the items query to
    "join iff referenced" breaks the projection on any tree that does not
-   name rating.
-2. **D2 "rating = 0 (via COALESCE)"** (Step 3, F2): predicates compare the
-   raw `ur.rating`, so an unrated track matches no rating predicate
-   (including `= 0`) — D2's own NULL rule, not the parenthetical. Select and
-   sort expressions keep the COALESCE form. A future change is a spec
-   decision.
-3. No other deviations; steps 1–3 stayed in their spec'd file scopes.
+   name rating. (Review round 1, F3: D4's wording was reworded to state
+   this — kept for the record, no longer a live deviation.)
+2. No other deviations; steps 1–3 stayed in their spec'd file scopes.
+   (The former deviation 2 — D2 "rating = 0 (via COALESCE)" — no longer
+   stands: review round 1, F1, fixed the predicates to the COALESCE'd
+   expression, matching D2 as written; the suspected contradiction was a
+   misreading of D2's NULL bullet, which covers the raw columns
+   last_played/artist.)
 
 ## GATES (orchestrator's final runs, 2026-10-19)
 
@@ -99,8 +108,9 @@ $ cd backend && uv run ruff format --check .
 4. Root keys are an allowlist; an unknown root key is rejected, not
    ignored.
 5. Value kinds: ints (integral floats coerced; bools/strings/decimals
-   rejected); ISO-8601 shape for dates (bare date or timestamp with
-   optional fraction/offset); non-blank text, stored verbatim.
+   rejected); ISO-8601 shape for dates (bare date or UTC `Z` timestamp with
+   optional 1–6 digit fraction — offset-bearing and second-less forms
+   rejected, review round 1 F2); non-blank text, stored verbatim.
 6. Compiler binds are named (`:owner`, `:pN`, `:limit`); `contains` binds
    the fully escaped `%…%` pattern (list_tracks' semantics).
 7. The ORDER BY carries a `t.id` tiebreak in the sort direction, making the
@@ -117,8 +127,9 @@ None.
 
 ## UNKNOWN
 
-- None: every observed result is explained by the D-decisions or by the two
-  recorded findings (F1/F2); no unexplained behaviour was seen.
+- None: every observed result is explained by the D-decisions or by finding
+  F1 (F2 resolved by fix in review round 1 — the "contradiction" was a
+  misreading); no unexplained behaviour was seen.
 
 ## Commits
 
@@ -127,12 +138,6 @@ None.
 | S1 | `2174f9e` | grammar + validation (criteria 1–3, 11) |
 | S2 | `0cd9bb6` | compiler (criteria 4–6) |
 | S3 | `54d55d5` | semantic suite + items join-gating fix (criteria 7–10) |
-
-
-
-Intent 3 `playlist-engine`, unit 01 "Rule Engine (grammar + JSON→SQL
-compiler)". TDD discipline. Verification policy: tests-only — no container
-(adaptation 4: build steps execute in the main session).
 
 ## Step 1 — Grammar + validation
 
@@ -323,7 +328,7 @@ OBSERVED (all from `tests/test_rules_semantics.py` on the real DB):
 | `test_changing_the_owners_rating_changes_membership` | a rating upsert immediately widens membership | 7 |
 | `test_never_played_matches_neither_side_of_a_date_comparison` | NULL `last_played` matches neither `< X` nor `>= X` | 8 |
 | `test_null_artist_matches_neither_contains_nor_equals` | NULL `artist` matches neither `contains` nor `=` | 8 |
-| `test_never_rated_track_does_not_match_rating_equals_zero` | unrated tracks match neither `rating = 0` (alice ∅, percy ∅) while a stored `= 5` matches — the NULL-semantics resolution pinned | 8 |
+| `test_never_rated_track_matches_rating_equals_zero` (renamed + flipped in review round 1; the pre-fix run observed alice ∅, percy ∅) | percy `= 0` → all 5 tracks; alice `= 0` → {s4, s5} (unrated); bob `= 0` → {s2, s3, s5} (unrated); bob `= 5` → {s1} — D2's COALESCE pin | 8 |
 | `test_contains_payload_is_literal_and_leaves_tracks_intact` | `x'; DROP TABLE tracks; --` matches only the seeded literal title; `tracks` row count intact | 9 |
 | `test_wildcards_in_values_behave_as_literals` (`100%` ≠ `1000`, `a_b` ≠ `axb`), `test_backslash_in_value_is_literal` | `%`, `_`, `\` behave as literals | 9 |
 | `test_limit_and_sort_return_exactly_limit_rows_in_order` | exactly `limit` rows, in `play_count DESC` order | 10 |
@@ -347,16 +352,19 @@ FINDINGS FROM THE SUITE (rules.py changed in this step — the plan allows
   in every items row, so the join must be present for items unconditionally.
   The four S2 compile assertions encoding the old contract were updated
   (count-side gating is the one D4's wording describes).
-- **F2 — `rating = 0` contradicts D2 inside the intent (resolved, pinned).**
-  D2 says "a track the owner never rated matches `rating = 0` (via
-  COALESCE)" while the same paragraph pins SQL NULL semantics ("comparisons
-  against NULL are false"). With the COALESCE'd expression in the
-  predicate, `= 0` would match every unrated track; with the raw `ur.rating`
-  it matches none. The compiler (S2) chose the raw value — uniform NULL
-  semantics across all operators — and this suite pins that outcome.
-  Reverting to the COALESCE predicate would change `= 0` semantics for
-  every operator's complement; a future change is a spec decision, not a
-  tidy-up.
+- **F2 — `rating = 0` "contradicts" D2 inside the intent (resolved,
+  pinned; RESOLVED-BY-FIX in review round 1).** D2 says "a track the owner
+  never rated matches `rating = 0` (via COALESCE)" while the same paragraph
+  pins SQL NULL semantics ("comparisons against NULL are false"). The S2
+  compiler chose raw `ur.rating` in predicates, reading the two pins as
+  contradictory. **Review round 1 (F1) showed the reading was wrong**: with
+  the COALESCE'd expression the comparison never involves NULL, and D2's
+  NULL bullet's examples are the raw columns (`last_played`, `artist`),
+  while the rating bullet explicitly carves out the COALESCE case — D2 as
+  written is satisfiable. The predicates now use
+  `COALESCE(ur.rating, 0) <op> :pN` and the test was renamed and flipped to
+  the pinned D2 behaviour; S2's ASSUMPTION 3 (raw `ur.rating` predicate) is
+  superseded by this section.
 
 ASSUMPTIONS: none new (S2's assumptions carry; the tiebreak direction is
 consistent with the sort direction — `ORDER BY <expr> <dir>, t.id <dir>` —
@@ -371,5 +379,87 @@ DEVIATIONS:
    `test_vacuous_groups_gate_count_join_by_conditions_only`.
 2. **D2 "rating = 0 via COALESCE"** (F2): implemented per D2's own NULL
    rule instead; pinned by `test_never_rated_track_does_not_match_rating_equals_zero`.
+   (Superseded by review round 1 — F1 fixed the predicates to the
+   COALESCE'd expression per D2 as written, and the test was renamed and
+   flipped.)
 
 Commit: `54d55d5` (pushed to `origin/ai-dlc/playlist-engine/unit-01-rule-engine`).
+
+## Review round 1
+
+All six findings addressed in one commit (SHA below in the ledger entry); no
+finding rebutted — every one was a fact or a judgment call on our side.
+
+- **F1 (major, fact): rating predicates compiled against raw `ur.rating`** —
+  **fixed.** `compile_leaf` no longer special-cases rating; every leaf
+  compiles as `<spec.expression> <op> :pN`, so rating predicates are
+  `COALESCE(ur.rating, 0) <op> :pN` (D2's matrix expression, as written).
+  The report's S2/S3 F2 justification ("D2's COALESCE expression and its
+  NULL rule cannot both hold") was a misreading: with the COALESCE'd
+  expression the comparison never involves NULL, and D2's NULL bullet's
+  examples are the raw columns (`last_played`, `artist`) — the rating bullet
+  explicitly carves out the COALESCE case. Tests: the six LEAF_CASES rating
+  rows updated to `COALESCE(ur.rating, 0) <op> :p1`; the count test's WHERE
+  assertion updated; `test_never_rated_track_does_not_match_rating_equals_zero`
+  renamed `test_never_rated_track_matches_rating_equals_zero` and flipped to
+  the pinned D2 behaviour. Report: step-3 F2 marked resolved-by-fix,
+  consolidated DEVIATION 2 removed, GO/NO-GO row 8 corrected, OBSERVED lines
+  corrected (above).
+- **F2 (minor, fact): `_ISO_8601` accepted lexicographically incomparable
+  values (offsets, second-less times)** — **fixed.** Restrict
+  `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS(.ffffff)?Z` (UTC `Z` required when a
+  time part is present), matching the stored `YYYY-MM-DDTHH:MM:SS.ffffffZ`
+  stamp shape (invariant 16, D2 "compared as TEXT"). Grammar: new REJECT case
+  `"offset-bearing timestamp"` (`2026-10-15T02:00:00+02:00`, needle
+  "ISO-8601") and new ACCEPT case `"bare date value"` (`2026-10-01`).
+- **F3 (minor, fact, spec-side): D4 join bullet unsatisfiable for items
+  queries** — **fixed (spec reworded).** intent.md D4 now states: the join
+  appears iff the query references the owner's rating — an items query
+  always does so via the rating projection, so items queries always carry
+  the join; `compile_count` is the gated query. Unit-01 criterion 6 gains
+  the matching one-sentence clarification. Both edits are minimal wording
+  changes.
+- **F4 (minor, fact): `test_rules_compile.py` module docstring false for
+  items queries** — **fixed.** Now states: the count's join is gated on
+  rating references; items queries always join (the select projects the
+  owner's rating).
+- **F5 (minor, judgment): `compile_condition` annotated `RuleNode` but called
+  with `SmartRules`** — **fixed.** Annotated `node: RuleNode | SmartRules`
+  (the `_referenced_fields` pattern).
+- **F6 (nit, judgment): duplicated intro line + GO/NO-GO not in the
+  protocol's three-field form** — **fixed.** Duplicated intro line removed
+  (kept once, at the top); GO/NO-GO CHECK restructured to
+  "What it was: / Did you run it: YES / What you observed:" with the
+  existing criteria→OBSERVED table kept as the body of "What you observed".
+
+GATES re-run (all three, in the fixed tree):
+
+```
+$ cd backend && uv run pytest -q
+433 passed, 1 warning in 32.88s
+
+$ cd backend && uv run ruff check .
+All checks passed!
+
+$ cd backend && uv run ruff format --check .
+57 files already formatted
+```
+
+OBSERVED additions (behaviour changed — the F1 flip):
+
+- `tests/test_rules_semantics.py::test_never_rated_track_matches_rating_equals_zero`
+  (real temp-file SQLite, per the `db` fixture) → percy `rating = 0`
+  matches all five tracks {s1, s2, s3, s4, s5}; alice → the unrated
+  {s4, s5}; bob → the unrated {s2, s3, s5}; and bob `rating = 5` still
+  matches only {s1} (the stored-value check survives the flip).
+- `tests/test_rules_grammar.py::test_invalid_rule_trees_are_rejected_with_a_specific_error[offset-bearing timestamp]`
+  → `2026-10-15T02:00:00+02:00` rejected with the "ISO-8601" message;
+  `test_valid_rule_trees_parse[bare date value]` → `2026-10-01` accepted.
+- `tests/test_rules_compile.py::test_leaf_compiles_to_exact_expression_and_bind`
+  (six rating rows) and `test_count_selects_count_star_and_shares_the_where_and_join`
+  → every rating predicate, in items and count queries, is now
+  `COALESCE(ur.rating, 0) <op> :pN` with the same named bind.
+- Full suite: 433 passed (431 at round-0 baseline + the 2 new grammar
+  cases); the per-owner `>= 50` membership test
+  (`test_same_rule_differs_per_owner`) is unchanged and still green, so the
+  flip only moves unrated tracks into `= 0` and nothing else.

@@ -46,10 +46,7 @@ RATING_EXPRESSION = "COALESCE(ur.rating, 0)"
 
 USER_RATINGS_JOIN = "LEFT JOIN user_ratings AS ur ON ur.track_id = t.id AND ur.user_id = :owner"
 
-_ISO_8601 = re.compile(
-    r"^\d{4}-\d{2}-\d{2}"
-    r"(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?$"
-)
+_ISO_8601 = re.compile(r"^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z)?$")
 
 CONTAINS_OPERATOR = "contains"
 
@@ -388,17 +385,11 @@ def compile_leaf(leaf: LeafRule, params: dict[str, Any]) -> str:
     if leaf.op == CONTAINS_OPERATOR:
         params[name] = f"%{_like_escape(leaf.value)}%"
         return f"{spec.expression} LIKE :{name} ESCAPE '\\'"
-    if leaf.field == "rating":
-        # Search the owner's stored rating value, not the COALESCE'd one, so a
-        # never-rated track is NULL and `rating = 0` does not match it.
-        expression = f"ur.rating {leaf.op} :{name}"
-    else:
-        expression = f"{spec.expression} {leaf.op} :{name}"
     params[name] = leaf.value
-    return expression
+    return f"{spec.expression} {leaf.op} :{name}"
 
 
-def compile_condition(node: RuleNode, params: dict[str, Any]) -> str:
+def compile_condition(node: RuleNode | SmartRules, params: dict[str, Any]) -> str:
     """A leaf or group -> a parenthesized SQL condition (D4)."""
     if isinstance(node, LeafRule):
         return f"({compile_leaf(node, params)})"

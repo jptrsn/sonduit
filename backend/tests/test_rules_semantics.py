@@ -217,22 +217,23 @@ async def test_null_artist_matches_neither_contains_nor_equals(db):
     assert await _keys(db, equals, "alice") == {"s1", "s2"}
 
 
-async def test_never_rated_track_does_not_match_rating_equals_zero(db):
-    """Criterion 8 / D2: an unrated track has no stored rating, so `= 0` excludes it.
+async def test_never_rated_track_matches_rating_equals_zero(db):
+    """Criterion 8 / D2: an unrated track has COALESCE'd rating 0, so `= 0` matches it.
 
-    Note the intent's D2 says "a track the owner never rated matches rating = 0
-    (via COALESCE)" while the same paragraph pins SQL NULL semantics
-    ("comparisons against NULL are false"). The compiler resolves this in
-    favour of NULL semantics (raw ur.rating in predicates); this test pins
-    that resolution and the report records it as a DEVIATION from the D2
-    parenthetical.
+    D2 pins "a track the owner never rated matches `rating = 0` (via
+    COALESCE)". The predicate is the COALESCE'd expression, so the comparison
+    never involves NULL; the D2 NULL rule (raw columns last_played/artist)
+    is unaffected and pinned by the tests above.
     """
     await _seed(db)
     rules = {"logic": "ALL", "conditions": [{"field": "rating", "op": "=", "value": 0}]}
-    assert await _keys(db, rules, "percy") == set()
-    # alice rated s1/s2/s3; s4/s5 are unrated -> NULL, not 0.
-    assert await _keys(db, rules, "alice") == set()
-    # The predicate compares the stored value: bob's s1 rating of 5 does match `= 5`.
+    # percy rated nothing -> every track COALESCEs to 0.
+    assert await _keys(db, rules, "percy") == {"s1", "s2", "s3", "s4", "s5"}
+    # alice rated s1/s2/s3; s4/s5 are unrated -> 0.
+    assert await _keys(db, rules, "alice") == {"s4", "s5"}
+    # bob rated s1/s4; s2/s3/s5 are unrated -> 0.
+    assert await _keys(db, rules, "bob") == {"s2", "s3", "s5"}
+    # The predicate compares the COALESCE'd value: bob's s1 rating of 5 still matches `= 5`.
     rules = {"logic": "ALL", "conditions": [{"field": "rating", "op": "=", "value": 5}]}
     assert await _keys(db, rules, "bob") == {"s1"}
 

@@ -2,8 +2,9 @@
 
 Guards unit-01 completion criteria 4-6: leaf/operator -> the exact expression
 and bound value (D2), groups -> parenthesized AND/OR at every depth (D4),
-the user_ratings join appears iff rating is referenced (condition *or* sort),
-and no LIMIT is ever emitted without ORDER BY (D3).
+the count's join is gated on rating references (an items query always joins —
+its select projects the owner's rating), and no LIMIT is ever emitted without
+ORDER BY (D3).
 """
 
 import pytest
@@ -49,12 +50,12 @@ SAMPLE_VALUES = {
 
 LEAF_CASES = [
     # (field, op, value, expected expression, expected bind)
-    ("rating", "=", 42, "ur.rating = :p1", 42),
-    ("rating", "!=", 42, "ur.rating != :p1", 42),
-    ("rating", "<", 42, "ur.rating < :p1", 42),
-    ("rating", "<=", 42, "ur.rating <= :p1", 42),
-    ("rating", ">", 42, "ur.rating > :p1", 42),
-    ("rating", ">=", 42, "ur.rating >= :p1", 42),
+    ("rating", "=", 42, "COALESCE(ur.rating, 0) = :p1", 42),
+    ("rating", "!=", 42, "COALESCE(ur.rating, 0) != :p1", 42),
+    ("rating", "<", 42, "COALESCE(ur.rating, 0) < :p1", 42),
+    ("rating", "<=", 42, "COALESCE(ur.rating, 0) <= :p1", 42),
+    ("rating", ">", 42, "COALESCE(ur.rating, 0) > :p1", 42),
+    ("rating", ">=", 42, "COALESCE(ur.rating, 0) >= :p1", 42),
     ("play_count", "=", 7, "t.play_count = :p1", 7),
     ("play_count", ">=", 7, "t.play_count >= :p1", 7),
     ("skip_count", "!=", 2, "t.skip_count != :p1", 2),
@@ -300,7 +301,7 @@ def test_count_selects_count_star_and_shares_the_where_and_join():
     sql, params = compile_count(rules, "alice")
     assert sql.startswith("SELECT COUNT(*) AS count")
     assert "LEFT JOIN user_ratings" in sql
-    assert "WHERE ((ur.rating >= :p1))" in sql
+    assert "WHERE ((COALESCE(ur.rating, 0) >= :p1))" in sql
     assert params == {"owner": "alice", "p1": 50}
 
 
