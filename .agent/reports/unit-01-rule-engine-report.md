@@ -1,8 +1,10 @@
 # Phase report — unit-01-rule-engine
 
-Status: BUILD VERIFIED — all 3 steps committed and pushed (2174f9e, 0cd9bb6,
-54d55d5) on `ai-dlc/playlist-engine/unit-01-rule-engine`; 431 tests pass
-(227 at baseline, +204 this unit); ruff check and ruff format clean.
+UNIT 01 (rule-engine): COMPLETE
+
+All 3 steps committed and pushed (2174f9e, 0cd9bb6, 54d55d5) on
+`ai-dlc/playlist-engine/unit-01-rule-engine`; 431 tests pass (227 at
+baseline, +204 this unit); ruff check and ruff format clean.
 
 Intent 3 `playlist-engine`, unit 01 "Rule Engine (grammar + JSON→SQL
 compiler)". TDD discipline. Verification policy: tests-only — no container
@@ -24,6 +26,27 @@ compiler)". TDD discipline. Verification policy: tests-only — no container
 | 10 | Limit+sort determinism; no LIMIT without ORDER BY | Step 3: `test_limit_and_sort_return_exactly_limit_rows_in_order`, `test_repeated_executions_return_identical_order_including_ties`, `test_count_matches_items_membership_regardless_of_limit`, `test_limit_with_rating_sort_is_deterministic`; Step 2: `test_limit_is_emitted_only_with_order_by`, `test_no_limit_clause_without_limit` (string assertions) |
 | 11 | `rule_fields_catalog()` == matrix + bounds (single source of truth) | Step 1: `test_catalog_matches_module_constants`, `test_catalog_covers_every_field_the_validator_knows`, `test_catalog_returns_a_fresh_structure` |
 | 12 | Quality gates | GATES section below (orchestrator's final runs) |
+
+## OBSERVED (consolidated; full per-step tables in the Step sections)
+
+- Step 1 (grammar): 12 valid trees at every bound parse; all 77 field×operator
+  cells accept iff in the D2 matrix; 24 invalid trees each rejected with their
+  own message; `rule_fields_catalog()` equals the module constants verbatim.
+- Step 2 (compile): 25 leaf cases compile to the exact expression + named
+  bind; groups parenthesize at every depth (balanced-paren check through
+  depth 5); the count query drops sort/limit; `contains` binds the escaped
+  `%…%` pattern; an injection payload appears only in `params`, never in the
+  SQL text.
+- Step 3 (semantics, real SQLite): nested ALL/ANY return exactly the expected
+  sets; `ALL []` = all 5 tracks, `ANY []` = none; the same rule yields
+  different membership per owner (alice 2, bob 1, percy 0); NULL
+  `last_played`/`artist` match neither comparison side and an unrated track
+  matches no rating predicate; `x'; DROP TABLE tracks; --` and `%`/`_`/`\`
+  values behave as literals with `tracks` intact; limit+sort returns exactly
+  `limit` rows in stable order across repeated executions; `compile_count`
+  counts full membership regardless of `limit`.
+- The suite exposed one real compiler bug (items join gating, fixed in S3 —
+  F1) and pinned the D2 `rating = 0` NULL-semantics resolution (F2).
 
 ## NOT VERIFIED
 
@@ -91,6 +114,11 @@ $ cd backend && uv run ruff format --check .
 ## BLOCKERS
 
 None.
+
+## UNKNOWN
+
+- None: every observed result is explained by the D-decisions or by the two
+  recorded findings (F1/F2); no unexplained behaviour was seen.
 
 ## Commits
 
