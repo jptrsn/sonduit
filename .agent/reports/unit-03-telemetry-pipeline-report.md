@@ -569,3 +569,53 @@ UNKNOWN — behaviour I could not explain:
 
 BLOCKERS:
 - none.
+
+## Review round 1
+- Reviewer: independent subagent (agentic-code-review skill, worktree at PR
+  head `f4b9df9`); full report posted as PR #8 comment. Verdict: APPROVE
+  (1 minor, 2 nits — no blocker/major). Both documented deviations
+  assessed: reset-on-first-bootstrap ACCEPTED ("the literal spec text is
+  the bug" — a per-delivery reset re-counts sibling plays, contradicting
+  D4; pinned by test), ha_config seam ACCEPTED (the spec's "e.g." is
+  exemplary and not implementable as written; the ma_client pattern is
+  followed).
+- FINDING F1 (minor): test hermeticity — `create_app` resolves
+  `HAConfig.from_env()` whenever `ha_config` is not injected, and 8
+  existing test call sites build apps without it; on a host with
+  `SUPERVISOR_TOKEN`/`HA_ACCESS_TOKEN` exported, the suite would silently
+  enable the telemetry loop and spawn listeners dialing real WS URLs.
+  FIXED (this commit): autouse `_ha_env_scrubbed` fixture in
+  `tests/conftest.py` clearing `HA_WS_URL`/`HA_BASE_URL`/`SUPERVISOR_TOKEN`/
+  `HA_ACCESS_TOKEN` before every test (tests that need a value
+  monkeypatch it in the test body, after the fixture runs).
+- FINDING F2 (nit): the dispatch comment overstated reset behaviour
+  ("(re)connect boundary" implied resets on later reconnects; the
+  `_bootstrapped` flag is process-lifetime). FIXED (this commit): comment
+  reworded — reset runs exactly once on the process's first
+  `old_state is None` delivery; reconnect safety comes from `seed()`
+  itself (at most one play, never a skip).
+- FINDING F3 (nit): the D10 counter key set was hardcoded in both the
+  `TelemetryCounters` model and the `pipeline.counters` property, in sync
+  by convention. FIXED (this commit): the enabled path now builds the
+  response via `TelemetryCounters.model_validate(pipeline.counters)`,
+  making the model the single source of truth (a drifted key set 500s
+  instead of silently dropping); the property side stays pinned by
+  `test_counters_block_has_all_seven_keys` (exact dict equality).
+- Orchestration note: reviewer found nothing rising to major; orchestrator
+  fixed all three pre-merge (same call as PR 7 r1 — recorded in the
+  ledger as a deviation from "APPROVE → exit loop").
+- Out of scope (reviewer, not a PR-8 finding): `HAEventListener.stop()`
+  awaits `ws.close()`, which can stall lifespan shutdown up to
+  `close_timeout` (~10 s) if the peer is alive-but-unresponsive at stop —
+  unit-01 code, flagged for future container-stop-timeout relevance.
+- GATES re-run tails (post-fix, full suite):
+  - `uv run pytest -q`: `227 passed, 1 warning in 32.50s` (pre-existing
+    StarletteDeprecationWarning, present on main)
+  - `uv run ruff check .`: `All checks passed!`
+  - `uv run ruff format --check .`: `52 files already formatted`
+- OBSERVED additions: the suite is now hermetic by construction — the
+  autouse fixture clears the four HA env vars before every test, so no
+  host-exported token can enable the telemetry loop in tests (F1); the
+  full 227-test suite passes with the fixes, including every test that
+  monkeypatches its own HA env values (the fixture runs before the
+  test's monkeypatch, so test-level overrides still win).

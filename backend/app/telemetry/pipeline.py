@@ -158,14 +158,15 @@ class TelemetryPipeline:
         new_state: dict[str, Any] | None,
     ) -> None:
         if old_state is None:
-            # The bootstrap/seed marker (invariant 21). The first such
-            # delivery is the (re)connect boundary: reset() clears sessions
-            # left over from a previous connection (a no-op on a fresh
-            # start). Later old_state-None deliveries — sibling entities of
-            # the same get_states batch, or a live entity added mid-stream
-            # — seed without a reset: a per-delivery reset would wipe a
-            # sibling's session and make its next state change re-count its
-            # play (D4: one play per session).
+            # The bootstrap/seed marker (invariant 21). reset() runs
+            # exactly once — on the process's first such delivery (a no-op
+            # on a fresh start). Later old_state-None deliveries — sibling
+            # entities of the same get_states batch, a live entity added
+            # mid-stream, or a whole WS reconnect — seed without a reset:
+            # a per-delivery reset would wipe a sibling's session and make
+            # its next state change re-count its play (D4: one play per
+            # session). Reconnect safety comes from seed() itself: it
+            # emits at most one play and never a skip (sessions.py).
             if not self._bootstrapped:
                 self._tracker.reset()
                 self._bootstrapped = True

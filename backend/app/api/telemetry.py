@@ -47,8 +47,11 @@ async def telemetry(request: Request) -> TelemetryResponse:
             ),
         )
     listener = request.app.state.ha_listener
+    # model_validate (not **) keeps the model the single source of truth
+    # for the D10 key set: a key the property dropped or added would 500
+    # here instead of silently missing (review PR 8, F3).
     return TelemetryResponse(
         enabled=True,
         connected=listener.connected,
-        counters=TelemetryCounters(**pipeline.counters),
+        counters=TelemetryCounters.model_validate(pipeline.counters),
     )
