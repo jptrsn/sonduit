@@ -1,5 +1,107 @@
 # Phase report — unit-01-rule-engine
 
+Status: BUILD VERIFIED — all 3 steps committed and pushed (2174f9e, 0cd9bb6,
+54d55d5) on `ai-dlc/playlist-engine/unit-01-rule-engine`; 431 tests pass
+(227 at baseline, +204 this unit); ruff check and ruff format clean.
+
+Intent 3 `playlist-engine`, unit 01 "Rule Engine (grammar + JSON→SQL
+compiler)". TDD discipline. Verification policy: tests-only — no container
+(adaptation 4: build steps execute in the main session).
+
+## GO/NO-GO CHECK (completion criteria → OBSERVED)
+
+| # | Criterion | Covered by (OBSERVED, step section) |
+|---|---|---|
+| 1 | Grammar accept: depths 1–5, group sizes ≤ 20, ≤ 50 leaves, limit+sort, sort w/o limit, vacuous groups | Step 1: `test_valid_rule_trees_parse` (12 cases incl. depth 5, 20 children, 50 leaves, limit bounds), `test_every_matrix_cell_accepts_iff_allowed`, `test_vacuous_groups_parse` |
+| 2 | Grammar reject: each of the 13 named cases with a specific error | Step 1: `test_invalid_rule_trees_are_rejected_with_a_specific_error` — 24 table cases (all 13 required + node-unknown-key, root-leaf, unknown-root-key, missing/bad logic), each asserting its own message |
+| 3 | Vacuous groups parse (both logics); semantics pinned in 7 | Step 1: `test_vacuous_groups_parse`; semantics in Step 3 (`test_vacuous_all_is_every_track`, `test_vacuous_any_is_nothing`, `test_nested_vacuous_group_follows_its_logic`) |
+| 4 | Leaf compilation: exact expression + bind per field/operator; rating → COALESCE + rating-referencing; contains → escaped LIKE; dates textual | Step 2: `test_leaf_compiles_to_exact_expression_and_bind` (25 cases), `test_contains_escapes_like_wildcards_and_escape_char`, `test_rating_uses_the_owner_joined_value_never_tracks_rating`, `test_date_values_are_bound_verbatim_as_text` |
+| 5 | Group compilation: AND/OR, parenthesized at every level, root WHERE = tree | Step 2: `test_root_logic_selects_the_joiner`, `test_nested_groups_are_parenthesized_at_every_depth`, `test_root_where_is_the_whole_tree`, `test_group_with_twenty_children_compiles` |
+| 6 | Join gating: join iff rating referenced (condition or sort); sort on rating orders by COALESCE; no rating reference → no `user_ratings` (count) | Step 2 (as updated by Step 3 F1): `test_join_gating_for_counts_when_rating_unreferenced`, `test_join_present_when_a_condition_references_rating`, `test_join_present_when_only_the_sort_references_rating`, `test_join_present_when_nested_rating_reference`, `test_vacuous_groups_gate_count_join_by_conditions_only`. Items-query join is unconditional (see DEVIATION 1). |
+| 7 | Semantics: nested sets, vacuous ALL=all/ANY=none, per-owner membership | Step 3: `test_nested_all_any_yields_exactly_the_expected_set`, `test_vacuous_all_is_every_track`, `test_vacuous_any_is_nothing`, `test_same_rule_differs_per_owner`, `test_rating_selects_the_owners_value`, `test_changing_the_owners_rating_changes_membership` |
+| 8 | NULL semantics: last_played, artist, rating | Step 3: `test_never_played_matches_neither_side_of_a_date_comparison`, `test_null_artist_matches_neither_contains_nor_equals`, `test_never_rated_track_does_not_match_rating_equals_zero` |
+| 9 | Injection safety: payload stays literal; %/_/\ literal | Step 3: `test_contains_payload_is_literal_and_leaves_tracks_intact`, `test_wildcards_in_values_behave_as_literals`, `test_backslash_in_value_is_literal`; Step 2: `test_injection_payload_is_only_a_bound_value` |
+| 10 | Limit+sort determinism; no LIMIT without ORDER BY | Step 3: `test_limit_and_sort_return_exactly_limit_rows_in_order`, `test_repeated_executions_return_identical_order_including_ties`, `test_count_matches_items_membership_regardless_of_limit`, `test_limit_with_rating_sort_is_deterministic`; Step 2: `test_limit_is_emitted_only_with_order_by`, `test_no_limit_clause_without_limit` (string assertions) |
+| 11 | `rule_fields_catalog()` == matrix + bounds (single source of truth) | Step 1: `test_catalog_matches_module_constants`, `test_catalog_covers_every_field_the_validator_knows`, `test_catalog_returns_a_fresh_structure` |
+| 12 | Quality gates | GATES section below (orchestrator's final runs) |
+
+## NOT VERIFIED
+
+- **Container (docker build / `docker compose up`)** — deferred to the
+  morning per the tests-only device policy (adaptation 1). No unit
+  criterion this run requires a container, so nothing here is blocked on
+  it; the behaviour of this unit is fully observed by the suite (real
+  temp-file SQLite + string assertions on compiled SQL).
+- No other criterion is unverified: the intent makes no MA/HA calls, so no
+  external behaviour is in scope.
+
+## DEVIATIONS
+
+1. **D4 join-gating wording** (Step 3, F1): items queries always carry the
+   `user_ratings` join because their select projects `COALESCE(ur.rating, 0)
+   AS rating` (D4's own items shape, D7's item shape); only `compile_count`
+   is gated on rating references. Reverting the items query to
+   "join iff referenced" breaks the projection on any tree that does not
+   name rating.
+2. **D2 "rating = 0 (via COALESCE)"** (Step 3, F2): predicates compare the
+   raw `ur.rating`, so an unrated track matches no rating predicate
+   (including `= 0`) — D2's own NULL rule, not the parenthetical. Select and
+   sort expressions keep the COALESCE form. A future change is a spec
+   decision.
+3. No other deviations; steps 1–3 stayed in their spec'd file scopes.
+
+## GATES (orchestrator's final runs, 2026-10-19)
+
+```
+$ cd backend && uv run pytest -q
+431 passed, 1 warning in 32.79s
+
+$ cd backend && uv run ruff check .
+All checks passed!
+
+$ cd backend && uv run ruff format --check .
+57 files already formatted
+```
+
+## ASSUMPTIONS
+
+(Consolidated from the step sections.)
+
+1. Depth counts the root as 1 (D3): a leaf directly under the root is depth
+   2; five nested groups is the accepted maximum.
+2. `sort.field` accepts any D2 rule field (D3 sets no restriction; all
+   fields are stored scalars).
+3. Group nodes carry only `logic`+`conditions` — any other key (including a
+   nested `limit`/`sort`) is rejected as an unknown key (D1: root-only).
+4. Root keys are an allowlist; an unknown root key is rejected, not
+   ignored.
+5. Value kinds: ints (integral floats coerced; bools/strings/decimals
+   rejected); ISO-8601 shape for dates (bare date or timestamp with
+   optional fraction/offset); non-blank text, stored verbatim.
+6. Compiler binds are named (`:owner`, `:pN`, `:limit`); `contains` binds
+   the fully escaped `%…%` pattern (list_tracks' semantics).
+7. The ORDER BY carries a `t.id` tiebreak in the sort direction, making the
+   order total (D3 determinism).
+8. `compile_count` drops sort and limit (membership, not a page), so it
+   does not gate its join on the sort.
+9. Groups are parenthesized even with a single child ("every level").
+10. `compile_*` takes a validated `SmartRules`, not raw JSON (D4 signature;
+    U3 maps parse failures to 422).
+
+## BLOCKERS
+
+None.
+
+## Commits
+
+| Step | SHA | Subject |
+|---|---|---|
+| S1 | `2174f9e` | grammar + validation (criteria 1–3, 11) |
+| S2 | `0cd9bb6` | compiler (criteria 4–6) |
+| S3 | `54d55d5` | semantic suite + items join-gating fix (criteria 7–10) |
+
+
+
 Intent 3 `playlist-engine`, unit 01 "Rule Engine (grammar + JSON→SQL
 compiler)". TDD discipline. Verification policy: tests-only — no container
 (adaptation 4: build steps execute in the main session).
@@ -242,4 +344,4 @@ DEVIATIONS:
 2. **D2 "rating = 0 via COALESCE"** (F2): implemented per D2's own NULL
    rule instead; pinned by `test_never_rated_track_does_not_match_rating_equals_zero`.
 
-Commit: (recorded in the ledger after commit+push.)
+Commit: `54d55d5` (pushed to `origin/ai-dlc/playlist-engine/unit-01-rule-engine`).
