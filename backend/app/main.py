@@ -14,10 +14,14 @@ from app.api.ma import register_ma_error_handlers
 from app.api.ma import router as ma_router
 from app.api.providers import register_scope_error_handlers
 from app.api.providers import router as providers_router
+from app.api.telemetry import router as telemetry_router
 from app.db.database import Database, resolve_db_path
+from app.ha.config import HAConfig
+from app.ha.listener import HAEventListener
 from app.ma.client import MAError, MusicAssistantClient
 from app.ma.config import MAConfig
 from app.providers import scope
+from app.telemetry.pipeline import TelemetryPipeline
 
 INGRESS_PATH_HEADER = "X-Ingress-Path"
 
@@ -37,6 +41,7 @@ def normalize_ingress_path(raw: str) -> str:
 def create_app(
     db_path: str | Path | None = None,
     ma_client: MusicAssistantClient | None = None,
+    ha_config: HAConfig | None = None,
 ) -> FastAPI:
     """Application factory.
 
@@ -45,9 +50,22 @@ def create_app(
     a temp file, production uses the resolved SONDUIT_DATA_DIR path.
     ma_client overrides the MA client (unit 03); production builds one from
     the MA_BASE_URL/MA_ACCESS_TOKEN environment (invariant 8).
+    ha_config overrides the HA event-bus settings (unit 03, step 3);
+    production resolves HAConfig.from_env() (invariant 21, D8) and tests
+    point it at the mock HA WS server.
     """
     database = Database(resolve_db_path() if db_path is None else Path(db_path))
     ma = ma_client if ma_client is not None else MusicAssistantClient(MAConfig.from_env())
+    ha = ha_config if ha_config is not None else HAConfig.from_env()
+
+    # Telemetry loop (unit 03): the pipeline (queue + worker) and the
+    # listener are only built when a token is resolvable; otherwise the
+    # /api/telemetry router still serves, with enabled: false.
+    pipeline: TelemetryPipeline | None = None
+    listener: HAEventListener | None = None
+    if ha.enabled:
+        pipeline = TelemetryPipeline(database)
+        listener = HAEventListener(ha, pipeline.ingest)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -60,15 +78,27 @@ def create_app(
             # the app still serves. The scope re-reconciles at the next
             # start or via POST /api/providers/refresh.
             logger.warning("provider scope reconcile failed at startup: %s", exc)
+        if pipeline is not None:
+            await pipeline.start()
+        if listener is not None:
+            await listener.start()
         try:
             yield
         finally:
+            # Listener first (no new events), then the worker; both before
+            # the DB closes, since the worker writes to it.
+            if listener is not None:
+                await listener.stop()
+            if pipeline is not None:
+                await pipeline.stop()
             await database.close()
             await ma.aclose()
 
     application = FastAPI(title="Sonduit", version="1.0.0", lifespan=lifespan)
     application.state.db = database
     application.state.ma = ma
+    application.state.telemetry = pipeline
+    application.state.ha_listener = listener
     register_ma_error_handlers(application)
     register_scope_error_handlers(application)
 
@@ -87,6 +117,7 @@ def create_app(
     application.include_router(health_router, prefix="/api")
     application.include_router(ma_router, prefix="/api")
     application.include_router(providers_router, prefix="/api")
+    application.include_router(telemetry_router, prefix="/api")
     if STATIC_DIR.is_dir():
         application.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
