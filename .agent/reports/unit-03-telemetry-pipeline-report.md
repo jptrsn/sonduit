@@ -439,3 +439,133 @@ invariants.md / blockers.md: unchanged — invariants 14 (ingress) and 21
 (D8 config resolution, seed marker) were exercised by this step, not
 changed; the D10 API shape is pinned by the unit spec (D-decision
 promotion is a unit-completion task); no blocker raised.
+
+---
+
+UNIT 03 (telemetry-pipeline): COMPLETE
+
+(Finalized by the orchestrator from the step sections above; the step
+sections are the evidence, this section is the consolidated mandatory
+fields.)
+
+GO/NO-GO CHECK (each completion criterion → the OBSERVED evidence that
+covers it):
+- Criterion 1 (e2e first play of an unindexed track): GO — Step 1
+  (pipeline-level: one row with event metadata, invariant-16
+  `date_added` shape, `play_count = 1`, `last_played` set, `plays: 1`) +
+  Step 3 (app-level: mock HA WS server seeds a `playing` bootstrap → row
+  in `tracks` and `GET /api/telemetry` settles to `enabled: true`,
+  `connected: true`, `plays: 1`).
+- Criterion 2 (`date_added` exactly once): GO — Step 1: second play after
+  an `idle` gap → `play_count = 2`, `date_added` byte-identical, metadata
+  unchanged, still one row (invariant 3).
+- Criterion 3 (skip path e2e): GO — Step 1: early content change → old
+  row `skip_count = 1` + `last_skipped` with `play_count = 1` intact, new
+  row `play_count = 1`, `skips: 1`.
+- Criterion 4 (dedup e2e): GO — Step 1: 11 attribute-tick events on the
+  same active content → no counter or DB-row changes.
+- Criterion 5 (unresolvable): GO — Step 1: active non-MA content → no
+  row, `unresolvable = 1`, ticks within the run do not re-count.
+- Criterion 6 (error isolation): GO — Step 2: poison event → `errors = 1`
+  + ERROR log, nothing applied, worker continues, post-poison play
+  applies; fault-injected DB window → failed play isolated (transaction
+  rolled back, DB consistent), stream keeps applying after the failure is
+  cleared.
+- Criterion 7 (queue drop policy): GO — Step 2: maxsize=2 via the
+  constructor seam → third ingest non-blocking, `dropped = 1`, oldest
+  event dropped; lagging-worker variant drops the oldest *queued* event,
+  never the in-hand one.
+- Criterion 8 (HA down at startup): GO — Step 3: dead-port shape → app
+  serves, `/api/health` 200, `/api/telemetry` `{enabled: true,
+  connected: false, counters: all zero}`.
+- Criterion 9 (no token): GO — Step 3: token env cleared, `HA_WS_URL`
+  pointed at a live mock → `{enabled: false, connected: false}`, mock
+  `connection_count == 0` (no WS attempt).
+- Criterion 10 (ingress): GO — Step 3: `/api/telemetry` answers at the
+  bare path and under `X-Ingress-Path` with identical bodies (invariant
+  14).
+- Criterion 11 (shutdown): GO — Step 3: after a known-present `plays ==
+  1` control, TestClient exit → `connected is False`, `pipeline.running
+  is False`, `db.is_open is False`, server-side `subscribed_count`
+  settles 0.
+- Criterion 12 (quality gates): GO — orchestrator's final runs, GATES
+  below (19 new tests this unit: 10 + 4 + 5; suite 208 → 227).
+
+OBSERVED — see the three step sections above (each entry cites the
+criterion it covers).
+
+NOT VERIFIED — implemented but not exercised, and why:
+- Container verification — manual (human) work per repo policy (tests-only
+  device policy, 2026-10-12); no criterion of this unit requires a
+  container.
+- A live (non-mock) HA WebSocket connection — tests-only verification
+  policy; the in-test mock HA WS server is the observation device (the
+  listener itself was verified against the same mock in unit 01).
+
+DEVIATIONS — anything not done as the unit specified:
+- Dispatch: `reset()` on the FIRST `old_state is None` delivery of a
+  bootstrap, not on every one — a literal per-delivery reset would wipe a
+  sibling entity's session in a multi-entity `get_states` bootstrap and
+  re-count its play, contradicting intent D4. Pinned by
+  `test_multi_entity_bootstrap_seeds_all_entities` (Step 1).
+- Injection seam: `ha_config: HAConfig | None` instead of the spec's
+  exemplified `ha_listener=None` — the spec's "e.g." grants the latitude;
+  a prebuilt listener would have to carry a callback to a pipeline that
+  does not exist before `create_app`. The seam follows the existing
+  `ma_client` pattern and meets the stated purpose (Step 3).
+
+GATES (orchestrator's own final runs at head `c824a32`, verbatim tails):
+  uv run pytest -q:            227 passed, 1 warning in 32.51s
+  uv run ruff check .:         All checks passed!
+  uv run ruff format --check .: 52 files already formatted
+(the 1 warning is the pre-existing StarletteDeprecationWarning from
+fastapi.testclient, present on main before this unit)
+
+ASSUMPTIONS (consolidated from the step sections):
+1. Reset once at the (re)connect boundary, not per delivery (Step 1; the
+   unit's only dispatch DEVIATION — see above).
+2. Counter split: `events_received` per `ingest()` call;
+   `media_player_events` after each fully-processed (consumed) queue
+   delivery, including error-isolated ones — the settle signal; diverges
+   from `events_received` only on drops (Steps 1–2).
+3. `plays`/`skips` count transitions applied to the DB; a D5 title-less
+   play (`fields=None`) is dropped with a warning log and not counted
+   (Step 1 — unit-02 ASSUMPTION 8's D5 job, now exercised).
+4. `unresolvable` counts once per content run (first active delivery of a
+   new non-empty content failing the MA-URI/track-type filter), not per
+   tick (Step 1).
+5. `stop()` cancels the worker (the spec allows "drain or cancel");
+   queued-but-unprocessed deliveries drop with it — a (re)connect
+   re-bootstraps from `get_states` (Step 1).
+6. `dropped` is written by the producer (`ingest`), not the worker — the
+   only counters the worker does not write are `events_received`-adjacent
+   producer-side ones (Step 2).
+7. The poison-event fault is injected at the tracker boundary
+   (monkeypatched `feed`), because the unit-02 tracker is defensive and
+   no well-formed state raises naturally; the isolation under test is the
+   worker's, around the full dispatch path (Step 2).
+8. The DB fault hits `Database.execute` (write statements) with the raw
+   connection healthy; the in-flight transaction rolls back cleanly and
+   the fault window is test-controlled (Step 2).
+9. The injection seam is `ha_config` (Step 3; the unit's second
+   DEVIATION — see above).
+10. Start order: pipeline worker before listener; stop order: listener
+    before pipeline, both in `finally` before `database.close()` (Step 3;
+    the spec leaves the mutual order free).
+11. "No leaked tasks/connections" (criterion 11) is observed through
+    state — `connected`/`running`/`is_open`/server `subscribed_count` —
+    not `asyncio.all_tasks()`: TestClient's portal loop is not
+    enumerable from the test loop (Step 3).
+12. The ingress test uses the conftest `client` fixture (HA disabled via
+    env); bare-vs-prefixed body equality is independent of enabled state
+    (Step 3).
+13. The known `tests/ha_ws_mock.py` cosmetic note (a `"state_changed"`
+    key where HA state objects carry `last_updated`/`last_reported`, from
+    the unit-02 review) was left untouched — no code in this repo reads
+    those keys; a unit-04/future-cleanup candidate.
+
+UNKNOWN — behaviour I could not explain:
+- none.
+
+BLOCKERS:
+- none.
