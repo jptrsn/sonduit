@@ -161,3 +161,142 @@ invariants.md / blockers.md: unchanged — nothing this step established
 that a future session must not undo beyond what the unit spec + intent
 D3–D6 already pin (D-decision promotion is a unit-completion task); no
 blocker raised.
+
+## Step 2 — Pipeline failure handling: error isolation + drop-oldest
+
+Status: STEP COMPLETE (gates green, committed + pushed, tree clean).
+Code commit: d2e8648 (report committed separately; see ledger).
+
+Files created/modified:
+- modified `backend/app/telemetry/pipeline.py` —
+  - `_worker()`: per-event error isolation — any exception from
+    `_dispatch` is caught, logged with `logger.exception` (ERROR, with
+    traceback), counted in `errors`, and the worker continues (D6,
+    criterion 6). `media_player_events` is still incremented in the
+    `finally` for error-isolated deliveries too (the worker consumed
+    them; the settle signal counts consumed deliveries — it diverges
+    from `events_received` only on drops, step 1 ASSUMPTION 2).
+  - `ingest()`: the D6 queue-full policy replaces step 1's bounded
+    `await put` — `put_nowait`; on `QueueFull`, `get_nowait` drops the
+    **oldest** queued event, counts it in `dropped`, and enqueues the
+    new event (the second put cannot raise: nothing between the get and
+    the put yields the loop). The listener callback never blocks. The
+    maxsize injection seam already existed from step 1
+    (`TelemetryPipeline(db, maxsize=...)`); the drop tests use
+    maxsize=2.
+  - Docstrings updated (module header, class docstring, `stop()`,
+    `ingest()`): the step-1 forward references to "step 2" are gone;
+    with isolation in place, `stop()`'s cancellation is the normal
+    shutdown path.
+  - Step 1's dispatch, counter semantics, and the reset-on-first-
+    bootstrap deviation are untouched.
+- modified `backend/tests/test_pipeline.py` — 4 new tests (criteria
+  6–7), module docstring updated:
+  - `test_poison_event_counts_error_and_worker_continues` (criterion 6,
+    first half): fault-injected at the tracker boundary (`feed` raises
+    on one specific delivery) → `errors`, ERROR log record, worker
+    continues, good events apply after the fault is removed.
+  - `test_db_failure_mid_worker_does_not_stop_stream` (criterion 6,
+    second half): fault-injected DB — `db.execute` raises
+    `sqlite3.OperationalError` for a window; the mid-worker play fails,
+    the failure is cleared, and subsequent good events apply (counters
+    + rows).
+  - `test_queue_full_drops_oldest_and_counts` (criterion 7): maxsize=2
+    via the constructor seam, no worker running — the third ingest
+    (guarded by a 5 s `wait_for` so a hypothetical blocking put fails
+    loudly instead of hanging the suite) drops the oldest queued event
+    and counts it; the survivors apply on start.
+  - `test_queue_full_drops_oldest_while_worker_lags` (criterion 7):
+    worker parked on a gated dispatch holding event A; the reader
+    enqueues B, C (full), D — the oldest *queued* event (B) is dropped
+    and counted, not the one in the worker's hands; A, C, D apply after
+    release.
+
+OBSERVED — actions taken and results seen (unit-03 completion criteria in
+parentheses):
+- Ran `test_poison_event_counts_error_and_worker_continues` (bootstrap
+  play A; `feed` fault-injected to raise on the poison content-change
+  delivery; fault removed; idle gap + fresh-session play) →
+  `errors == 1` with an ERROR log record naming `media_player.tv`
+  (caplog), the poison event applied nothing (`plays`/`skips` unchanged,
+  row `play_count == 1`, `skip_count == 0`), `media_player_events` kept
+  counting consumed deliveries, and the post-poison play applied
+  (`plays == 2`, `play_count == 2`) — the worker continued after the
+  per-event failure (criterion 6, first half: increments `errors`,
+  subsequent good events still apply).
+- Ran `test_db_failure_mid_worker_does_not_stop_stream` (bootstrap play
+  A; fault window where `db.execute` raises
+  `sqlite3.OperationalError`; the mid-worker play hits it; window
+  cleared; idle gap + play) → `errors == 1`, the failed play neither
+  counted nor applied (`plays == 1`, row `play_count == 1`; the
+  in-flight transaction rolled back — DB left consistent), and after
+  the failure was cleared the stream continued applying
+  (`plays == 2`, `play_count == 2`, `media_player_events == 5`)
+  (criterion 6, second half: a DB failure mid-worker does not stop the
+  stream, observable via counters after the failure is cleared, via a
+  fault-injected DB).
+- Ran `test_queue_full_drops_oldest_and_counts` (maxsize=2 via the
+  constructor seam; queue filled to full with no worker running; third
+  ingest under a 5 s timeout guard) → the ingest returned immediately
+  (no blocking — a blocking put would have timed out), `dropped == 1`,
+  `events_received == 3`, and after `start()` the survivors applied in
+  order (rows def456 + ghi789, `plays == 2`) while the oldest
+  (abc123) was dropped (criterion 7).
+- Ran `test_queue_full_drops_oldest_while_worker_lags` (maxsize=2;
+  worker parked on a gated dispatch holding event A; reader enqueues
+  B, C, D) → the queue-full condition dropped the OLDEST QUEUED event
+  (B) — not the one in the worker's hands — `dropped == 1`, the reader
+  never blocked, and after release A, C, D applied (`plays == 3`, rows
+  abc123/ghi789/jkl012, no def456) (criterion 7, lagging-worker
+  variant).
+
+ASSUMPTIONS:
+1. **`media_player_events` counts consumed deliveries, including
+   error-isolated ones.** Step 1 ASSUMPTION 2 defines it as the settle
+   signal for fully-processed queue deliveries; an error-isolated
+   delivery is consumed by the worker (handled to completion, just not
+   applied), so the `finally` increment stands — otherwise waiting on
+   `media_player_events == N` after an error event would hang. It
+   diverges from `events_received` only on drops, as step 1 predicted.
+2. **`dropped` is written by the producer (the `ingest` task), not the
+   worker** — the only counter besides `events_received` the worker
+   does not write (step 1's class docstring already reserved this
+   split); both are single-producer writes on the listener's side.
+3. **The poison-event fault is injected at the tracker boundary**
+   (monkeypatched `feed` raising on one specific delivery), because the
+   unit-02 tracker is defensive and no well-formed state dict raises
+   naturally; the criterion's example ("a state that makes the
+   tracker/pipeline raise") is satisfied by the delivery making its
+   handling raise — the isolation under test is the worker's, around
+   the full `_dispatch` path (tracker + unresolvable count + DB writes).
+4. **The DB fault hits `Database.execute` (the write statements) with
+   the raw connection left healthy** — the failure is a classic write
+   failure: the in-flight `BEGIN IMMEDIATE` transaction rolls back
+   cleanly and the DB stays consistent; the fault window is
+   test-controlled ("the failure is cleared").
+5. **Ledger filename** (carried from step 1 ASSUMPTION 7): this run's
+   actual ledger is `.agent/reports/overnight-ledger-lazy-indexing.md`.
+
+DEVIATIONS:
+- None. Step 1's behaviour and its pinned deviation
+  (reset-on-first-bootstrap) are unchanged; `app/main.py`, `app/api/`,
+  `app/db/` untouched; step 1's tests unchanged.
+
+NOT VERIFIED:
+- The live-WS half of "the listener keeps receiving" (real backpressure
+  through the WS reader) — the observable slice here is the pipeline's
+  non-blocking `ingest` (both drop tests; the no-worker variant would
+  hang on a blocking put, so test completion is the non-blocking proof)
+  plus the worker's survival after per-event failures. The app-level
+  surface is step 3's.
+- Container verification — manual (human) work per repo policy; no
+  criterion of this step requires it.
+
+GATES (re-run at the final head):
+  uv run pytest -q: 222 passed, 1 warning in 12.57s
+  uv run ruff check .: All checks passed!
+  uv run ruff format --check .: 50 files already formatted
+
+invariants.md / blockers.md: unchanged — intent D6 already pins the
+drop-oldest + per-event-isolation contract (D-decision promotion is a
+unit-completion task); no blocker raised.
