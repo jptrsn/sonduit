@@ -81,6 +81,17 @@ async def get_or_insert_track(
         return created[0], True
 
 
+async def get_track(db: Database, provider: str, provider_item_id: str) -> dict | None:
+    """Read-only lookup by the unique (provider, provider_item_id) key.
+
+    Serves the telemetry pipeline's skip path: the play is counted before a
+    skip can exist, so the row is expected to exist there. No writes —
+    invariant 2's write-path set is untouched.
+    """
+    rows = await db.query(_TRACKS_BY_KEY, (provider, provider_item_id))
+    return rows[0] if rows else None
+
+
 async def _require_track(db: Database, track_id: int) -> None:
     exists = await db.scalar("SELECT 1 FROM tracks WHERE id = ?", (track_id,))
     if exists is None:
@@ -185,6 +196,7 @@ async def list_tracks(
 __all__ = [
     "TRACK_FIELDS",
     "get_or_insert_track",
+    "get_track",
     "get_user_rating",
     "list_tracks",
     "set_user_rating",
