@@ -36,23 +36,23 @@ re-litigate):**
    complete in a handful of model turns (≤ ~4 files incl. tests), leaves the
    gates green, and hands off via the report/ledger/git.
 
-## Current state & next work (updated 2026-10-16, run in progress)
+## Current state & next work (updated 2026-10-16, run COMPLETE)
 
 **Intent 2 `lazy-indexing-telemetry`** (`.ai-dlc/lazy-indexing-telemetry/`:
 `intent.md` with the verified external facts + settled play/skip semantics,
-plus three unit specs) is the live run. Progress: **U1 merged (PR #6,
-`be5153e`)**, **U2 merged (PR #7, `4e3f12c`)** — both under the
-per-build-step flow (adaptation 3); U2's review r1 was APPROVE with two
-pre-merge pin tests. U3 started: its original Step 1 (criteria 1–7) hard-
-blocked on two consecutive empty build-step returns (2026-10-16; the empty
-return is a stochastic per-turn reasoning runaway — observed at both high
-and low context weights, so context size is not the trigger); on human
-decision it was split at the data-flow / failure-handling boundary into
-Steps 1–3 in the unit spec (criteria 1–5 / 6–7 / 8–11). **Next: U3 Step 1
-(pipeline data flow)** on branch
-`ai-dlc/lazy-indexing-telemetry/unit-03-telemetry-pipeline` — ground truth
-is the run ledger (`.agent/reports/overnight-ledger-lazy-indexing.md`) +
-git; a fresh session resumes per the Kickoff message + Crash recovery.
+plus three unit specs) is COMPLETE: **U1 merged (PR #6, `be5153e`)**,
+**U2 merged (PR #7, `4e3f12c`)**, **U3 merged (PR #8, `12d8df6`)** — all
+under the per-build-step flow (adaptation 3); each review r1 was APPROVE,
+with minor findings fixed pre-merge (U2: no-title-play + per-entity pins;
+U3: env hermeticity + two nits). U3's original Step 1 hard-blocked on two
+consecutive empty build-step returns (the empty return is a stochastic
+per-turn reasoning runaway — observed at both high and low context
+weights, so context size is not the trigger) and was split at the
+data-flow / failure-handling boundary per human decision; all three
+resulting steps then passed first-try. The full run record is the ledger
+(`.agent/reports/overnight-ledger-lazy-indexing.md`); per-unit evidence is
+in the three phase reports. No work remains for this intent — the next
+intent starts a fresh run with a fresh ledger.
 
 The previous run (`backend-foundation`, U1–U4) is COMPLETE: all units built,
 reviewed, and merged (PRs #1–#4), plus a post-run container-verification
