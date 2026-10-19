@@ -17,8 +17,10 @@ looks the row up read-only (``get_track``) and counts ``skipped`` — a
 missing row on the skip path is an ``errors`` case with a log line, never
 an insert.
 
-Step-2 territory (not here): per-event error isolation and the queue-full
-drop-oldest policy (completion criteria 6-7).
+Failure handling (D6, completion criteria 6-7): any exception in handling
+one delivery is caught in the worker, logged, counted (``errors``), and the
+worker continues; a full queue drops the **oldest** queued event (counted
+in ``dropped``) so the WS reader is never backpressured.
 """
 
 import asyncio
@@ -41,8 +43,9 @@ class TelemetryPipeline:
     """Bounded queue + single worker turning state changes into DB writes.
 
     All seven D10 counters are plain ints; the worker is the single writer
-    for every counter except ``events_received`` (bumped by :meth:`ingest`
-    on the producer's task) and ``dropped`` (step 2).
+    for every counter except ``events_received`` and ``dropped`` (both
+    bumped by :meth:`ingest` on the producer's task — the only non-worker
+    writes, both on the single producer side).
     """
 
     def __init__(self, db: Database, *, maxsize: int = DEFAULT_QUEUE_MAXSIZE) -> None:
@@ -89,9 +92,9 @@ class TelemetryPipeline:
 
         Queued-but-unprocessed deliveries are dropped with the worker — at
         app shutdown the listener is stopped first, and a (re)connect
-        re-bootstraps from ``get_states`` anyway. A step-1 worker that died
-        on an unhandled event error (isolation lands in step 2) is reaped
-        here without re-raising.
+        re-bootstraps from ``get_states`` anyway. Per-event errors never
+        kill the worker (they are isolated, counted, and logged), so the
+        cancellation here is the normal and only shutdown path.
         """
         task, self._task = self._task, None
         if task is None:
@@ -108,23 +111,43 @@ class TelemetryPipeline:
     ) -> None:
         """Listener callback (the invariant-21 ``StateCallback`` shape).
 
-        Counts the event and enqueues it. Step 2 replaces the put with the
-        D6 drop-oldest policy; until then a queue full 1000 deep ahead of
-        the worker would briefly hold the callback — unreachable in tests
-        or a dev run, and named here so step 2 keeps the reader unblocked.
+        Counts the event and enqueues it without ever blocking the caller
+        (D6: the WS reader is never backpressured). When the queue is full
+        the **oldest** queued event is dropped and counted in ``dropped``;
+        the new event takes its place.
         """
         self.events_received += 1
-        await self._queue.put((entity_id, old_state, new_state))
+        item: tuple[str, dict[str, Any] | None, dict[str, Any] | None] = (
+            entity_id,
+            old_state,
+            new_state,
+        )
+        try:
+            self._queue.put_nowait(item)
+        except asyncio.QueueFull:
+            self._queue.get_nowait()  # drop the oldest queued event
+            self.dropped += 1
+            # The put cannot raise QueueFull again: get_nowait just freed a
+            # slot and nothing between the two calls yields the loop.
+            self._queue.put_nowait(item)
 
     async def _worker(self) -> None:
         while True:
             entity_id, old_state, new_state = await self._queue.get()
             try:
                 await self._dispatch(entity_id, old_state, new_state)
+            except Exception:
+                # Per-event error isolation (D6): one bad event is logged
+                # and counted, and the worker keeps consuming — the stream
+                # (and the listener behind it) is never stopped by it.
+                self.errors += 1
+                logger.exception("error handling telemetry event for %s", entity_id)
             finally:
                 # After the dispatch (and its DB writes) so the counter
                 # doubling as a settle signal is exact: it equals the
-                # number of fully-processed deliveries.
+                # number of deliveries the worker has consumed — an
+                # error-isolated one included (it was consumed, just not
+                # applied). It diverges from events_received only on drops.
                 self.media_player_events += 1
                 self._queue.task_done()
 

@@ -1,20 +1,24 @@
-"""TelemetryPipeline data flow (unit-03 step 1): ingest, dispatch,
-transitions -> DB, tested at pipeline level against the repositories (temp
-DB).
+"""TelemetryPipeline (unit-03 steps 1-2): ingest, dispatch, transitions ->
+DB, and failure handling (per-event error isolation + queue-full
+drop-oldest), tested at pipeline level against the repositories (temp DB).
 
-Covers completion criteria 1-5 (first play incl. the date_added stamp,
-date_added exactly once, skip path, dedup, unresolvable) plus the step's
-own shape: the missing-row skip case (an errors case, not an insert),
-multi-entity bootstrap seeding (the dispatch reset assumption), and
-cancel-safe start()/stop(). States are raw dicts via
-tests.ha_ws_mock.make_state — the shape invariant 21 delivers; the pipeline
-is fed directly through its callback contract, not via the mock WS server
-(that is step 3's app-level surface, along with the /api/telemetry half of
-criterion 1).
+Covers completion criteria 1-7: step 1's data flow (first play incl. the
+date_added stamp, date_added exactly once, skip path, dedup, unresolvable)
+plus the step's own shape (the missing-row skip case, multi-entity
+bootstrap seeding, cancel-safe start()/stop()); step 2's failure handling
+(criterion 6: a poison event and a fault-injected DB are isolated —
+errors counted, worker continues, good events still apply; criterion 7:
+queue full drops the OLDEST queued event, counted in dropped, reader never
+blocked). States are raw dicts via tests.ha_ws_mock.make_state — the shape
+invariant 21 delivers; the pipeline is fed directly through its callback
+contract, not via the mock WS server (that is step 3's app-level surface,
+along with the /api/telemetry half of criterion 1).
 """
 
 import asyncio
+import logging
 import re
+import sqlite3
 import time
 from collections.abc import Callable
 
@@ -26,6 +30,10 @@ ENTITY = "media_player.tv"
 OTHER_ENTITY = "media_player.living_room"
 TRACK_A = "spotify://track/abc123"
 TRACK_B = "spotify://track/def456"
+TRACK_C = "spotify://track/ghi789"
+TRACK_D = "spotify://track/jkl012"
+# A resolvable track URI used as the poison event's content (step 2).
+POISON_URI = "spotify://track/p01s0n"
 # Not an MA URI at all (intent fact 3: dashboard/non-track content).
 RADIO_URI = "http://radio.example.com/live"
 
@@ -356,4 +364,187 @@ async def test_counters_block_has_all_seven_keys(db):
         assert pipeline.counters["events_received"] == 1
         assert pipeline.counters["media_player_events"] == 1
     finally:
+        await pipeline.stop()
+
+
+# --- criterion 6: error isolation (poison event) ---------------------------------
+
+
+async def test_poison_event_counts_error_and_worker_continues(db, monkeypatch, caplog):
+    # A delivery whose handling raises (fault-injected at the tracker
+    # boundary) must be caught, logged, and counted in errors — and the
+    # worker must keep consuming, with subsequent good events still
+    # applied (D6).
+    caplog.set_level(logging.ERROR, logger="app.telemetry.pipeline")
+    pipeline = TelemetryPipeline(db)
+    await pipeline.start()
+    try:
+        await pipeline.ingest(ENTITY, None, playing(TRACK_A))
+        await wait_for(lambda: pipeline.plays == 1, "first play")
+
+        poison = playing(POISON_URI, title="Poison")
+        real_feed = pipeline._tracker.feed
+
+        def poison_feed(entity_id, old_state, new_state):
+            if new_state is poison:
+                raise RuntimeError("poison event")
+            return real_feed(entity_id, old_state, new_state)
+
+        monkeypatch.setattr(pipeline._tracker, "feed", poison_feed)
+
+        old = make_state(ENTITY, "playing", **track_attrs(TRACK_A, position=10))
+        await pipeline.ingest(ENTITY, old, poison)
+        await wait_for(lambda: pipeline.errors == 1, "poison event isolated")
+
+        # Counted and logged, but not applied: the failed content change
+        # produced neither a skip nor a play.
+        assert pipeline.plays == 1
+        assert pipeline.skips == 0
+        assert pipeline.media_player_events == 2
+        row = row_for(await track_rows(db), "abc123")
+        assert row["play_count"] == 1
+        assert row["skip_count"] == 0
+        assert any(ENTITY in record.getMessage() for record in caplog.records)
+
+        # The worker is alive: with the poison gone, good events apply.
+        monkeypatch.setattr(pipeline._tracker, "feed", real_feed)
+        gap_old = make_state(ENTITY, "playing", **track_attrs(TRACK_A, position=50))
+        idle = make_state(ENTITY, "idle")
+        await pipeline.ingest(ENTITY, gap_old, idle)
+        await wait_for(lambda: pipeline.media_player_events == 3, "idle gap applied")
+        await pipeline.ingest(ENTITY, idle, playing(TRACK_A))
+        await wait_for(lambda: pipeline.plays == 2, "post-poison play applied")
+
+        assert pipeline.errors == 1
+        assert row_for(await track_rows(db), "abc123")["play_count"] == 2
+    finally:
+        await pipeline.stop()
+
+
+# --- criterion 6: error isolation (fault-injected DB) -----------------------------
+
+
+async def test_db_failure_mid_worker_does_not_stop_stream(db, monkeypatch):
+    # A DB failure mid-worker is isolated (errors + log); once the failure
+    # is cleared, subsequent good events still apply — visible in both the
+    # counters and the DB rows (D6).
+    pipeline = TelemetryPipeline(db)
+    await pipeline.start()
+    try:
+        await pipeline.ingest(ENTITY, None, playing(TRACK_A))
+        await wait_for(lambda: pipeline.plays == 1, "first play")
+
+        # Fault the DB's write path for a window: every Database.execute
+        # raises a sqlite error until cleared. Reads and BEGIN/COMMIT go
+        # through the raw connection and stay healthy, so the in-flight
+        # transaction rolls back cleanly and the DB is left consistent.
+        fault = {"active": False}
+        real_execute = db.execute
+
+        async def flaky_execute(sql, params=()):
+            if fault["active"]:
+                raise sqlite3.OperationalError("injected DB failure")
+            return await real_execute(sql, params)
+
+        monkeypatch.setattr(db, "execute", flaky_execute)
+
+        mid = make_state(ENTITY, "playing", **track_attrs(TRACK_A, position=50))
+        idle = make_state(ENTITY, "idle")
+        await pipeline.ingest(ENTITY, mid, idle)
+        await wait_for(lambda: pipeline.media_player_events == 2, "idle gap applied")
+
+        fault["active"] = True
+        await pipeline.ingest(ENTITY, idle, playing(TRACK_A))
+        await wait_for(lambda: pipeline.errors == 1, "DB failure isolated")
+        # The failed play was neither applied nor counted in plays.
+        assert pipeline.plays == 1
+        assert row_for(await track_rows(db), "abc123")["play_count"] == 1
+
+        # Failure cleared: the stream keeps applying good events.
+        fault["active"] = False
+        gap_old = make_state(ENTITY, "playing", **track_attrs(TRACK_A, position=50))
+        await pipeline.ingest(ENTITY, gap_old, idle)
+        await pipeline.ingest(ENTITY, idle, playing(TRACK_A))
+        await wait_for(lambda: pipeline.plays == 2, "post-failure play applied")
+
+        assert pipeline.errors == 1
+        row = row_for(await track_rows(db), "abc123")
+        assert row["play_count"] == 2
+        assert pipeline.media_player_events == 5
+    finally:
+        await pipeline.stop()
+
+
+# --- criterion 7: queue drop policy (drop-oldest, counted in dropped) --------------
+
+
+async def test_queue_full_drops_oldest_and_counts(db):
+    # Filling the queue beyond maxsize (here: 2, via the constructor seam)
+    # drops the OLDEST queued event and counts it in dropped; the caller is
+    # never blocked — with no worker running, a blocking put would hang the
+    # ingest call forever (D6).
+    pipeline = TelemetryPipeline(db, maxsize=2)
+    try:
+        assert not pipeline.running
+        await pipeline.ingest(ENTITY, None, playing(TRACK_A))
+        await pipeline.ingest(ENTITY, None, playing(TRACK_B))
+        await asyncio.wait_for(pipeline.ingest(ENTITY, None, playing(TRACK_C)), timeout=5)
+
+        assert pipeline.dropped == 1
+        assert pipeline.events_received == 3
+        assert pipeline.media_player_events == 0
+
+        await pipeline.start()
+        await wait_for(lambda: pipeline.media_player_events == 2, "survivors processed")
+        rows = await track_rows(db)
+        # The oldest event (TRACK_A) is the one that was dropped.
+        assert [row["provider_item_id"] for row in rows] == ["def456", "ghi789"]
+        assert pipeline.plays == 2
+        assert pipeline.errors == 0
+    finally:
+        await pipeline.stop()
+
+
+async def test_queue_full_drops_oldest_while_worker_lags(db, monkeypatch):
+    # With the worker stuck (gated dispatch), the reader keeps enqueuing
+    # without blocking; when the queue is full the OLDEST QUEUED event is
+    # dropped and counted — the event the worker already holds is not
+    # (D6).
+    pipeline = TelemetryPipeline(db, maxsize=2)
+    release = asyncio.Event()
+    real_dispatch = pipeline._dispatch
+
+    async def gated_dispatch(entity_id, old_state, new_state):
+        await release.wait()
+        await real_dispatch(entity_id, old_state, new_state)
+
+    monkeypatch.setattr(pipeline, "_dispatch", gated_dispatch)
+    await pipeline.start()
+    try:
+        await pipeline.ingest(ENTITY, None, playing(TRACK_A))
+        await asyncio.sleep(0)  # let the worker take A and park on the gate
+        assert pipeline.media_player_events == 0
+
+        await pipeline.ingest(ENTITY, None, playing(TRACK_B))
+        await pipeline.ingest(ENTITY, None, playing(TRACK_C))
+        # Queue full (B, C); the next event drops the oldest queued one (B).
+        await asyncio.wait_for(pipeline.ingest(ENTITY, None, playing(TRACK_D)), timeout=5)
+
+        assert pipeline.dropped == 1
+        assert pipeline.events_received == 4
+        assert pipeline.media_player_events == 0
+
+        release.set()
+        await wait_for(lambda: pipeline.media_player_events == 3, "A, C, D processed")
+        rows = await track_rows(db)
+        # B was dropped; A (already in the worker's hands) plus C and D apply.
+        assert sorted(row["provider_item_id"] for row in rows) == [
+            "abc123",
+            "ghi789",
+            "jkl012",
+        ]
+        assert pipeline.plays == 3
+        assert pipeline.errors == 0
+    finally:
+        release.set()
         await pipeline.stop()
