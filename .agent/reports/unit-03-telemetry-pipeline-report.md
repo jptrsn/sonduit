@@ -300,3 +300,142 @@ GATES (re-run at the final head):
 invariants.md / blockers.md: unchanged — intent D6 already pins the
 drop-oldest + per-event-isolation contract (D-decision promotion is a
 unit-completion task); no blocker raised.
+
+## Step 3 — API + app wiring
+
+Status: STEP COMPLETE (gates green, committed + pushed, tree clean).
+Code commit: f37684a (report committed separately; see ledger).
+
+Files created/modified:
+- created `backend/app/api/telemetry.py` — `GET /api/telemetry` router:
+  `TelemetryResponse {enabled: bool, connected: bool, counters:
+  TelemetryCounters}` with exactly the seven D10 counter keys
+  (`events_received`, `media_player_events`, `plays`, `skips`,
+  `unresolvable`, `dropped`, `errors`); `connected` mirrors the
+  listener's live-session flag (invariant 22 semantics), `counters`
+  comes from the pipeline's `counters` property; when the app built no
+  loop (no token) it answers `enabled: false`, `connected: false`, all
+  counters zero. Registered under the `/api` prefix like its siblings;
+  Ingress is the existing middleware (invariant 14) — no per-route work.
+- modified `backend/app/main.py` — `create_app` gains `ha_config:
+  HAConfig | None = None` (the `ma_client`-style injection seam;
+  production resolves `HAConfig.from_env()` per invariant 21/D8, tests
+  point it at the mock HA WS server). When `ha.enabled`: builds
+  `TelemetryPipeline(database)` (tracker constructed inside) +
+  `HAEventListener(ha, pipeline.ingest)` at factory time; the lifespan
+  starts both AFTER `database.open()`/`migrate()` (worker first, then
+  listener) and stops both in `finally` BEFORE `database.close()`
+  (listener first, so no events arrive after the worker is gone). When
+  disabled: nothing is built or started; the router still serves with
+  `enabled: false`. State: `app.state.telemetry`, `app.state.ha_listener`.
+  No MA client calls (invariant 8 untouched), no scrobble endpoint
+  (invariant 13), no schema changes, `app/ha/` and `app/telemetry/`
+  untouched.
+- created `backend/tests/test_telemetry_app.py` — 5 TestClient tests
+  (mock HA WS server / BlackHoleServer + the `ha_config` seam; temp DB,
+  MockMA): e2e smoke of criterion 1, and criteria 8–11.
+
+OBSERVED — actions taken and results seen (unit-03 completion criteria in
+parentheses):
+- Ran `test_bootstrapped_play_appears_in_db_and_telemetry_api` (mock HA
+  WS server seeded with a `playing` bootstrap state: resolvable
+  `spotify://track/abc123` + full attributes; app with
+  `ha_config` pointed at it) → the listener connected and bootstrapped,
+  the worker applied the play: `GET /api/telemetry` settled to
+  `enabled: true`, `connected: true`, `plays: 1`, and `tracks` held
+  exactly one row — spotify/abc123, title/artist/album/duration from the
+  event metadata, `play_count = 1`, `last_played` set, `date_added`
+  matching the invariant-16 ISO-8601 shape, skip columns 0/NULL
+  (criterion 1, app-level end-to-end: the mock-WS-transport half AND the
+  `/api/telemetry`-visibility half — both of the halves step 1 left as
+  "step 3's surface" are now covered).
+- Ran `test_ha_down_at_startup_app_serves_with_connected_false`
+  (`ha_config` pointed at a BlackHoleServer — accepts TCP and closes,
+  the dead-port shape) → app startup never blocked (D7: `start()` only
+  spawns the retry loop), `/api/health` 200, `/api/telemetry` →
+  `{enabled: true, connected: false, counters: all zero}` (criterion 8).
+- Ran `test_no_token_serves_disabled_and_makes_no_ws_attempt`
+  (`HA_WS_URL` pointed at a LIVE mock server, `SUPERVISOR_TOKEN` /
+  `HA_ACCESS_TOKEN` cleared via monkeypatch, no `ha_config` — the
+  env-resolved path) → app serves, `/api/telemetry` →
+  `{enabled: false, connected: false, counters: all zero}`, and after a
+  0.2 s window the mock server's `connection_count == 0` — the disabled
+  listener made no WS connection attempt (criterion 9, the
+  "assert the mock server received nothing" half included).
+- Ran `test_telemetry_served_at_bare_path_and_under_ingress_prefix` →
+  `/api/telemetry` answered at the bare path AND under
+  `X-Ingress-Path: /api/sonduit` (`/api/sonduit/api/telemetry`) with the
+  identical body — the new route rides the existing prefix-stripping
+  middleware (criterion 10, invariant 14).
+- Ran `test_shutdown_cancels_worker_and_closes_ws_without_leaks` (e2e
+  play applied first as the known-present control: `plays == 1` before
+  exit; then TestClient exit ran the lifespan `finally`) →
+  `ha_listener.connected is False`, `pipeline.running is False` (worker
+  task cancelled and reaped), `db.is_open is False` (shutdown ran to
+  the end — close is last), and the mock server's `subscribed_count`
+  settled to 0 (the WS close was seen server-side) (criterion 11).
+
+ASSUMPTIONS:
+1. **The injection seam is `ha_config: HAConfig | None`, not a
+   prebuilt `ha_listener`.** The spec's "e.g. `ha_listener=None` /
+   prebuilt pipeline" is exemplary. A prebuilt listener would have to
+   carry the app's pipeline's `ingest` as its callback, and that
+   pipeline does not exist before `create_app` builds it against the
+   app's own `Database` — a prebuilt-listener seam would force the test
+   to reach into `app.state` and rewire, or to build two pipelines.
+   `ha_config` follows the `ma_client` pattern (production resolves
+   from env, tests override) and achieves the stated purpose — "tests
+   point the listener at the mock HA WS server" — by passing
+   `HAConfig(ws_url=mock.uri, token=..., enabled=True)`; the app wires
+   `HAEventListener(config, pipeline.ingest)` internally.
+2. **Start order: pipeline worker before listener; stop order: listener
+   before pipeline, both before `database.close()`.** Worker-first
+   start leaves no window in which a bootstrap burst could pile up
+   ahead of a consumer; listener-first stop stops the event source
+   before the consumer goes (step-1 ASSUMPTION 6). The spec mandates
+   "start both after `open()`/`migrate()`" and "stop in `finally`
+   (before `database.close()`)" but leaves the mutual order free.
+3. **"No leaked tasks/connections" is observed through state, not
+   `asyncio.all_tasks()`.** TestClient runs the app on its own portal
+   event loop, which the test's loop cannot enumerate. The test asserts
+   the exact observable effects of a clean stop: `connected is False`
+   (session closed), `running is False` (worker reaped),
+   `db.is_open is False` (shutdown completed — close last), and the
+   mock server's `subscribed_count` settling to 0 (the close reached
+   the server side). A missing `listener.stop()` or `pipeline.stop()`
+   would each fail a distinct assertion.
+4. **The ingress test uses the conftest `client` fixture** (HA
+   env-driven, disabled on a clean host): invariant 14 requires the new
+   route to go through the existing prefix-stripping middleware;
+   bare-vs-prefixed body equality is asserted, independent of the
+   enabled state.
+5. **Ledger filename** (carried from step 1 ASSUMPTION 7 / step 2
+   ASSUMPTION 5): this run's actual ledger is
+   `.agent/reports/overnight-ledger-lazy-indexing.md` (gitignored,
+   never committed).
+
+DEVIATIONS:
+- Seam name/shape: `ha_config` instead of the exemplified
+  `ha_listener=None` — see ASSUMPTION 1 (the spec's "e.g." grants the
+  latitude; the purpose — pointing the listener at the mock WS server —
+  is met, and the env-resolution path is exercised by criterion 9's
+  test).
+- Otherwise none: steps 1–2 behaviour (incl. the pinned
+  reset-on-first-bootstrap deviation) untouched; `app/ha/`,
+  `app/telemetry/`, `app/db/` untouched; no new dependencies.
+
+NOT VERIFIED:
+- Container verification — manual (human) work per repo policy; no
+  criterion of this step requires it.
+- A live (non-mock) HA WebSocket connection — tests-only verification
+  policy; the in-test mock HA WS server is the observation device.
+
+GATES (re-run at the final head):
+  uv run pytest -q: 227 passed, 1 warning in 32.51s
+  uv run ruff check .: All checks passed!
+  uv run ruff format --check .: 52 files already formatted
+
+invariants.md / blockers.md: unchanged — invariants 14 (ingress) and 21
+(D8 config resolution, seed marker) were exercised by this step, not
+changed; the D10 API shape is pinned by the unit spec (D-decision
+promotion is a unit-completion task); no blocker raised.
