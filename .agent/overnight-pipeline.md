@@ -36,23 +36,25 @@ re-litigate):**
    complete in a handful of model turns (≤ ~4 files incl. tests), leaves the
    gates green, and hands off via the report/ledger/git.
 
-## Current state & next work (updated 2026-10-16, run COMPLETE)
+## Current state & next work (updated 2026-10-19, ready for the playlist-engine run)
 
-**Intent 2 `lazy-indexing-telemetry`** (`.ai-dlc/lazy-indexing-telemetry/`:
-`intent.md` with the verified external facts + settled play/skip semantics,
-plus three unit specs) is COMPLETE: **U1 merged (PR #6, `be5153e`)**,
-**U2 merged (PR #7, `4e3f12c`)**, **U3 merged (PR #8, `12d8df6`)** — all
-under the per-build-step flow (adaptation 3); each review r1 was APPROVE,
-with minor findings fixed pre-merge (U2: no-title-play + per-entity pins;
-U3: env hermeticity + two nits). U3's original Step 1 hard-blocked on two
-consecutive empty build-step returns (the empty return is a stochastic
-per-turn reasoning runaway — observed at both high and low context
-weights, so context size is not the trigger) and was split at the
-data-flow / failure-handling boundary per human decision; all three
-resulting steps then passed first-try. The full run record is the ledger
-(`.agent/reports/overnight-ledger-lazy-indexing.md`); per-unit evidence is
-in the three phase reports. No work remains for this intent — the next
-intent starts a fresh run with a fresh ledger.
+**Intent 2 `lazy-indexing-telemetry`** is COMPLETE: **U1 merged (PR #6,
+`be5153e`)**, **U2 merged (PR #7, `4e3f12c`)**, **U3 merged (PR #8,
+`12d8df6`)** — all under the per-build-step flow (adaptation 3); each
+review r1 was APPROVE, with minor findings fixed pre-merge. The full run
+record is the ledger (`.agent/reports/overnight-ledger-lazy-indexing.md`,
+ends PIPELINE COMPLETE); per-unit evidence is in the three phase reports.
+No work remains for that intent.
+
+**Intent 3 `playlist-engine`** (`.ai-dlc/playlist-engine/`: `intent.md`
+with the rule grammar + compilation semantics, the field×operator matrix,
+the CRUD/API contract (D1–D8), plus three unit specs) is **elaborated and
+run-ready**: U1 rule engine (grammar + JSON→SQL compiler, TDD), U2 static
+playlist repos + lazy-insertion trigger (a), U3 playlist API surface. It
+makes **no MA/HA calls** (no Verified external facts in the intent), adds
+**no runtime dependency**, and needs **no schema delta** (`playlists`,
+`playlist_items`, both indexes already exist from intent 1 — verified
+during elaboration). The run starts from main (227 tests green).
 
 The previous run (`backend-foundation`, U1–U4) is COMPLETE: all units built,
 reviewed, and merged (PRs #1–#4), plus a post-run container-verification
@@ -60,7 +62,8 @@ defect fix (PR #5, merged as `6ec7330`; report in
 `.agent/reports/container-verification-report.md`). Its run configuration is
 superseded by the one below and preserved in git history (commit `15ee939`).
 The run ledgers (`.agent/reports/overnight-ledger.md`,
-`.agent/reports/overnight-ledger-f1-nosync.md`) are run history.
+`.agent/reports/overnight-ledger-f1-nosync.md`,
+`.agent/reports/overnight-ledger-lazy-indexing.md`) are run history.
 
 ## Assumptions (checked at instantiation)
 
@@ -72,10 +75,10 @@ The run ledgers (`.agent/reports/overnight-ledger.md`,
   `backend/pyproject.toml` exists — greenfield start).
 - A **standing instructions file** at the repo root. ✅ `AGENTS.md`.
 - Discrete, spec'd **units of work**. ✅
-  `.ai-dlc/lazy-indexing-telemetry/unit-*.md` (intent 2, elaborated
-  2026-10-15).
-- A way to **observe behaviour**. ✅ test suite (mocked MA, in-test mock HA
-  WS server, TestClient) — see adaptation 1.
+  `.ai-dlc/playlist-engine/unit-*.md` (intent 3, elaborated 2026-10-19).
+- A way to **observe behaviour**. ✅ test suite (real temp-file SQLite —
+  the observation device for this intent's SQL/rule semantics — mocked MA
+  in the `client` fixture, TestClient) — see adaptation 1.
 
 If an assumption stops holding mid-run, that is a hard blocker, not an
 adaptation (adaptations happen before kickoff only).
@@ -85,26 +88,27 @@ adaptation (adaptations happen before kickoff only).
 A fresh session must be able to execute the entire run from this document +
 this section alone.
 
-**The configuration below is the live `lazy-indexing-telemetry` run**
-(re-instantiated 2026-10-15 from the elaborated intent in
-`.ai-dlc/lazy-indexing-telemetry/`). It supersedes the completed
-`backend-foundation` configuration, which is preserved in git history
-(commit `15ee939`).
+**The configuration below is the live `playlist-engine` run**
+(re-instantiated 2026-10-19 from the elaborated intent in
+`.ai-dlc/playlist-engine/`). It supersedes the completed
+`lazy-indexing-telemetry` configuration (2026-10-15), which is preserved
+in git history (commit `2b06543`), which in turn superseded the
+`backend-foundation` configuration (commit `15ee939`).
 
 | Key | Value |
 |---|---|
 | `repo` | `jptrsn/sonduit`, remote `origin` (`git@github.com:jptrsn/sonduit.git`), base branch `main`, merge style **merge commit** (`gh pr merge <n> --merge`) |
-| `units` | Strict chain (each depends on the previous): **U1** `unit-01-ha-event-listener` — branch `ai-dlc/lazy-indexing-telemetry/unit-01-ha-event-listener` — spec `.ai-dlc/lazy-indexing-telemetry/unit-01-ha-event-listener.md` — "HA Event Listener (WebSocket)". **U2** `unit-02-playback-sessions` — branch `ai-dlc/lazy-indexing-telemetry/unit-02-playback-sessions` — spec `.ai-dlc/lazy-indexing-telemetry/unit-02-playback-sessions.md` — "Playback Session Tracker (play/skip semantics)". **U3** `unit-03-telemetry-pipeline` — branch `ai-dlc/lazy-indexing-telemetry/unit-03-telemetry-pipeline` — spec `.ai-dlc/lazy-indexing-telemetry/unit-03-telemetry-pipeline.md` — "Telemetry Pipeline & Wiring (lazy insertion + metrics + API)" |
-| `prior state` | Intent 1 (`backend-foundation`) is fully merged to `main` (PRs #1–#5). `backend/` exists, gates are runnable, the lazy-indexing primitives (`get_or_insert_track`, `update_playback_stats`, `resolve_user_id`), the MA client, and the provider scope are shipped. Nothing of intent 2 is built: no `app/ha/`, no `app/telemetry/`, no `websockets` dep. First unit starts at build (Step 1, U1); Step 0 opens no PR |
+| `units` | Strict chain (each depends on the previous): **U1** `unit-01-rule-engine` — branch `ai-dlc/playlist-engine/unit-01-rule-engine` — spec `.ai-dlc/playlist-engine/unit-01-rule-engine.md` — "Rule Engine (grammar + JSON→SQL compiler)", TDD discipline. **U2** `unit-02-static-playlists` — branch `ai-dlc/playlist-engine/unit-02-static-playlists` — spec `.ai-dlc/playlist-engine/unit-02-static-playlists.md` — "Static Playlist Repos + Lazy-Insertion Trigger (a)". **U3** `unit-03-playlist-api` — branch `ai-dlc/playlist-engine/unit-03-playlist-api` — spec `.ai-dlc/playlist-engine/unit-03-playlist-api.md` — "Playlist API Surface (CRUD, items, rule evaluation, rule-fields)" |
+| `prior state` | Intents 1 (`backend-foundation`, PRs #1–#5) and 2 (`lazy-indexing-telemetry`, PRs #6–#8) are fully merged to `main`; the suite is 227 tests green. The schema (v2) already ships `playlists` (incl. `user_id`, `rules_json`), `playlist_items` (incl. `position`, both `ON DELETE CASCADE` FKs), `idx_playlists_user` and `idx_smart_playlist_filter` — **no schema delta this run**. The lazy-indexing primitives (`get_or_insert_track`, `_like_escape`, `TRACK_FIELDS`, `list_tracks`), `Database`/`now_utc()`/`Database.transaction`, `resolve_user_id`/`REMOTE_USER_HEADER`, and the TestClient + temp-file-DB fixtures are shipped. Nothing of intent 3 is built: no `app/playlists/`, no `app/db/playlists.py`, no `app/api/playlists.py`. First unit starts at build (Step 1, U1); Step 0 opens no PR |
 | `standing file` | `AGENTS.md` — "Done means" there: the three quality gates green; behaviour observed via the test suite; report in `.agent/reports/`; `invariants.md` updated |
-| `gates` | `cd backend && uv run pytest -q`; `cd backend && uv run ruff check .`; `cd backend && uv run ruff format --check .` — all must exit 0. `backend/` already exists (intent 1); gates runnable from the start. U1 adds the `websockets` dependency — the gates re-verify after `uv sync` |
+| `gates` | `cd backend && uv run pytest -q`; `cd backend && uv run ruff check .`; `cd backend && uv run ruff format --check .` — all must exit 0. `backend/` already exists; gates runnable from the start. **No unit this run adds a dependency** — `uv.lock` is untouched, no `uv sync` needed |
 | `report format` | `.agent/reports/unit-NN-<slug>-report.md` per `.agent/verification-protocol.md` — mandatory fields: status line, GO/NO-GO CHECK, OBSERVED, NOT VERIFIED, DEVIATIONS, GATES, UNKNOWN |
-| `external deps` | **None required.** Music Assistant is mocked in tests (httpx MockTransport / fixture data). Home Assistant is mocked by an in-test asyncio WS server (the unit-01 test helper reused by U3) — no live MA/HA instance is used by the run. If one is ever pointed at during a build, it holds the user's real library — read-only, never modify |
-| `device policy` | **Not applicable — tests-only** (user decision 2026-10-12). No container, no docker compose, no docker build. Behaviour is observed through pytest (mocked MA, mocked HA WS, TestClient). No unit criterion this run requires a container, so nothing is deferred to NOT VERIFIED on that ground. Nothing to clean up beyond git state |
-| `review grounding` | Procedure: the `agentic-code-review` skill (docs-mcp-grounded, evidence per finding, consolidated report + verdict). Grounding libraries (pre-indexed in docs-mcp): `fastapi`, `pydantic`, `aiosqlite`, `httpx`, `pytest`, `pytest-asyncio`, `music-assistant`, `home-assistant`, `home-assistant-apps`, `docker`, `code-review-guide`, and — added for this run — `websockets` (the U1/U3 WS client). Contract: `.agent/invariants.md`. Open defects that must not be re-reported: `.agent/blockers.md` (B1 ingress port, B2 full-track stream URLs). Unit spec: the unit's own file |
+| `external deps` | **None — none at all.** This intent makes no Music Assistant or Home Assistant calls (the rule engine evaluates the local catalog; add-item metadata is client-supplied). The `client` test fixture still carries the mocked MA (unchanged, from intent 1/2 conftest). If a live MA/HA instance is ever pointed at during a build, it holds the user's real library — read-only, never modify |
+| `device policy` | **Not applicable — tests-only** (user decision 2026-10-12). No container, no docker compose, no docker build. Behaviour is observed through pytest (real temp-file SQLite for SQL/rule semantics, TestClient for the API). No unit criterion this run requires a container, so nothing is deferred to NOT VERIFIED on that ground. Nothing to clean up beyond git state |
+| `review grounding` | Procedure: the `agentic-code-review` skill (docs-mcp-grounded, evidence per finding, consolidated report + verdict). Grounding libraries (pre-indexed in docs-mcp, as-is from the prior runs — this run adds none): `fastapi`, `pydantic`, `aiosqlite`, `httpx`, `pytest`, `pytest-asyncio`, `music-assistant`, `home-assistant`, `home-assistant-apps`, `docker`, `code-review-guide`, `websockets`. Contract: `.agent/invariants.md`. Open defects that must not be re-reported: `.agent/blockers.md` (B1 ingress port, B2 full-track stream URLs). Unit spec: the unit's own file |
 | `unit exceptions` | None — all three units go through the same build → PR → review → merge flow |
 | `review cap` | 3 |
-| `ledger path` | `.agent/reports/overnight-ledger-lazy-indexing.md` — **gitignored (the `overnight-ledger*.md` pattern), must never be committed** |
+| `ledger path` | `.agent/reports/overnight-ledger-playlist-engine.md` — **gitignored (the `overnight-ledger*.md` pattern), must never be committed** |
 
 ## Process invariants — do not re-litigate mid-run
 
@@ -165,7 +169,7 @@ Read .agent/overnight-pipeline.md and execute it from the start, using the run c
 ## The ledger
 
 `<ledger path>` from the Run configuration (this run:
-`.agent/reports/overnight-ledger-lazy-indexing.md`) — append-only, the
+`.agent/reports/overnight-ledger-playlist-engine.md`) — append-only, the
 single source of truth across subagent boundaries and orchestrator
 compaction. Created by the orchestrator in Step 0. It is run scratch, not a
 deliverable, and **must never be committed** (confirm it is gitignored in
@@ -222,7 +226,9 @@ subagent's summary.
    container** (adaptation 1); the unit's completion criteria are the
    acceptance test; no unit criterion this run requires a container, so
    nothing is deferred to the report's NOT VERIFIED section on that ground
-   (this run's mocked-HA-WS / mocked-MA tests are the observation).
+   (this run's observation is the real temp-file SQLite database for
+   SQL/rule semantics + TestClient for the API; the intent makes no
+   MA/HA calls, so no mocks are needed for its behaviour).
 3. **Build-step plan.** If the unit spec has a `## Build steps` section, use
    it as the plan (verify it covers every completion criterion; note any
    gap in the ledger). Otherwise derive the plan from the unit spec's Scope
@@ -279,7 +285,7 @@ subagent's summary.
 3. Gate `MERGED`. Ledger entry with the merge SHA.
 4. `git checkout main && git pull`.
 5. **AI-DLC state sync** (adaptation 2): in
-   `.ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md`, change the frontmatter
+   `.ai-dlc/playlist-engine/unit-NN-<slug>.md`, change the frontmatter
    `status: pending` → `status: completed`; commit to `main` with message
    `docs(ai-dlc): mark unit-NN-<slug> completed`. Ledger entry.
 
@@ -304,7 +310,7 @@ Standing instructions: read AGENTS.md at the repository root before doing anythi
 This is an UNATTENDED run. There is no human at the terminal and nothing you do will be approved interactively:
 - NEVER call the `question` tool (or any human-confirmation tool), and never run anything that blocks on input (no `git rebase -i`, no `--interactive` flags, no editors).
 - If something is ambiguous, choose the minimal interpretation consistent with the unit spec, record it under ASSUMPTIONS in your report, and proceed. Do not widen scope to fix adjacent problems.
-- If you are truly blocked (a gate fails three times on the same fix, the verification environment is gone and cannot be recreated, the spec is ambiguous in a way that changes the shape of the build): stop working. Append a ledger entry to .agent/reports/overnight-ledger-lazy-indexing.md (reason, exact git state, the next action a human or fresh session would take), commit your current work ("WIP: " prefix if gates do not pass), push the branch, and return a summary that starts with "BLOCKED:".
+- If you are truly blocked (a gate fails three times on the same fix, the verification environment is gone and cannot be recreated, the spec is ambiguous in a way that changes the shape of the build): stop working. Append a ledger entry to .agent/reports/overnight-ledger-playlist-engine.md (reason, exact git state, the next action a human or fresh session would take), commit your current work ("WIP: " prefix if gates do not pass), push the branch, and return a summary that starts with "BLOCKED:".
 ```
 
 ## Hard blocker policy
@@ -327,12 +333,13 @@ with the final summary naming the blocker. It does not attempt the next unit.
   check .`, `cd backend && uv run ruff format --check .`. `uv` is installed
   on the host; Python 3.12 per the locked stack. `uv.lock` is committed from
   U1 onward; use `uv sync --frozen` for a reproducible env.
-- **No live services.** Music Assistant is mocked (httpx MockTransport /
-  fixture data). Home Assistant is mocked by an in-test asyncio WS server
-  (unit-01's test helper, reused by unit-03) — the intent's "Verified
-  external facts" pin the HA WS protocol and the MA `media_content_id`/URI
-  shape; fixtures must mirror them. The only network dependency is the
-  GitHub remote.
+- **No live services — none needed this run.** Intent 3 makes no MA/HA
+  calls at all (the rule engine evaluates the local `tracks` catalog;
+  add-item metadata is client-supplied), so no service mocks are needed
+  for its behaviour. The `client` test fixture still carries the mocked MA
+  (httpx MockTransport / `ma_fixtures.py`, from intents 1/2) and the
+  intent-2 telemetry loop stays disabled under the conftest env scrub.
+  The only network dependency is the GitHub remote.
 - **Docker** is installed on the host but is **not** part of this run
   (tests-only policy, adaptation 1). Do not run docker build / compose in an
   unattended session.
@@ -357,10 +364,16 @@ with the final summary naming the blocker. It does not attempt the next unit.
   raising it is a user decision, not a pipeline action.
 - **Spec**: `project_specification.md` (§1 architecture, §4 schema, §6
   settled design decisions); this run's intent spec
-  `.ai-dlc/lazy-indexing-telemetry/intent.md` (design decisions D1–D10 +
-  Verified external facts) and unit specs under
-  `.ai-dlc/lazy-indexing-telemetry/`. The `.ai-dlc/` files are specs +
-  backlog — the pipeline does not run AI-DLC's own execute flow.
+  `.ai-dlc/playlist-engine/intent.md` (design decisions D1–D8: rule
+  grammar, JSON→SQL compilation semantics, field×operator matrix,
+  nesting/limit bounds, trigger (a), CRUD/ownership, API contract, scope
+  guards — no Verified external facts, the intent makes no MA/HA calls)
+  and unit specs under `.ai-dlc/playlist-engine/`. The `.ai-dlc/` files
+  are specs + backlog — the pipeline does not run AI-DLC's own execute
+  flow.
+- **Suite state at kickoff**: 227 tests green at main (2026-10-19); the
+  schema (v2) already contains `playlists`/`playlist_items` and both
+  playlist indexes, so no unit may add schema DDL (intent D8).
 
 ## Prompt templates
 
@@ -373,17 +386,18 @@ lines are never edited.
 
 ```
 Your task: implement build step <k> of <K> for Phase U<N> (<unit slug>) of
-lazy-indexing-telemetry: <step subject, verbatim from the unit spec's
+playlist-engine: <step subject, verbatim from the unit spec's
 Build steps section>. Branch <branch> is checked out; steps 1..<k-1> are
 committed and pushed (their report sections describe what already exists).
 
 Read, in order — only what this step needs:
 1. The unit spec's Build steps section + the completion criteria this step
-   must satisfy: .ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md
+   must satisfy: .ai-dlc/playlist-engine/unit-NN-<slug>.md
 2. .agent/invariants.md — the index first, then only the invariants the
    unit spec or this step cites.
-3. The intent's Verified external facts + the D-decisions the unit spec
-   cites: .ai-dlc/lazy-indexing-telemetry/intent.md
+3. The D-decisions the unit spec cites: .ai-dlc/playlist-engine/intent.md
+   (this intent has no Verified external facts section — it makes no
+   MA/HA calls; the D-decisions are the contract).
 4. The existing code of the files you will touch or call, and the previous
    step's report section: .agent/reports/unit-NN-<slug>-report.md
 
@@ -391,8 +405,10 @@ Scope: implement ONLY step <k> — <files this step creates/modifies, verbatim
 from the plan>. Do not implement later steps. Do not refactor files owned by
 earlier steps except where this step's spec requires it (then record it as a
 DEVIATION). Verification policy: tests-only — no container; behaviour is
-observed through the pytest suite (mocked MA, the in-test mock HA WS server,
-TestClient). No unit criterion this run requires a container.
+observed through the pytest suite (real temp-file SQLite database for
+SQL/rule semantics, TestClient for the API — this intent makes no MA/HA
+calls, so its tests need no service mocks). No unit criterion this run
+requires a container.
 
 Verify: `cd backend && uv run pytest -q`, `uv run ruff check .`,
 `uv run ruff format --check .` — all three green. Then commit AND push to
@@ -439,10 +455,13 @@ Repo-specific review focus: .agent/invariants.md is a contract — a finding
 that conflicts with a numbered invariant is a fact-check against the
 invariant's WHY, not a style opinion. .agent/blockers.md lists open defects
 that are deliberately unfixed; do not re-report them as new. Unit spec:
-.ai-dlc/lazy-indexing-telemetry/unit-NN-<slug>.md. The intent's "Verified
-external facts" (.ai-dlc/lazy-indexing-telemetry/intent.md) pin the HA WS
-protocol and the MA URI shape — treat them as fact-checked; a finding that
-contradicts them must bring its own primary-source evidence.
+.ai-dlc/playlist-engine/unit-NN-<slug>.md. The intent's design decisions
+D1–D8 (.ai-dlc/playlist-engine/intent.md) pin the rule grammar, the
+JSON→SQL compilation semantics, the trigger-(a) behaviour, and the API
+contract — treat them as settled; a finding that contradicts them must
+bring its own primary-source evidence. (This intent has no "Verified
+external facts": it makes no MA/HA calls, so there is no external
+behaviour to fact-check against.)
 
 You are read-only toward the repo and GitHub: no edits to tracked files, no
 push, no merge, no gh writes (no PR comments — the orchestrator posts your
