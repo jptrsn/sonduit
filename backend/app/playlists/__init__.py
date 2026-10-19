@@ -18,6 +18,9 @@ from .rules import (
     RuleNode,
     SmartRules,
     SortSpec,
+    compile_condition,
+    compile_count,
+    compile_items,
     rule_fields_catalog,
     validate_rules,
 )
@@ -34,6 +37,9 @@ __all__ = [
     "RuleNode",
     "SmartRules",
     "SortSpec",
+    "compile_condition",
+    "compile_count",
+    "compile_items",
     "rule_fields_catalog",
     "validate_rules",
 ]

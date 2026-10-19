@@ -22,6 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.db.repositories import _like_escape
+
 MAX_DEPTH = 5
 MAX_GROUP_CHILDREN = 20
 MAX_LEAVES = 50
@@ -368,3 +370,113 @@ def rule_fields_catalog() -> dict:
             "rating_max": RATING_MAX,
         },
     }
+
+
+def _referenced_fields(node: RuleNode) -> set[str]:
+    if isinstance(node, LeafRule):
+        return {node.field}
+    found: set[str] = set()
+    for child in node.conditions:
+        found |= _referenced_fields(child)
+    return found
+
+
+def compile_leaf(leaf: LeafRule, params: dict[str, Any]) -> str:
+    """One leaf -> `<expression> <op> :pN`; the value is always a named bind (D4)."""
+    spec = FIELDS[leaf.field]
+    name = f"p{len(params)}"
+    if leaf.op == CONTAINS_OPERATOR:
+        params[name] = f"%{_like_escape(leaf.value)}%"
+        return f"{spec.expression} LIKE :{name} ESCAPE '\\'"
+    if leaf.field == "rating":
+        # Search the owner's stored rating value, not the COALESCE'd one, so a
+        # never-rated track is NULL and `rating = 0` does not match it.
+        expression = f"ur.rating {leaf.op} :{name}"
+    else:
+        expression = f"{spec.expression} {leaf.op} :{name}"
+    params[name] = leaf.value
+    return expression
+
+
+def compile_condition(node: RuleNode, params: dict[str, Any]) -> str:
+    """A leaf or group -> a parenthesized SQL condition (D4)."""
+    if isinstance(node, LeafRule):
+        return f"({compile_leaf(node, params)})"
+    if not node.conditions:
+        return "(1 = 1)" if node.logic == "ALL" else "(1 = 0)"
+    joiner = " AND " if node.logic == "ALL" else " OR "
+    return "(" + joiner.join(compile_condition(child, params) for child in node.conditions) + ")"
+
+
+def _order_by(rules: SmartRules) -> str | None:
+    if rules.sort is None:
+        return None
+    spec = FIELDS[rules.sort.field]
+    direction = "DESC" if rules.sort.direction == "desc" else "ASC"
+    return f"ORDER BY {spec.expression} {direction}, t.id {direction}"
+
+
+def _compile(
+    rules: SmartRules, owner_user_id: str, select: str, *, paged: bool
+) -> tuple[str, dict]:
+    if not isinstance(rules, SmartRules):
+        raise ValueError("rules must be a validated SmartRules instance")
+    if not isinstance(owner_user_id, str) or not owner_user_id.strip():
+        raise ValueError("owner_user_id must be a non-empty string")
+
+    params: dict[str, Any] = {"owner": owner_user_id}
+    where = compile_condition(rules, params)
+
+    # The join is emitted only when rating is referenced by a condition or by
+    # an items query's sort; a count has no sort, so only conditions count. A
+    # conditionless tree never touches `ur` (D4).
+    referenced = _referenced_fields(rules)
+    if paged and rules.sort is not None:
+        referenced.add(rules.sort.field)
+    join = f" {USER_RATINGS_JOIN}" if "rating" in referenced else ""
+
+    parts = [f"SELECT {select}", f"FROM tracks AS t{join}", f"WHERE {where}"]
+    order_by = _order_by(rules) if paged else None
+    if order_by is not None:
+        parts.append(order_by)
+        if rules.limit is not None:
+            parts.append("LIMIT :limit")
+            params["limit"] = rules.limit
+    return "\n".join(parts), params
+
+
+def compile_items(rules: SmartRules, owner_user_id: str) -> tuple[str, dict]:
+    """Validated rules -> (parameterized SELECT of tracks, named binds) (D4)."""
+    select = f"{TRACK_COLUMNS}, {RATING_EXPRESSION} AS rating"
+    return _compile(rules, owner_user_id, select, paged=True)
+
+
+def compile_count(rules: SmartRules, owner_user_id: str) -> tuple[str, dict]:
+    """Validated rules -> (parameterized COUNT(*), named binds) (D4).
+
+    Membership, not a page: sort and limit are membership-invariant, so the
+    count carries neither.
+    """
+    return _compile(rules, owner_user_id, "COUNT(*) AS count", paged=False)
+
+
+__all__ = [
+    "FIELDS",
+    "MAX_DEPTH",
+    "MAX_GROUP_CHILDREN",
+    "MAX_LEAVES",
+    "MAX_LIMIT",
+    "MIN_LIMIT",
+    "RATING_MAX",
+    "RATING_MIN",
+    "LeafRule",
+    "RuleGroup",
+    "RuleNode",
+    "SmartRules",
+    "SortSpec",
+    "compile_condition",
+    "compile_count",
+    "compile_items",
+    "rule_fields_catalog",
+    "validate_rules",
+]
