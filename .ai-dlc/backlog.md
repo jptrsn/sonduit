@@ -2,14 +2,45 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-19)
+## Next up (updated 2026-10-20)
+
+Intent 3 `playlist-engine` is **done**: U1/U2/U3 merged as PRs #9/#10/#11
+(2026-10-20; U1 `2e40b5b`, U2 `2d736f2`, U3 `f637a51`). The run started
+under the per-build-step flow, stopped at U1/S1 on the immutable
+output-budget blocker, and resumed with build steps in the main session
+(adaptation 4, recorded in `.agent/overnight-pipeline.md`). The full run
+record is `.agent/reports/overnight-ledger-playlist-engine.md` (ends
+"ALL UNITS DONE") plus the three phase reports. main is at 525 tests
+green. **One deferred manual item**: container verification (docker build
+/ `docker compose up`) — in each phase report's NOT VERIFIED
+(tests-only device policy).
+
+What the merged surface gives intent 4: the D7 REST contract
+(`GET/POST/PATCH/DELETE /playlists[/{id}[/items...]]`, `GET
+/playlists/rule-fields`), the structured error model
+(`{"error": {"type", "detail"}}` + standard pydantic 422s carrying the
+failing rule node in `input`), the `rule-fields` catalog (the rule
+editor's field list, verbatim from unit-01 constants), per-user
+resolution via `X-Remote-User-Id`, and Ingress-prefix serving
+(`X-Ingress-Path`). The frontend is the React + Vite + MUI SPA served by
+FastAPI under the Ingress path (project_specification §1) — the static
+panel mount in `app/main.py` is its placeholder today.
+
+**Next: intent 4 `ingress-ui`** — React/MUI three-pane Ingress UI,
+virtualized table, Material rule editor, context menus. It is
+**not yet elaborated**: a fresh session needs to produce
+`.ai-dlc/ingress-ui/intent.md` + unit specs before the pipeline's Run
+configuration (`.agent/overnight-pipeline.md`) is re-instantiated for it
+(the config currently in that file is the completed playlist-engine one).
+
+## Prior runs
 
 Intent 2 `lazy-indexing-telemetry` is **done**: U1/U2/U3 merged as PRs
 #6/#7/#8 (2026-10-16) under the per-build-step flow. The full run record
 is `.agent/reports/overnight-ledger-lazy-indexing.md` (ends PIPELINE
 COMPLETE) plus the three phase reports.
 
-Intent 3 `playlist-engine` is **elaborated** (2026-10-19).
+Intent 3 `playlist-engine` was **elaborated** 2026-10-19.
 `.ai-dlc/playlist-engine/` holds `intent.md` — US-07/US-08, FR-1.4,
 FR-1.5 (backend half: grammar, validation, storage, evaluation — the
 Material rule editor itself is intent 4), FR-2.2 trigger (a) (static
@@ -26,32 +57,15 @@ positions (D6), and the API contract incl. `GET /playlists/rule-fields`
 (D7). No "Verified external facts" section: the intent makes no MA/HA
 calls, so there is no external behaviour to pin.
 
-The overnight pipeline's Run configuration (`.agent/overnight-pipeline.md`)
-has been **re-instantiated** for this run: units U1–U3 on
-`ai-dlc/playlist-engine/unit-*` branches, prior state = intent 2 merged
-(227 tests green), fresh ledger
-`.agent/reports/overnight-ledger-playlist-engine.md` (gitignored
-pattern), review-grounding libraries as-is (no new ones needed).
-
 **No new runtime dependency, no schema delta** — `playlists`,
 `playlist_items`, `idx_playlists_user` and `idx_smart_playlist_filter`
 already exist from intent 1 (schema v2), verified during elaboration.
-
-Remaining to start the run: **start a fresh opencode session with the
-Kickoff message** in `.agent/overnight-pipeline.md` (the elaboration is
-committed + pushed with this update). The run builds on what intents 1–2
-already ship — the schema, the lazy-indexing primitives
-(`get_or_insert_track` and friends in `backend/app/db/repositories.py`),
-the `Database`/`now_utc()`/`Database.transaction` seams,
-`resolve_user_id`, and the TestClient/temp-file-DB test patterns; intent 3
-adds the rule engine + playlist repositories + API on top, with no MA
-involvement at all.
 
 | # | Slug | Summary | Status |
 |---|------|---------|--------|
 | 1 | `backend-foundation` | FastAPI scaffold, HA app packaging, SQLite WAL schema, MA provider abstraction, provider config | **done** (PRs #1–#5 merged, 2026-10-13/14) |
 | 2 | `lazy-indexing-telemetry` | HA playback event listener, metrics pipeline, lazy-insertion routine | **done** (PRs #6–#8 merged, 2026-10-16) |
-| 3 | `playlist-engine` | Static playlist CRUD + smart playlist JSON→SQL rule compiler | **elaborated** (2026-10-19; run ready) |
+| 3 | `playlist-engine` | Static playlist CRUD + smart playlist JSON→SQL rule compiler | **done** (PRs #9–#11 merged, 2026-10-20) |
 | 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | queued |
 | 5 | `playback-plan-api` | Provider-agnostic playback plan + stream URL resolution, quality/source preferences | queued |
 | 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
