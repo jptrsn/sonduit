@@ -65,3 +65,40 @@ DEVIATIONS: none (U2 files untouched; `app/db/__init__.py` only gained a
 re-export).
 
 Commit: `0da23f9` (pushed to `origin/ai-dlc/playlist-engine/unit-03-playlist-api`).
+
+## Step 2 — Item endpoints
+
+Files modified/created:
+
+- `backend/app/api/playlists.py` — `ItemsAdd` / `ItemMove` /
+  `PlaylistItemOut` (the D7 item shape) models and the four item routes:
+  `GET /playlists/{id}/items`, `POST /playlists/{id}/items` (200, updated
+  membership — trigger (a) end-to-end), `DELETE /playlists/{id}/items/{track_id}`
+  (204), `PATCH /playlists/{id}/items` (200, the renumbered membership).
+  Shared `_owned_playlist` (fetch-first, so foreign ids 404 before any
+  item operation runs).
+- `backend/tests/test_playlist_items_api.py` — 11 tests, criteria 6–9 +
+  the items ingress half of 11.
+
+OBSERVED (all from `tests/test_playlist_items_api.py` on the shared
+`client` fixture; DB assertions through `client.app.state.db`):
+
+| action | result | criteria |
+|---|---|---|
+| `test_get_items_static_shape_order_rating` | stored membership in position order; every row exactly the 15 D7 keys; owner rating 42, unrated 0 (COALESCE) | 6 |
+| `test_get_items_smart_exact_set_sort_limit` | `rating >= 50` + `limit 1` + `rating DESC` → exactly [s1] with the owner's rating column | 7 |
+| `test_post_items_trigger_a_end_to_end` | one POST → exactly one `tracks` row (supplied metadata, `play_count` 0, `date_added` UTC ISO-8601) + one membership; 200 body = updated membership | 8 |
+| `test_post_items_readd_noop_date_added_unchanged` | re-add → 200, membership unchanged, `date_added` byte-identical, stored title untouched | 8 |
+| `test_post_items_on_smart_400` | 400 `smart_playlist_readonly` | 8 |
+| `test_post_item_missing_title_422_no_writes` | 422 (pydantic body validation) with zero `tracks`/`playlist_items` rows | 8 |
+| `test_delete_item_204_renumbers_dense` | 204; survivors at 0,1 in dense order | 9 |
+| `test_move_item_200_renumbers_clamped` | `position: -5` → clamped to 0; 200 body renumbered dense | 9 |
+| `test_item_ops_non_member_404` | DELETE and PATCH move on a non-member → 404 `playlist_item_not_found` | 9 |
+| `test_item_ops_foreign_playlist_404` | GET/POST items on a foreign playlist → 404 (fetch-first) | 9 |
+| `test_post_items_under_ingress_prefix` | `POST items` bare vs under `X-Ingress-Path` → identical bodies | 11 (ingress half) |
+
+ASSUMPTIONS: none new.
+
+DEVIATIONS: none (U1/U2 files untouched).
+
+Commit: (recorded in the ledger after commit+push.)

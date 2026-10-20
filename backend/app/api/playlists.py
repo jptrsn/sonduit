@@ -18,10 +18,14 @@ from app.db import (
     PlaylistItemNotFound,
     PlaylistKindError,
     PlaylistNotFound,
+    add_items,
     create_playlist,
     delete_playlist,
+    get_items,
     get_playlist,
     list_playlists,
+    move_item,
+    remove_item,
     rename_playlist,
     update_rules,
     validate_rules,
@@ -67,6 +71,33 @@ class PlaylistOut(BaseModel):
 
 class PlaylistDetailOut(PlaylistOut):
     rules: dict | None = None
+
+
+class ItemsAdd(BaseModel):
+    items: list[ItemPayload]
+
+
+class ItemMove(BaseModel):
+    track_id: int
+    position: int
+
+
+class PlaylistItemOut(BaseModel):
+    position: int
+    id: int
+    provider: str
+    provider_item_id: str
+    title: str
+    artist: str | None = None
+    album: str | None = None
+    duration: int | None = None
+    artwork_url: str | None = None
+    play_count: int
+    skip_count: int
+    rating: int
+    date_added: str
+    last_played: str | None = None
+    last_skipped: str | None = None
 
 
 # ----------------------------------------------------------------- helpers
@@ -146,6 +177,49 @@ async def delete_playlist_route(request: Request, playlist_id: int) -> None:
     if not deleted:
         raise PlaylistNotFound(f"playlist {playlist_id} not found")
     return None
+
+
+# ------------------------------------------------------------------- items
+
+
+async def _owned_playlist(request: Request, playlist_id: int) -> dict:
+    meta = await get_playlist(_db(request), _user(request), playlist_id)
+    if meta is None:
+        raise PlaylistNotFound(f"playlist {playlist_id} not found")
+    return meta
+
+
+@router.get("/playlists/{playlist_id}/items", response_model=list[PlaylistItemOut])
+async def get_playlist_items_route(request: Request, playlist_id: int) -> list[dict]:
+    meta = await _owned_playlist(request, playlist_id)
+    return await get_items(_db(request), _user(request), meta)
+
+
+@router.post("/playlists/{playlist_id}/items", response_model=list[PlaylistItemOut])
+async def add_playlist_items_route(
+    request: Request, playlist_id: int, body: ItemsAdd
+) -> list[dict]:
+    """Trigger (a): the payload names tracks; unindexed ones are indexed in
+    the same all-or-nothing batch as the membership."""
+    meta = await _owned_playlist(request, playlist_id)
+    return await add_items(
+        _db(request), _user(request), meta["id"], [item.model_dump() for item in body.items]
+    )
+
+
+@router.delete("/playlists/{playlist_id}/items/{track_id}", status_code=204)
+async def remove_playlist_item_route(request: Request, playlist_id: int, track_id: int) -> None:
+    meta = await _owned_playlist(request, playlist_id)
+    await remove_item(_db(request), _user(request), meta["id"], track_id)
+    return None
+
+
+@router.patch("/playlists/{playlist_id}/items", response_model=list[PlaylistItemOut])
+async def move_playlist_item_route(
+    request: Request, playlist_id: int, body: ItemMove
+) -> list[dict]:
+    meta = await _owned_playlist(request, playlist_id)
+    return await move_item(_db(request), _user(request), meta["id"], body.track_id, body.position)
 
 
 # --------------------------------------------------------- error handlers
