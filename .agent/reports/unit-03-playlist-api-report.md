@@ -124,7 +124,6 @@ None.
 | S2 | `f84faa5` | item endpoints (criteria 6–9, ingress) |
 | S3 | `7cb1b1f` | rule-fields + journeys (criteria 10–12) |
 
-# Phase report — unit-03-playlist-api
 
 ## Step 1 — Playlist CRUD endpoints
 
