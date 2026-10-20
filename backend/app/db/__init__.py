@@ -15,6 +15,7 @@ from .playlists import (
     remove_item,
     rename_playlist,
     update_rules,
+    validate_rules,
 )
 from .repositories import (
     TRACK_FIELDS,
@@ -55,4 +56,5 @@ __all__ = [
     "set_user_rating",
     "update_playback_stats",
     "update_rules",
+    "validate_rules",
 ]
