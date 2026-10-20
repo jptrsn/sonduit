@@ -157,8 +157,11 @@ items get cut off must be stable across reads), not a convenience.
 - A group compiles to its children joined with `AND` (ALL) or `OR` (ANY),
   parenthesized at every level; a leaf compiles to
   `<expression> <op> ?` (`contains` → `LIKE ? ESCAPE '\'`).
-- The `user_ratings` join is emitted **only** when `rating` is referenced
-  by any condition or by the sort.
+- The `user_ratings` join is emitted when — and only when — the query
+  references the owner's rating: an items query always does so via its
+  `COALESCE(ur.rating, 0) AS rating` projection, so items queries always
+  carry the join; `compile_count` is the gated query (join iff a condition
+  references rating).
 - **Injection safety**: field and operator come only from the fixed matrix
   (never from user input); values are always bound parameters; `contains`
   values are escaped per D2. User input never reaches the SQL text.
@@ -326,9 +329,10 @@ mode (unvalidated designs hardening early).
       (table-driven accept/reject, incl. depth/children/leaf bounds,
       limit-without-sort, and the field×operator matrix) (tests).
 - [ ] Compilation: every leaf shape → exact SQL expression + bound value;
-      groups → parenthesized AND/OR at every depth; the `user_ratings`
-      join appears iff `rating` is referenced (condition or sort); no
-      `LIMIT` without `ORDER BY` (tests).
+      groups → parenthesized AND/OR at every depth; items queries always
+      carry the `user_ratings` join (the select projects the owner's
+      rating); the count's join is gated on rating references; no `LIMIT`
+      without `ORDER BY` (tests).
 - [ ] Semantics against a real temp-file SQLite DB: nested ALL/ANY
       produce exactly the expected sets; vacuous `ALL` = all tracks,
       vacuous `ANY` = none; the same rule yields different membership per

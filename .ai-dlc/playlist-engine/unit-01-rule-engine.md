@@ -103,9 +103,11 @@ each step; criteria numbers refer to Completion Criteria below.)
       parenthesized at every nesting level (table-driven through depth 5);
       the root WHERE clause is the whole tree.
 - [ ] Join gating: the `user_ratings LEFT JOIN` appears in the compiled
-      SQL iff `rating` is referenced by a condition or the sort; sort on
-      `rating` orders by `COALESCE(ur.rating, 0)`; a query without any
-      rating reference contains no `user_ratings` at all.
+      SQL iff `rating` is referenced by a condition or the sort (for
+      `compile_count`; an items query always projects the owner's rating
+      and therefore always carries the join); sort on `rating` orders by
+      `COALESCE(ur.rating, 0)`; a query without any rating reference
+      contains no `user_ratings` at all.
 - [ ] Semantics on a real temp-file SQLite DB (fixture tracks, ratings for
       two different users): nested ALL/ANY yield exactly the expected
       track sets; `ALL` with `[]` = all tracks; `ANY` with `[]` = none;
