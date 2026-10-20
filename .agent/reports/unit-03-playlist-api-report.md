@@ -102,3 +102,28 @@ ASSUMPTIONS: none new.
 DEVIATIONS: none (U1/U2 files untouched).
 
 Commit: (recorded in the ledger after commit+push.)
+
+## Step 3 — Rule-fields endpoint + end-to-end journeys
+
+Files modified:
+
+- `backend/app/api/playlists.py` — `GET /playlists/rule-fields` returning
+  `rule_fields_catalog()` (unit-01) verbatim; registered before
+  `/playlists/{playlist_id}` so the path parameter cannot shadow it.
+- `backend/tests/test_playlist_items_api.py` — 4 more tests (criterion 10
+  + the criterion-12 journeys).
+
+OBSERVED:
+
+| action | result | criteria |
+|---|---|---|
+| `test_rule_fields_is_the_unit_01_catalog_verbatim` | body == `rule_fields_catalog()` exactly (non-trivial `fields`); not shadowed by `{playlist_id}` | 10 |
+| `test_rule_fields_under_ingress_prefix` | identical body under `X-Ingress-Path` | 10 |
+| `test_journey_context_menu_instant_create` | one `POST /playlists` with 2 items → 201 with `track_count` 2; exactly 1 playlist, 2 memberships, 2 tracks in one round trip; items readable in order | 12(i) |
+| `test_journey_rule_editor_rating_driven_membership` | smart playlist matches `rating >= 50`; `set_user_rating` (repository level, no ratings API in v1) at 95 pulls s2 in above s1 (90); dropping s2 to 10 removes it — membership recomputed on each read | 12(ii) |
+
+ASSUMPTIONS: none new.
+
+DEVIATIONS: none (U1/U2 files untouched).
+
+Commit: (recorded in the ledger after commit+push.)

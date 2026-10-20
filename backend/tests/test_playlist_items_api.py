@@ -288,3 +288,88 @@ async def test_post_items_under_ingress_prefix(client):
     ).json()
     assert bare == prefixed
     assert [i["provider_item_id"] for i in prefixed] == ["n"]
+
+
+# ---------------------------------------------------------------- criterion 10
+
+
+def test_rule_fields_is_the_unit_01_catalog_verbatim(client):
+    from app.playlists.rules import rule_fields_catalog
+
+    response = client.get("/api/playlists/rule-fields")
+    assert response.status_code == 200
+    assert response.json() == rule_fields_catalog()
+    # Not shadowed by /playlists/{playlist_id}, and non-trivial.
+    assert rule_fields_catalog()["fields"]
+
+
+async def test_rule_fields_under_ingress_prefix(client):
+    from app.playlists.rules import rule_fields_catalog
+
+    response = client.get("/api/sonduit/api/playlists/rule-fields", headers=INGRESS)
+    assert response.json() == rule_fields_catalog()
+
+
+# --------------------------------------------------- criterion 12 (journeys)
+
+
+async def test_journey_context_menu_instant_create(client):
+    """One POST creates the playlist, the memberships, and the tracks rows."""
+    response = client.post(
+        "/api/playlists",
+        json={
+            "name": "Now playing",
+            "items": [
+                {"provider": "local", "provider_item_id": "m1", "title": "One", "artist": "A"},
+                {"provider": "local", "provider_item_id": "m2", "title": "Two", "artist": "B"},
+            ],
+        },
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["track_count"] == 2
+
+    db = client.app.state.db
+    assert await db.scalar("SELECT COUNT(*) FROM playlists") == 1
+    assert await db.scalar("SELECT COUNT(*) FROM playlist_items") == 2
+    assert await db.scalar("SELECT COUNT(*) FROM tracks") == 2
+    items = client.get(f"/api/playlists/{body['id']}/items").json()
+    assert [i["provider_item_id"] for i in items] == ["m1", "m2"]
+
+
+async def test_journey_rule_editor_rating_driven_membership(client):
+    """A rating change moves a track in/out of the smart playlist's membership."""
+    db = client.app.state.db
+    for key, title in [("s1", "Alpha"), ("s2", "Beta")]:
+        await _index(client, key, title=title)
+    s1 = await _id_of(db, "s1")
+    s2 = await _id_of(db, "s2")
+    await set_user_rating(db, s1, "default", 90)
+
+    created = client.post(
+        "/api/playlists",
+        json={
+            "name": "Great",
+            "is_smart": True,
+            "rules": {
+                "logic": "ALL",
+                "conditions": [{"field": "rating", "op": ">=", "value": 50}],
+                "sort": {"field": "rating", "direction": "desc"},
+            },
+        },
+    )
+    pid = created.json()["id"]
+    assert [i["provider_item_id"] for i in client.get(f"/api/playlists/{pid}/items").json()] == [
+        "s1"
+    ]
+
+    # A new rating pulls s2 into the membership, above s1's 90.
+    await set_user_rating(db, s2, "default", 95)
+    items = client.get(f"/api/playlists/{pid}/items").json()
+    assert [i["provider_item_id"] for i in items] == ["s2", "s1"]
+
+    # And a rating below the threshold drops it again.
+    await set_user_rating(db, s2, "default", 10)
+    assert [i["provider_item_id"] for i in client.get(f"/api/playlists/{pid}/items").json()] == [
+        "s1"
+    ]

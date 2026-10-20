@@ -31,6 +31,7 @@ from app.db import (
     validate_rules,
 )
 from app.db.users import resolve_user_id
+from app.playlists.rules import rule_fields_catalog
 
 router = APIRouter()
 
@@ -141,6 +142,16 @@ async def create_playlist_route(request: Request, body: PlaylistCreate) -> Playl
         items=[item.model_dump() for item in body.items] if body.items is not None else None,
     )
     return PlaylistOut(**meta)
+
+
+@router.get("/playlists/rule-fields")
+async def rule_fields_route() -> dict:
+    """The rule-field catalog for the intent-4 rule editor (unit-01, verbatim).
+
+    Registered before /playlists/{playlist_id} so it is not shadowed by the
+    path parameter.
+    """
+    return rule_fields_catalog()
 
 
 @router.get("/playlists/{playlist_id}", response_model=PlaylistDetailOut)
