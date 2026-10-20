@@ -329,9 +329,10 @@ mode (unvalidated designs hardening early).
       (table-driven accept/reject, incl. depth/children/leaf bounds,
       limit-without-sort, and the field×operator matrix) (tests).
 - [ ] Compilation: every leaf shape → exact SQL expression + bound value;
-      groups → parenthesized AND/OR at every depth; the `user_ratings`
-      join appears iff `rating` is referenced (condition or sort); no
-      `LIMIT` without `ORDER BY` (tests).
+      groups → parenthesized AND/OR at every depth; items queries always
+      carry the `user_ratings` join (the select projects the owner's
+      rating); the count's join is gated on rating references; no `LIMIT`
+      without `ORDER BY` (tests).
 - [ ] Semantics against a real temp-file SQLite DB: nested ALL/ANY
       produce exactly the expected sets; vacuous `ALL` = all tracks,
       vacuous `ANY` = none; the same rule yields different membership per

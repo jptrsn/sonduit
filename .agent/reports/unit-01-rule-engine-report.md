@@ -463,3 +463,85 @@ OBSERVED additions (behaviour changed — the F1 flip):
   cases); the per-owner `>= 50` membership test
   (`test_same_rule_differs_per_owner`) is unchanged and still green, so the
   flip only moves unrated tracks into `= 0` and nothing else.
+
+## Review round 2 (pre-merge minors)
+
+All four findings (N1–N4) addressed in one commit (SHA in the ledger
+entry); no finding rebutted — every one was a fact or a judgment call on
+our side.
+
+- **N1 (minor, fact): `_ISO_8601` admitted lexicographically incomparable
+  cutoffs** — **fixed.** `_iso_8601` now canonicalises accepted values to
+  the stored `YYYY-MM-DDTHH:MM:SS.ffffffZ` shape (invariant 16) before
+  binding: the fraction is zero-padded to exactly 6 digits
+  (`T12:00:00Z` → `T12:00:00.000000Z`, `T12:00:00.123Z` →
+  `T12:00:00.123000Z`) and a bare date expands to midnight
+  (`2026-10-15` → `2026-10-15T00:00:00.000000Z`). Pre-fix reproduction on
+  real SQLite (all three of the finding's comparisons evaluated the wrong
+  way): `'2026-10-15T12:00:00.500000Z' < '2026-10-15T12:00:00Z'` TRUE,
+  `'2026-10-15T12:00:00.123456Z' < '2026-10-15T12:00:00.123Z'` TRUE, and
+  `'2026-10-15T00:00:00.000000Z' > '2026-10-15'` TRUE — `.` (0x2E) sorts
+  before `Z` (0x5A), reversing the order within the same second, and a
+  bare date is a lexicographic prefix of the midnight stamp it denotes.
+  Grammar: new `test_date_values_are_canonicalised_to_the_stored_shape`
+  (4 cases) pins the canonical value in the parsed model. Semantics: new
+  `test_non_canonical_cutoffs_compare_chronologically` pins that a track
+  stored at `12:00:00.500000Z` matches none of the `<` comparisons
+  against the fraction-less, short-fraction, and bare-date cutoffs, the
+  same-instant `>` edge, plus a positive control. Six LEAF_CASES date rows
+  updated to the canonical bound values (the old expectations encoded the
+  buggy verbatim bind).
+- **N2 (nit, judgment): dead `referenced.add(rules.sort.field)` in
+  `_compile`** — **fixed (dropped).** The statement was dead:
+  `needs_rating` is `paged or "rating" in referenced`, so when `paged`
+  the join is unconditional and when not `paged` the block is skipped
+  (a count carries no sort, so no sort reference can occur). The comment
+  now states the actual contract: items always join via the rating
+  projection; the count's join is gated on condition references only.
+  Behaviour unchanged — the suite is the check.
+- **N3 (nit, fact): `parametrize("logo", …)` typo** — **fixed.** Renamed
+  the parameter to `logic`
+  (`test_vacuous_groups_gate_count_join_by_conditions_only`).
+- **N4 (nit, fact): intent.md success criterion contradicted the
+  reworded D4** — **fixed (spec reworded).** The compilation criterion
+  now reads: items queries always carry the `user_ratings` join (the
+  select projects the owner's rating); the count's join is gated on
+  rating references.
+
+GATES re-run (all three, in the fixed tree):
+
+```
+$ cd backend && uv run pytest -q
+438 passed, 1 warning in 32.76s
+
+$ cd backend && uv run ruff check .
+All checks passed!
+
+$ cd backend && uv run ruff format --check .
+57 files already formatted
+```
+
+OBSERVED additions (behaviour changed — the N1 canonicalisation):
+
+- Pre-fix reproduction (sqlite3, the real engine): all three of the
+  finding's comparisons evaluated the wrong way (quoted above); post-fix
+  the compiled queries bind the canonical shape instead.
+- `tests/test_rules_semantics.py::test_non_canonical_cutoffs_compare_chronologically`
+  (real temp-file SQLite, `db` fixture) → a track stored at
+  `2026-10-15T12:00:00.500000Z` matches none of
+  `last_played < "2026-10-15T12:00:00Z"`, `< "2026-10-15T12:00:00.123Z"`,
+  or `< "2026-10-15"`; a track stored at the midnight stamp matches not
+  `last_played > "2026-10-15"`; and the positive control — the same
+  `12:00:00.500000Z` stamp matching `< "2026-10-15T12:00:01Z"` — confirms
+  the harness sees the track.
+- `tests/test_rules_grammar.py::test_date_values_are_canonicalised_to_the_stored_shape`
+  (4 params) → the parsed `LeafRule.value` is the canonical
+  `YYYY-MM-DDTHH:MM:SS.ffffffZ` string for fraction-less, short-fraction,
+  and bare-date inputs; an already-canonical stamp is unchanged.
+- `tests/test_rules_compile.py::test_leaf_compiles_to_exact_expression_and_bind`
+  (six date rows) → bare dates and fraction-less stamps now bind the
+  canonical `YYYY-MM-DDTHH:MM:SS.000000Z` value.
+- N2: no behaviour change — every join-gating test (incl.
+  `test_vacuous_groups_gate_count_join_by_conditions_only`) is unchanged
+  and green. Full suite: 438 passed (433 at the round-1 baseline; +5 =
+  the 4 grammar params + the 1 semantic test).

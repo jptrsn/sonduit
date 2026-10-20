@@ -62,12 +62,27 @@ LEAF_CASES = [
     ("skip_count", "<=", 2, "t.skip_count <= :p1", 2),
     ("duration", "<", 200, "t.duration < :p1", 200),
     ("duration", ">", 200, "t.duration > :p1", 200),
-    ("date_added", "<", "2026-10-01", "t.date_added < :p1", "2026-10-01"),
-    ("date_added", "<=", "2026-10-01", "t.date_added <= :p1", "2026-10-01"),
-    ("date_added", ">", "2026-10-01", "t.date_added > :p1", "2026-10-01"),
-    ("date_added", ">=", "2026-10-01", "t.date_added >= :p1", "2026-10-01"),
-    ("last_played", ">=", "2026-10-02T00:00:00Z", "t.last_played >= :p1", "2026-10-02T00:00:00Z"),
-    ("last_skipped", "<", "2026-10-03T00:00:00Z", "t.last_skipped < :p1", "2026-10-03T00:00:00Z"),
+    # Date values bind in the stored YYYY-MM-DDTHH:MM:SS.ffffffZ shape: the
+    # accepted forms are canonicalised before binding (invariant 16), so the
+    # bare date and the fraction-less stamp below are zero-padded.
+    ("date_added", "<", "2026-10-01", "t.date_added < :p1", "2026-10-01T00:00:00.000000Z"),
+    ("date_added", "<=", "2026-10-01", "t.date_added <= :p1", "2026-10-01T00:00:00.000000Z"),
+    ("date_added", ">", "2026-10-01", "t.date_added > :p1", "2026-10-01T00:00:00.000000Z"),
+    ("date_added", ">=", "2026-10-01", "t.date_added >= :p1", "2026-10-01T00:00:00.000000Z"),
+    (
+        "last_played",
+        ">=",
+        "2026-10-02T00:00:00Z",
+        "t.last_played >= :p1",
+        "2026-10-02T00:00:00.000000Z",
+    ),
+    (
+        "last_skipped",
+        "<",
+        "2026-10-03T00:00:00Z",
+        "t.last_skipped < :p1",
+        "2026-10-03T00:00:00.000000Z",
+    ),
     ("title", "=", "Song", "t.title = :p1", "Song"),
     ("artist", "=", "The Band", "t.artist = :p1", "The Band"),
     ("album", "=", "The Album", "t.album = :p1", "The Album"),
@@ -127,7 +142,8 @@ def test_rating_uses_the_owner_joined_value_never_tracks_rating():
 
 
 def test_date_values_are_bound_verbatim_as_text():
-    """D2: date comparisons are ISO-8601 text compares; the value is not converted."""
+    """D2: date comparisons are ISO-8601 text compares; an already-canonical
+    stamp (the stored .ffffffZ shape, invariant 16) binds unchanged."""
     stamp = "2026-10-01T00:00:00.123456Z"
     rules = validate_rules(
         {"logic": "ALL", "conditions": [{"field": "last_played", "op": ">", "value": stamp}]}
@@ -235,11 +251,11 @@ def test_join_gating_for_counts_when_rating_unreferenced():
     assert items_params == {"owner": "alice", "p1": 1}
 
 
-@pytest.mark.parametrize("logo", ["ALL", "ANY"])
-def test_vacuous_groups_gate_count_join_by_conditions_only(logo):
+@pytest.mark.parametrize("logic", ["ALL", "ANY"])
+def test_vacuous_groups_gate_count_join_by_conditions_only(logic):
     """Criterion 6: a conditionless count's join is gated on the tree alone."""
     rules = validate_rules(
-        {"logic": logo, "conditions": [], "sort": {"field": "title", "direction": "asc"}}
+        {"logic": logic, "conditions": [], "sort": {"field": "title", "direction": "asc"}}
     )
     count_sql, _ = compile_count(rules, "alice")
     assert "user_ratings" not in count_sql

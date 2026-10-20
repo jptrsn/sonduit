@@ -180,11 +180,31 @@ def _bounded_int(value: Any, minimum: int, maximum: int | None) -> int:
 
 
 def _iso_8601(value: Any) -> str:
+    """Validate a date value and canonicalise it to the stored shape.
+
+    Accepted values are returned as `YYYY-MM-DDTHH:MM:SS.ffffffZ` — exactly
+    what `now_utc()` stamps (invariant 16) — before binding. Without this,
+    the fraction-less (`T12:00:00Z`) and short-fraction (`T12:00:00.123Z`)
+    forms are not lexicographically comparable with the fixed-width
+    `.ffffffZ` stamps within the same second (`.` 0x2E sorts before `Z`
+    0x5A, reversing the order), and a bare date is a lexicographic prefix
+    of the midnight stamp it denotes, so a strict `>` matches the same
+    instant. D2: date fields compare as ISO-8601 TEXT, and invariant 16
+    makes lexicographic order equal to chronological order only for the
+    stored shape.
+    """
     if not isinstance(value, str):
         raise ValueError(f"value must be an ISO-8601 date string, got {value!r}")
     if not _ISO_8601.match(value):
         raise ValueError(f"value must be an ISO-8601 date string, got {value!r}")
-    return value
+    if "T" not in value:
+        return f"{value}T00:00:00.000000Z"
+    date, time = value.split("T")
+    seconds = time[:-1]  # drop the Z
+    if "." in seconds:
+        whole, fraction = seconds.split(".")
+        return f"{date}T{whole}.{fraction.ljust(6, '0')}Z"
+    return f"{date}T{seconds}.000000Z"
 
 
 def _text(value: Any) -> str:
@@ -418,14 +438,13 @@ def _compile(
     params: dict[str, Any] = {"owner": owner_user_id}
     where = compile_condition(rules, params)
 
-    # The join is emitted only when the query needs the owner's rating: an
-    # items SELECT always projects COALESCE(ur.rating, 0), so it always needs
-    # it; a count needs it only when a condition or the (items-only) sort
-    # references rating. `_referenced_fields` walks the root itself, so a
-    # root-level rating leaf gates the join in too (D4).
+    # Items always join via the rating projection: the items SELECT projects
+    # COALESCE(ur.rating, 0) AS rating, so a paged query needs the join
+    # unconditionally. The count's join is gated on condition references
+    # only — a count is membership, so it carries no sort to reference.
+    # `_referenced_fields` walks the root itself, so a root-level rating leaf
+    # gates the join in too (D4).
     referenced = _referenced_fields(rules)
-    if paged and rules.sort is not None:
-        referenced.add(rules.sort.field)
     needs_rating = paged or "rating" in referenced
     join = f" {USER_RATINGS_JOIN}" if needs_rating else ""
 

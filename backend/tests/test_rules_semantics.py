@@ -203,6 +203,52 @@ async def test_never_played_matches_neither_side_of_a_date_comparison(db):
     assert await _keys(db, newer, "alice") == set()
 
 
+async def test_non_canonical_cutoffs_compare_chronologically(db):
+    """Invariant 16: a fraction-less or short-fraction cutoff, and a bare
+    date, are canonicalised before binding, so SQLite's lexicographic TEXT
+    compare stays chronological within the same second.
+
+    Pre-canonicalisation, SQLite evaluated
+    `'2026-10-15T12:00:00.500000Z' < '2026-10-15T12:00:00Z'` as TRUE
+    (`.` 0x2E sorts before `Z` 0x5A), so a track played 0.5 s after the
+    cutoff matched a `<` comparison against it; the same reversal hit short
+    fractions (`'…T12:00:00.123456Z' < '…T12:00:00.123Z'`) and the bare-date
+    prefix made a strict `>` match the same instant.
+    """
+    rows = await _seed(db)
+    await db.execute(
+        "UPDATE tracks SET last_played = ? WHERE id = ?",
+        ("2026-10-15T12:00:00.500000Z", rows["s1"]),
+    )
+    # 12:00:00.5 is after each of these cutoffs; `<` must not match s1.
+    for cutoff in ("2026-10-15T12:00:00Z", "2026-10-15T12:00:00.123Z", "2026-10-15"):
+        rules = {
+            "logic": "ALL",
+            "conditions": [{"field": "last_played", "op": "<", "value": cutoff}],
+        }
+        assert await _keys(db, rules, "alice") == set(), cutoff
+    # Same-instant edge: the midnight stamp is not > its own bare date.
+    await db.execute(
+        "UPDATE tracks SET last_played = ? WHERE id = ?",
+        ("2026-10-15T00:00:00.000000Z", rows["s1"]),
+    )
+    rules = {
+        "logic": "ALL",
+        "conditions": [{"field": "last_played", "op": ">", "value": "2026-10-15"}],
+    }
+    assert await _keys(db, rules, "alice") == set()
+    # Positive control: the harness sees the track — 12:00:00.5 is before 12:00:01.
+    await db.execute(
+        "UPDATE tracks SET last_played = ? WHERE id = ?",
+        ("2026-10-15T12:00:00.500000Z", rows["s1"]),
+    )
+    rules = {
+        "logic": "ALL",
+        "conditions": [{"field": "last_played", "op": "<", "value": "2026-10-15T12:00:01Z"}],
+    }
+    assert await _keys(db, rules, "alice") == {"s1"}
+
+
 async def test_null_artist_matches_neither_contains_nor_equals(db):
     """Criterion 8: a track without an artist matches neither text operator (D2)."""
     await _seed(db)

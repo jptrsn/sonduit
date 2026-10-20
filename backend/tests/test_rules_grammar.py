@@ -129,6 +129,32 @@ def test_every_matrix_cell_accepts_iff_allowed(field, op):
             validate_rules({"logic": "ALL", "conditions": [leaf]})
 
 
+# ---------------------------------------------------------------- date canonicalisation
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-10-15T12:00:00Z", "2026-10-15T12:00:00.000000Z"),
+        ("2026-10-15T12:00:00.123Z", "2026-10-15T12:00:00.123000Z"),
+        ("2026-10-15", "2026-10-15T00:00:00.000000Z"),
+        ("2026-10-15T12:00:00.123456Z", "2026-10-15T12:00:00.123456Z"),
+    ],
+    ids=["no-fraction", "short-fraction", "bare-date", "already-canonical"],
+)
+def test_date_values_are_canonicalised_to_the_stored_shape(raw, expected):
+    """Invariant 16: date values are canonicalised to the stored
+    YYYY-MM-DDTHH:MM:SS.ffffffZ shape in the parsed model, so every bound
+    cutoff is lexicographically comparable with the `now_utc()` stamps
+    (D2: date fields compare as ISO-8601 TEXT)."""
+    parsed = validate_rules(
+        {"logic": "ALL", "conditions": [{"field": "last_played", "op": "<", "value": raw}]}
+    )
+    leaf = parsed.conditions[0]
+    assert isinstance(leaf, LeafRule)
+    assert leaf.value == expected
+
+
 # ---------------------------------------------------------------- reject
 
 
