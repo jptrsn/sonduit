@@ -98,7 +98,18 @@ class Database:
 
     @asynccontextmanager
     async def transaction(self):
-        """An explicit write transaction; autocommit is otherwise on."""
+        """An explicit write transaction; autocommit is otherwise on.
+
+        Reentrant: when a transaction is already open on the connection, the
+        call is a no-op passthrough and the outermost frame owns
+        BEGIN/COMMIT/ROLLBACK. This is what lets the trigger-(a) batch (D5)
+        run ``get_or_insert_track`` — which opens its own transaction — inside
+        the batch's single ``BEGIN IMMEDIATE`` and roll the track rows back
+        with the batch on failure (unit-02 criterion 7).
+        """
+        if self.conn.in_transaction:
+            yield
+            return
         await self.conn.execute("BEGIN IMMEDIATE")
         try:
             yield
