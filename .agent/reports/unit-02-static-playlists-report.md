@@ -71,4 +71,55 @@ DEVIATIONS:
    accidentally nests now gets one commit (the outermost) — the only correct
    SQL semantics.
 
+Commit: `e8af77f` (pushed to `origin/ai-dlc/playlist-engine/unit-02-static-playlists`).
+
+## Step 2 — Static item repositories + trigger (a)
+
+Files modified/created:
+
+- `backend/app/db/playlists.py` — `_require_owned` / `_require_static` (the
+  no-existence-leak + kind guards), `_ITEM_SELECT` (the D7 item shape:
+  membership JOIN `tracks` LEFT JOIN the owner's `user_ratings`),
+  `get_items` (static branch; smart branch lands in S3), `add_items` (the
+  (a) trigger: validate-all → one transaction → `_insert_items` → return
+  updated membership), `remove_item` (dense renumber), `move_item` (clamp +
+  dense renumber, FR-1.4), `_renumber` / `_renumber_to`.
+- `backend/app/db/__init__.py` — S2 exports (`add_items`, `get_items`,
+  `move_item`, `remove_item`, `PlaylistItemNotFound`).
+- `backend/tests/test_playlist_items.py` — 14 tests, criteria 5–9.
+
+OBSERVED (all from `tests/test_playlist_items.py` on the real `db` fixture):
+
+| action | result | criteria |
+|---|---|---|
+| `test_adding_unindexed_item_indexes_it_exactly_once` | exactly one `tracks` row with the supplied metadata, `play_count` 0, `date_added` between the test's before/after `now_utc()` reads | 5 |
+| `test_adding_already_indexed_item_is_a_noop_for_tracks` | no new row; `date_added` byte-identical; stored title/artist untouched despite a different payload (invariant 3) | 5 |
+| `test_items_append_at_dense_positions_in_order` | 4 items → positions 0..3 in request order | 6 |
+| `test_readding_existing_member_is_a_noop` | re-adding `b` keeps its position (1) and title; `c` appends at 2 | 6 |
+| `test_duplicate_refs_in_one_request_yield_one_row` | two refs to `dup` → one track + one membership, "First" title wins | 6 |
+| `test_mid_batch_failure_leaves_no_partial_state` | `db.execute` fault-injected on the 2nd item's track insert (call #4 of the batch): `add_items` raises, **0** membership rows, **0** new tracks (the first item's track row rolled back with the batch); the connection then succeeds a clean add (positive control) | 7 |
+| `test_remove_renumbers_dense` | removing position 1 of 4 → survivors at 0,1,2 | 8 |
+| `test_remove_non_member_raises`, `test_move_non_member_raises` | `PlaylistItemNotFound`; state unchanged | 8 |
+| `test_move_repositions_and_renumbers_dense` | `c` from 2 → 0 renumbers `a`/`b` dense | 8 |
+| `test_move_clamps_out_of_range_positions` | `position -5` → 0; `99` → n−1 (survivors keep relative order) | 8 |
+| `test_item_ops_on_smart_playlist_raise_kind_error` | add/remove/move on a smart playlist → `PlaylistKindError("smart_playlist_readonly")` | 8 |
+| `test_get_items_static_shape_and_order` | membership in position order; each row has exactly the 15 D7 keys | 9 |
+| `test_get_items_rating_is_the_owners` | unrated → 0 (COALESCE); alice 77 vs bob 55 on the same membership | 9 |
+
+ASSUMPTIONS:
+
+1. `get_items(db, user_id, playlist)` takes the already-fetched playlist
+   meta dict (the API fetches via `get_playlist`, which enforces
+   ownership); the repository does not re-check ownership.
+2. `move_item`'s clamp uses 0..n−1 of the *current* membership (n = member
+   count); the spec says "clamped into 0..n−1".
+3. The fault-injection point (call #4) was chosen as the 2nd item's track
+   insert — the first item's track row is then provably rolled back, which
+   is exactly the "no track row from the failed batch" clause.
+4. `get_items`' smart branch raises `NotImplementedError` until S3 lands
+   (plan: S3 replaces it with the compiler-backed evaluation).
+
+DEVIATIONS: none beyond Step 1's DEVIATION 1 (reentrant transaction), which
+S2 exercises (the (a) batch's nested `get_or_insert_track` calls).
+
 Commit: (recorded in the ledger after commit+push.)

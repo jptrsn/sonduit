@@ -258,3 +258,115 @@ async def delete_playlist(db: Database, user_id: str, playlist_id: int) -> bool:
             (playlist_id, user_id),
         )
         return cursor.rowcount > 0
+
+
+_ITEM_SELECT = (
+    "SELECT pi.position, t.id, t.provider, t.provider_item_id, t.title, t.artist,"
+    " t.album, t.duration, t.artwork_url, t.play_count, t.skip_count,"
+    " COALESCE(ur.rating, 0) AS rating, t.date_added, t.last_played, t.last_skipped"
+    " FROM playlist_items AS pi"
+    " JOIN tracks AS t ON t.id = pi.track_id"
+    " LEFT JOIN user_ratings AS ur ON ur.track_id = t.id AND ur.user_id = :owner"
+    " WHERE pi.playlist_id = :playlist_id"
+    " ORDER BY pi.position"
+)
+
+
+async def _require_owned(db: Database, user_id: str, playlist_id: int) -> dict:
+    row = await _get_row(db, user_id, playlist_id)
+    if row is None:
+        raise PlaylistNotFound(f"playlist {playlist_id} not found")
+    return row
+
+
+async def _require_static(db: Database, user_id: str, playlist_id: int) -> dict:
+    row = await _require_owned(db, user_id, playlist_id)
+    if row["is_smart"]:
+        raise PlaylistKindError("smart_playlist_readonly")
+    return row
+
+
+async def _static_items(db: Database, user_id: str, playlist_id: int) -> list[dict]:
+    return await db.query(_ITEM_SELECT, {"owner": user_id, "playlist_id": playlist_id})
+
+
+async def get_items(db: Database, user_id: str, playlist: dict) -> list[dict]:
+    """A playlist's items in the shared D7 shape.
+
+    Static: the stored membership in `position` order, joined to `tracks` and
+    the owner's rating (COALESCE → 0 when unrated). Smart: the unit-01
+    compiler's result with a 0-based ordinal `position` (next build step).
+    """
+    if playlist["is_smart"]:
+        raise NotImplementedError("smart membership evaluation lands in the next build step")
+    return await _static_items(db, user_id, playlist["id"])
+
+
+async def add_items(db: Database, user_id: str, playlist_id: int, items: list[dict]) -> list[dict]:
+    """The lazy-insertion trigger (a) (D5): static only, all-or-nothing.
+
+    Each item payload goes through `get_or_insert_track` (invariant 2's single
+    write path, `date_added` stamped exactly once) and then a membership
+    insert. Duplicate refs within the request deduplicate (first wins);
+    re-adding an existing member is a no-op. The whole batch runs in one
+    `db.transaction()`, so a DB-level failure rolls back every item including
+    the track rows it indexed. Returns the updated membership.
+    """
+    await _require_static(db, user_id, playlist_id)
+    async with db.transaction():
+        await _insert_items(db, playlist_id, items)
+    return await _static_items(db, user_id, playlist_id)
+
+
+async def remove_item(db: Database, user_id: str, playlist_id: int, track_id: int) -> None:
+    """Remove a member (static only); positions renumber dense. Non-member ->
+    `PlaylistItemNotFound` (D6)."""
+    await _require_static(db, user_id, playlist_id)
+    async with db.transaction():
+        cursor = await db.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ? AND track_id = ?",
+            (playlist_id, track_id),
+        )
+        if cursor.rowcount == 0:
+            raise PlaylistItemNotFound(f"track {track_id} is not in playlist {playlist_id}")
+        await _renumber(db, playlist_id)
+
+
+async def move_item(
+    db: Database, user_id: str, playlist_id: int, track_id: int, position: int
+) -> list[dict]:
+    """Move a member to a 0-based `position` (clamped into 0..n−1) and
+    renumber dense (FR-1.4/D6). Non-member -> `PlaylistItemNotFound`."""
+    if isinstance(position, bool) or not isinstance(position, int):
+        raise ValueError("position must be an int")
+    await _require_static(db, user_id, playlist_id)
+    async with db.transaction():
+        rows = await db.query(
+            "SELECT track_id, position FROM playlist_items WHERE playlist_id = ? ORDER BY position",
+            (playlist_id,),
+        )
+        order = [row["track_id"] for row in rows]
+        if track_id not in order:
+            raise PlaylistItemNotFound(f"track {track_id} is not in playlist {playlist_id}")
+        target = min(max(position, 0), max(len(order) - 1, 0))
+        order.remove(track_id)
+        order.insert(target, track_id)
+        await _renumber_to(db, playlist_id, order)
+    return await _static_items(db, user_id, playlist_id)
+
+
+async def _renumber(db: Database, playlist_id: int) -> None:
+    """Renumber a playlist's members dense 0..n−1 in the current order."""
+    rows = await db.query(
+        "SELECT track_id FROM playlist_items WHERE playlist_id = ? ORDER BY position",
+        (playlist_id,),
+    )
+    await _renumber_to(db, playlist_id, [row["track_id"] for row in rows])
+
+
+async def _renumber_to(db: Database, playlist_id: int, order: list[int]) -> None:
+    for new_position, track_id in enumerate(order):
+        await db.execute(
+            "UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND track_id = ?",
+            (new_position, playlist_id, track_id),
+        )
