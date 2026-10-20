@@ -28,10 +28,27 @@ panel mount in `app/main.py` is its placeholder today.
 
 **Next: intent 4 `ingress-ui`** — React/MUI three-pane Ingress UI,
 virtualized table, Material rule editor, context menus. It is
-**not yet elaborated**: a fresh session needs to produce
-`.ai-dlc/ingress-ui/intent.md` + unit specs before the pipeline's Run
-configuration (`.agent/overnight-pipeline.md`) is re-instantiated for it
-(the config currently in that file is the completed playlist-engine one).
+**elaborated** (2026-10-20): `.ai-dlc/ingress-ui/` holds `intent.md`
+(US-01…US-08 + FR-1.x mapped; D1–D11 locked — `base: './'` +
+pathname-derived API base + hash routing for the bare/prefixed duality,
+static-dir resolver + Dockerfile node stage, three-pane layout, table
+data sources, catalog-driven rule editor surfacing grammar 422s by
+their `input` node, context-menu flows, SPA sends no identity headers,
+the 8-package frontend dependency budget, vitest + Playwright-against-
+the-real-stack test strategy; frontend gates pinned in the frontmatter)
+plus **six** unit specs: U1 `unit-01-library-api` (backend gap found in
+elaboration — no `GET /api/tracks` and no rating route exist in the
+merged backend: the US-03/US-04 surface as a new router, D7 untouched),
+U2 `unit-02-spa-serving` (backend static resolver + Ingress parity),
+U3 `unit-03-spa-foundation` (scaffold/shell/api client/e2e harness/
+Dockerfile stage/CI), U4 `unit-04-providers-browse` (virtualized
+table, providers tree, search), U5 `unit-05-library-playlists`
+(library, stars, static playlists, context menus), U6
+`unit-06-smart-rule-editor` (TDD; catalog-driven modal). Elaboration
+report: `.agent/reports/ingress-ui-elaboration-report.md`. The
+pipeline's Run configuration (`.agent/overnight-pipeline.md` — currently
+the completed playlist-engine one) is re-instantiated in a separate
+session from the intent's "Pipeline re-instantiation notes".
 
 ## Prior runs
 
