@@ -35,11 +35,26 @@ re-litigate):**
    One build-step subagent per build step; each step is small enough to
    complete in a handful of model turns (≤ ~4 files incl. tests), leaves the
    gates green, and hands off via the report/ledger/git.
+4. **Build work executes in the main session, not in build-step
+   subagents** (user decision, 2026-10-19, supersedes the delegation half of
+   adaptation 3 — the per-build-step *plan* is kept). Root cause: the active
+   model's output budget (`limit.output` 16384) is **immutable**, and even
+   one build step from the per-step plan (U1/S1, grammar + validation)
+   exceeded one model call — two consecutive build-step subagents returned
+   empty with the documented signature (`reasoning=16384, output=0,
+   finish=length`). The main session builds instead: incrementally (one
+   file/increment per model turn, affected tests after each increment, all
+   three gates green before the per-step commit + push), with compaction as
+   context grows. The per-build-step plan (Step 1) is unchanged and remains
+   the step checklist. Review and fix rounds remain fresh subagents (they
+   are short-scope and never failed: 0/4 short-scope tasks, all prior
+   reviews clean). This amends invariant 3's "never writes feature code" for
+   build steps only.
 
-## Current state & next work (updated 2026-10-19, ready for the playlist-engine run)
+## Current state & next work (updated 2026-10-20 — playlist-engine run COMPLETE)
 
 **Intent 2 `lazy-indexing-telemetry`** is COMPLETE: **U1 merged (PR #6,
-`be5153e`)**, **U2 merged (PR #7, `4e3f12c`)**, **U3 merged (PR #8,
+`be5153e`)**, **U2 merged (PR #7, `4e2f12c`)**, **U3 merged (PR #8,
 `12d8df6`)** — all under the per-build-step flow (adaptation 3); each
 review r1 was APPROVE, with minor findings fixed pre-merge. The full run
 record is the ledger (`.agent/reports/overnight-ledger-lazy-indexing.md`,
@@ -48,13 +63,27 @@ No work remains for that intent.
 
 **Intent 3 `playlist-engine`** (`.ai-dlc/playlist-engine/`: `intent.md`
 with the rule grammar + compilation semantics, the field×operator matrix,
-the CRUD/API contract (D1–D8), plus three unit specs) is **elaborated and
-run-ready**: U1 rule engine (grammar + JSON→SQL compiler, TDD), U2 static
-playlist repos + lazy-insertion trigger (a), U3 playlist API surface. It
-makes **no MA/HA calls** (no Verified external facts in the intent), adds
-**no runtime dependency**, and needs **no schema delta** (`playlists`,
-`playlist_items`, both indexes already exist from intent 1 — verified
-during elaboration). The run starts from main (227 tests green).
+the CRUD/API contract (D1–D8), plus three unit specs) is **COMPLETE**:
+**U1 merged (PR #9, `2e40b5b`)**, **U2 merged (PR #10, `2d736f2`)**,
+**U3 merged (PR #11, `f637a51`)** — built in the main session per
+adaptation 4 (the 2026-10-19 run stopped at U1/S1 on the immutable
+output-budget blocker; resumed as a main-session build, 2026-10-19/20).
+Each unit went build → PR → review → (fix → re-review) → merge; the full
+run record is the ledger
+`.agent/reports/overnight-ledger-playlist-engine.md` (ends "ALL UNITS
+DONE"); per-unit evidence is in the three phase reports. main is at 525
+tests green. **Container verification (docker build / compose up) is the
+one deferred manual item** — recorded in each phase report's NOT VERIFIED
+(tests-only device policy).
+
+**Next: intent 4 `ingress-ui`** — the consumer of the D7 API contract
+intent 3 froze. It has **not yet been elaborated** (no `.ai-dlc/ingress-ui/`
+intent.md or unit specs) and this document's run configuration below is the
+completed playlist-engine one. Starting it requires: (1) elaboration in a
+fresh session, then (2) a **re-instantiated** run configuration here
+(fresh ledger, unit list, spec pointer, review-grounding libraries) per the
+"Read these" sequence. Do not run the pipeline against the stale
+configuration below.
 
 The previous run (`backend-foundation`, U1–U4) is COMPLETE: all units built,
 reviewed, and merged (PRs #1–#4), plus a post-run container-verification
@@ -125,14 +154,16 @@ in git history (commit `2b06543`), which in turn superseded the
    contract. A doom-loop/recovery prompt means a human is needed, which is
    itself a hard blocker.)
 3. **Orchestrator/subagent split.** The fresh session (orchestrator) does all
-   git/gh/PR mechanics, gate re-verification, ledger writes, and merge
-   decisions. It never writes feature code. Work is delegated to fresh
-   subagents: one **build-step** subagent per build step (build work is
-   scoped so that no agent carries more than one step — see Step 1 and
-   adaptation 3), one **review** subagent per review round, one **fix**
-   subagent per fix round. Fresh context per spawn is the context strategy,
-   and the generator–evaluator split means the reviewer never sees the
-   builder's reasoning.
+   git/gh/PR mechanics, gate verification, ledger writes, and merge
+   decisions. Standing exception (adaptation 4): **build steps are
+   implemented by the orchestrator in the main session** — the immutable
+   model output budget makes build-step subagents unsafe (see adaptation 4)
+   — with the per-build-step plan (Step 1) as the step checklist and the
+   gates re-run by the orchestrator after every step. Review and fix remain
+   fresh subagents (one per round): they are short-scope, they never
+   failed, and they keep the generator–evaluator split at the boundary that
+   matters — the reviewer is a fresh context that sees only the diff, the
+   spec, and the report, never the builder's reasoning.
 4. **Review rounds are capped** (3). A final "changes requested" verdict at
    the cap is a hard blocker, not another round.
 5. **Commit + push are authorized** at the points this document names. That
@@ -154,12 +185,14 @@ Read .agent/overnight-pipeline.md and execute it from the start, using the run c
 
 - **Orchestrator** — this session. Stays at the repo root on `main` (or the
   active unit branch during its loop). Keeps its context small: everything
-  load-bearing goes in the ledger, not in conversation. Spawns one subagent
-  at a time; never two concurrently (invariant 1).
-- **Build-step subagent** — implements one build step in the main working
-  tree on the unit branch, including behaviour verification (test suite) and
-  its report section (the orchestrator finalizes the phase report after the
-  last step).
+  load-bearing goes in the ledger, not in conversation. Implements build
+  steps directly and incrementally (adaptation 4). Spawns one subagent at a
+  time; never two concurrently (invariant 1).
+- **Build-step subagent** — superseded by adaptation 4: build steps are
+  implemented by the orchestrator in the main session (see Step 1). The
+  Build step template below is retained as the authoritative statement of a
+  step's scope, verification, and handoff — it is now the main session's
+  per-step checklist, not a spawn prompt.
 - **Review subagent** — follows the `agentic-code-review` skill. Own
   `git worktree` under `/tmp`, read-only toward the repo and GitHub, no
   writes. Returns the consolidated report + verdict.
@@ -240,14 +273,19 @@ subagent's summary.
    plan is a record, not a contract: step k may adjust the shape of later
    steps (ledger entry); completed steps are never reopened.
 4. **For each step k = 1..K:**
-   a. Spawn the **build-step subagent** (template below) for step k. Wait
-      for its return.
-   b. Verify `STEP_VERIFIED` (the orchestrator re-runs the gates itself).
-      - Subagent returned `BLOCKED:` → hard blocker policy.
-      - Subagent returned empty / no work → check the empty-return
-        signature (Repo facts), retry once with the identical prompt; a
-        second empty/no-work on the same step → hard blocker (the step is
-        small enough that two consecutive failures is a real signal).
+   a. Implement step k directly in the main working tree (adaptation 4).
+      The step's scope, verification policy, and handoff requirements are
+      the Build step template's Scope / Verify / Handoff paragraphs. Work
+      incrementally: one file or increment per model turn, run the
+      affected tests after each increment, all three gates green before the
+      step's commit + push. If a step proves too large for one clean pass,
+      split it further in the ledger (the plan is a record, not a contract;
+      completed steps are never reopened).
+   b. Verify `STEP_VERIFIED` (gates re-run, new commit on the unit branch,
+      report `## Step k` section, `git status --short` empty). Failure
+      handling (main session): a gate that fails three times on the same
+      fix → hard blocker policy; an explicit stuck state is recorded as a
+      ledger BLOCKED entry → hard blocker policy.
    c. Ledger entry: step k, commit SHA, criteria covered, gate results.
 5. **Finalize the phase report.** The orchestrator composes the mandatory
    fields from the step sections + its own gate runs: status line;
@@ -359,9 +397,12 @@ with the final summary naming the blocker. It does not attempt the next unit.
   each spawn's scope and context small. If a subagent returns empty: inspect
   its last assistant message in `~/.local/share/opencode/opencode.db`
   (`message` table: `json_extract(data,'$.tokens')`, `json_extract(data,
-  '$.finish')`) before retrying. The budget at stake is `limit.output`
-  (16384) for the active model in `~/.config/opencode/opencode.json`;
-  raising it is a user decision, not a pipeline action.
+   '$.finish')`) before retrying. The budget at stake is `limit.output`
+   (16384) for the active model in `~/.config/opencode/opencode.json` —
+   **immutable** (user decision 2026-10-19; hence adaptation 4, which moves
+   build work to the main session). The signature now applies to Review and
+   Fix subagent spawns (they remain subagents): if one returns empty, apply
+   the same check + one-retry rule that Step 1 used to.
 - **Spec**: `project_specification.md` (§1 architecture, §4 schema, §6
   settled design decisions); this run's intent spec
   `.ai-dlc/playlist-engine/intent.md` (design decisions D1–D8: rule
@@ -378,11 +419,14 @@ with the final summary naming the blocker. It does not attempt the next unit.
 ## Prompt templates
 
 Each template = the unattended contract (above, verbatim) + the task block.
-Spawn with the Task tool, `subagent_type: general`. The orchestrator fills
-the `<…>` values from the run configuration; the contract and the standing
+The Review and Fix templates are spawned with the Task tool,
+`subagent_type: general`. The **Build step template is not spawned this
+run** — per adaptation 4 its Scope / Verify / Handoff paragraphs are the
+main session's per-step checklist (Step 1.4a). The orchestrator fills the
+`<…>` values from the run configuration; the contract and the standing
 lines are never edited.
 
-### Build step (Step 1, per step)
+### Build step (Step 1, per step — main-session checklist per adaptation 4, not a spawn)
 
 ```
 Your task: implement build step <k> of <K> for Phase U<N> (<unit slug>) of
@@ -528,6 +572,14 @@ is the complete state.
   its output token budget on reasoning and emits nothing (see Repo facts);
   small scope per spawn keeps both the context and the size of any single
   generation below that failure threshold, and makes a retry cheap.
+- **Build work moved to the main session (adaptation 4)** because the output
+  budget proved immutable and even one per-plan build step (U1/S1) exceeded
+  a single model call (two consecutive empty returns, signature confirmed).
+  Incremental main-session building — small turns, gates between
+  increments, compaction as context grows — removes the
+  single-big-generation failure class structurally, while the per-step
+  plan, gates, reports, and ledger keep crash recovery and the
+  fresh-context review split intact.
 - **The orchestrator re-runs gates itself** because a subagent's "all green"
   is a claim, and the standing rule in this repo is that claims are
   verified against the code (AGENTS.md).
