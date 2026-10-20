@@ -264,6 +264,38 @@ async def test_item_ops_on_smart_playlist_raise_kind_error(db):
         assert caught.value.error_type == "smart_playlist_readonly"
 
 
+# ---------------------------------------------------------------- D6 (intent)
+
+
+@pytest.mark.parametrize("op", ["add_items", "remove_item", "move_item"])
+async def test_membership_mutation_restamps_updated_at(db, op):
+    """Intent D6 ("CRUD surface and ownership"): `updated_at` re-stamped on
+    every mutation — membership included — `created_at` byte-identical.
+    Mirrors test_rename_restamps_updated_keeps_created for the item ops."""
+    old_stamp = "1970-01-01T00:00:00.000000Z"
+    meta = await create_playlist(db, "alice", "PL", items=[_item("a"), _item("b"), _item("c")])
+    created = meta["created_at"]
+    await db.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (old_stamp, meta["id"]))
+    tracks = {
+        row["provider_item_id"]: row["id"]
+        for row in await db.query("SELECT id, provider_item_id FROM tracks")
+    }
+
+    if op == "add_items":
+        await add_items(db, "alice", meta["id"], [_item("d")])
+    elif op == "remove_item":
+        await remove_item(db, "alice", meta["id"], tracks["b"])
+    else:
+        await move_item(db, "alice", meta["id"], tracks["c"], 0)
+
+    row = (
+        await db.query("SELECT created_at, updated_at FROM playlists WHERE id = ?", (meta["id"],))
+    )[0]
+    assert row["updated_at"] != old_stamp
+    assert row["updated_at"] >= created
+    assert row["created_at"] == created
+
+
 # ---------------------------------------------------------------- criterion 9
 
 

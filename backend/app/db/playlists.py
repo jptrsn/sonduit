@@ -5,14 +5,17 @@ in explicit transactions (invariant 17). Ownership is per-user with no
 existence leak: a playlist owned by someone else is indistinguishable from a
 missing one (D6). Smart playlists store `rules_json` as canonical JSON —
 `json.dumps(model_dump(), sort_keys=True)` — so a no-op re-save is
-byte-identical (D1). Static item operations (trigger (a)) and smart
-membership evaluation follow in the next build steps.
+byte-identical (D1). The module covers the full surface: per-user CRUD for
+both kinds (every mutation re-stamps `updated_at`, D6), the static item
+operations that implement lazy-insertion trigger (a) through
+`get_or_insert_track` (D5), and smart membership evaluation via the unit-01
+compiler (D4/D7).
 """
 
 import json
 from typing import Any
 
-from app.playlists.rules import compile_count, compile_items, validate_rules
+from app.playlists.rules import SmartRules, compile_count, compile_items, validate_rules
 
 from .database import Database, now_utc
 from .repositories import get_or_insert_track
@@ -76,10 +79,18 @@ def _meta(row: dict) -> dict:
     return meta
 
 
-async def _track_count(db: Database, user_id: str, row: dict) -> int:
-    """Static = membership rows; smart = the unit-01 compiler's count (D7)."""
+async def _track_count(
+    db: Database, user_id: str, row: dict, rules: SmartRules | None = None
+) -> int:
+    """Static = membership rows; smart = the unit-01 compiler's count (D7).
+
+    `rules` (already parsed by `_meta`) is reused so a smart row's
+    `rules_json` is parsed and validated exactly once per read.
+    """
     if row["is_smart"]:
-        sql, params = compile_count(validate_rules(json.loads(row["rules_json"])), user_id)
+        if rules is None:
+            rules = validate_rules(json.loads(row["rules_json"]))
+        sql, params = compile_count(rules, user_id)
         return int(await db.scalar(sql, params) or 0)
     return int(
         await db.scalar("SELECT COUNT(*) FROM playlist_items WHERE playlist_id = ?", (row["id"],))
@@ -92,7 +103,7 @@ async def _meta_with_count(db: Database, user_id: str, playlist_id: int) -> dict
     if row is None:
         raise PlaylistNotFound(f"playlist {playlist_id} not found")
     meta = _meta(row)
-    meta["track_count"] = await _track_count(db, user_id, row)
+    meta["track_count"] = await _track_count(db, user_id, row, rules=meta.get("rules"))
     return meta
 
 
@@ -205,7 +216,7 @@ async def list_playlists(db: Database, user_id: str) -> list[dict]:
     out: list[dict] = []
     for row in rows:
         meta = _meta(row)
-        meta["track_count"] = await _track_count(db, user_id, row)
+        meta["track_count"] = await _track_count(db, user_id, row, rules=meta.get("rules"))
         out.append(meta)
     return out
 
@@ -216,7 +227,7 @@ async def get_playlist(db: Database, user_id: str, playlist_id: int) -> dict | N
     if row is None:
         return None
     meta = _meta(row)
-    meta["track_count"] = await _track_count(db, user_id, row)
+    meta["track_count"] = await _track_count(db, user_id, row, rules=meta.get("rules"))
     return meta
 
 
@@ -342,6 +353,10 @@ async def add_items(db: Database, user_id: str, playlist_id: int, items: list[di
     await _require_static(db, user_id, playlist_id)
     async with db.transaction():
         await _insert_items(db, playlist_id, items)
+        await db.execute(
+            "UPDATE playlists SET updated_at = ? WHERE id = ? AND user_id = ?",
+            (now_utc(), playlist_id, user_id),
+        )
     return await _static_items(db, user_id, playlist_id)
 
 
@@ -357,6 +372,10 @@ async def remove_item(db: Database, user_id: str, playlist_id: int, track_id: in
         if cursor.rowcount == 0:
             raise PlaylistItemNotFound(f"track {track_id} is not in playlist {playlist_id}")
         await _renumber(db, playlist_id)
+        await db.execute(
+            "UPDATE playlists SET updated_at = ? WHERE id = ? AND user_id = ?",
+            (now_utc(), playlist_id, user_id),
+        )
 
 
 async def move_item(
@@ -375,10 +394,16 @@ async def move_item(
         order = [row["track_id"] for row in rows]
         if track_id not in order:
             raise PlaylistItemNotFound(f"track {track_id} is not in playlist {playlist_id}")
-        target = min(max(position, 0), max(len(order) - 1, 0))
+        # `track_id in order` above implies len(order) >= 1, so the clamp's
+        # upper bound needs no empty-list guard.
+        target = min(max(position, 0), len(order) - 1)
         order.remove(track_id)
         order.insert(target, track_id)
         await _renumber_to(db, playlist_id, order)
+        await db.execute(
+            "UPDATE playlists SET updated_at = ? WHERE id = ? AND user_id = ?",
+            (now_utc(), playlist_id, user_id),
+        )
     return await _static_items(db, user_id, playlist_id)
 
 
