@@ -101,7 +101,7 @@ ASSUMPTIONS: none new.
 
 DEVIATIONS: none (U1/U2 files untouched).
 
-Commit: (recorded in the ledger after commit+push.)
+
 
 ## Step 3 — Rule-fields endpoint + end-to-end journeys
 
@@ -126,4 +126,4 @@ ASSUMPTIONS: none new.
 
 DEVIATIONS: none (U1/U2 files untouched).
 
-Commit: (recorded in the ledger after commit+push.)
+
