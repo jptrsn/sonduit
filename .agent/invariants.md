@@ -32,6 +32,7 @@ surface it, do not silently pick a side.
 | 20 | HA app options are consumed by the app itself: the image entrypoint (`app/ha_options.py`) reads `/data/options.json` and applies non-empty options to the environment before execing uvicorn | architecture |
 | 21 | HA event transport: `app/ha/` is the sole HA WebSocket client (websockets asyncio API); D8 config resolution; `old_state is None` is the bootstrap/seed marker | architecture |
 | 22 | A failed HA WS command (`success: false`) ends the session (→ reconnect with backoff); never a connected-but-unsubscribed session | architecture |
+| 23 | App-level exception handlers are registered for specific exception classes only, never base classes (the providers.py pattern); the playlist D7 422 contract is enforced by router-local conversion | architecture |
 
 ## Data layer
 
@@ -261,3 +262,27 @@ failure D7/D10 exist to prevent, and the opposite of the unit-01 report's
 own ASSUMPTIONS ("the session ends → reconnect with backoff"). Units 02/03
 key on `connected` as the telemetry loop's liveness signal; a zombie
 session would silently disable the whole loop while looking healthy.
+
+**23. App-level exception handlers are registered for specific exception
+classes only — never base classes (the `app/api/providers.py` pattern).
+The playlist surface's D7 422 contract (bad name, grammar violation, bad
+item payload) is enforced by router-local conversion to
+`RequestValidationError` inside `app/api/playlists.py`, not by app-level
+handlers.**
+WHY: playlist-engine review round 1, finding F1 (2026-10-20, PR #11): the
+unit shipped app-level `ValidationError`/`ValueError` handlers, and
+Starlette dispatches exception handlers by MRO, so base-class handlers
+answer for EVERY route — a pydantic `ValidationError` raised inside the
+telemetry route (a corrupt `pipeline.counters`) answered 422 where
+`app/api/telemetry.py`'s canary comment documents a 500. The local
+conversion also had to re-raise `PlaylistKindError` explicitly (it is a
+`ValueError` subclass) or the kind 400s would have become 422s.
+Regression pin:
+`tests/test_playlists_api.py::test_telemetry_counter_corruption_still_500s`
+(with a re-register-and-observe negative control for the old shape). A
+future "simplification" that moves the conversion back into app-level
+base-class handlers silently rewrites every non-playlist route's error
+semantics. (FastAPI 0.143's `RequestValidationError` inherits
+`ValidationException`, not `ValueError` — a base-class `ValueError`
+handler never saw it, which is how the shipped code's `isinstance` guard
+went dead.)
