@@ -122,4 +122,34 @@ ASSUMPTIONS:
 DEVIATIONS: none beyond Step 1's DEVIATION 1 (reentrant transaction), which
 S2 exercises (the (a) batch's nested `get_or_insert_track` calls).
 
-Commit: (recorded in the ledger after commit+push.)
+Commit: `0133e4b` (pushed to `origin/ai-dlc/playlist-engine/unit-02-static-playlists`).
+
+## Step 3 — Smart membership evaluation
+
+Files modified:
+
+- `backend/app/db/playlists.py` — `get_items`' smart branch now executes
+  `compile_items(rules, user_id)` (the unit-01 compiler, D4) via `db.query`
+  and projects the rows onto the shared D7 item shape (the compiler's row
+  set minus the `mb_*` anchor columns, which are not in the API shape) with
+  a 0-based ordinal `position`. `_ITEM_KEYS` names the D7 shape once.
+- `backend/tests/test_playlist_items.py` — extended with 4 criterion-10
+  tests on the same 5-track / two-owner fixture as the unit-01 semantic
+  suite.
+
+OBSERVED (all from `tests/test_playlist_items.py` on the real `db` fixture):
+
+| action | result | criteria |
+|---|---|---|
+| `test_smart_items_exactly_the_compilers_result` | `rating >= 50` (alice) → exactly [s1, s3] in `rating DESC`, `limit 2` respected, positions 0/1, the owner's rating column (90/55), each row exactly the 15 D7 keys (no `mb_*`); the same rule without limit returns the full set | 10 |
+| `test_smart_vacuous_rules_are_the_everything_playlist` | `ALL []` → all 5 tracks, positions 0..4 (the compiler's `(1 = 1)`) | 10 |
+| `test_smart_track_count_agrees_with_membership` | `list_playlists` track_count = 3 (full membership, `limit 1` ignored) while `get_items` returns exactly 1 row (limit applied, `title ASC` first) | 10 |
+| `test_smart_evaluation_is_owner_scoped_both_ways` | the same `rating >= 50` rule: alice → [s1, s3] (90/55), bob → [s4] (95); `rating = 95`: alice → ∅, bob → [s4] — A's rule never sees B's ratings, and vice versa | 10 |
+
+ASSUMPTIONS: none new (Step 2's assumption 4 is superseded: the smart
+branch is implemented; `playlist` must be the owner-fetched meta carrying
+parsed `rules`).
+
+DEVIATIONS: none.
+
+Commit: (see ledger — S3 commit).

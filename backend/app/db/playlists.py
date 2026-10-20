@@ -12,7 +12,7 @@ membership evaluation follow in the next build steps.
 import json
 from typing import Any
 
-from app.playlists.rules import compile_count, validate_rules
+from app.playlists.rules import compile_count, compile_items, validate_rules
 
 from .database import Database, now_utc
 from .repositories import get_or_insert_track
@@ -290,15 +290,42 @@ async def _static_items(db: Database, user_id: str, playlist_id: int) -> list[di
     return await db.query(_ITEM_SELECT, {"owner": user_id, "playlist_id": playlist_id})
 
 
-async def get_items(db: Database, user_id: str, playlist: dict) -> list[dict]:
-    """A playlist's items in the shared D7 shape.
+# The shared D7 item shape (the compiler's row set minus the `mb_*` anchor
+# columns, which are not part of the API shape).
+_ITEM_KEYS = (
+    "id",
+    "provider",
+    "provider_item_id",
+    "title",
+    "artist",
+    "album",
+    "duration",
+    "artwork_url",
+    "play_count",
+    "skip_count",
+    "rating",
+    "date_added",
+    "last_played",
+    "last_skipped",
+)
 
-    Static: the stored membership in `position` order, joined to `tracks` and
-    the owner's rating (COALESCE → 0 when unrated). Smart: the unit-01
-    compiler's result with a 0-based ordinal `position` (next build step).
+
+async def get_items(db: Database, user_id: str, playlist: dict) -> list[dict]:
+    """A playlist's items in the shared D7 shape (0-based `position`).
+
+    `playlist` is the owner-fetched meta (`get_playlist` / `create_playlist`);
+    smart playlists carry the parsed `rules`. Static: the stored membership in
+    `position` order, joined to `tracks` and the owner's rating (COALESCE → 0
+    when unrated). Smart: the unit-01 compiler's result (D4) — the
+    membership is a computed view, never stored (D5).
     """
     if playlist["is_smart"]:
-        raise NotImplementedError("smart membership evaluation lands in the next build step")
+        sql, params = compile_items(playlist["rules"], user_id)
+        rows = await db.query(sql, params)
+        return [
+            {"position": position, **{key: row[key] for key in _ITEM_KEYS}}
+            for position, row in enumerate(rows)
+        ]
     return await _static_items(db, user_id, playlist["id"])
 
 

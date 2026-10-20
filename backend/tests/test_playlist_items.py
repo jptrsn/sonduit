@@ -17,6 +17,7 @@ from app.db import (
     create_playlist,
     get_items,
     get_or_insert_track,
+    list_playlists,
     move_item,
     remove_item,
     set_user_rating,
@@ -293,3 +294,120 @@ async def test_get_items_rating_is_the_owners(db):
     assert alice_view[0]["provider_item_id"] == bob_view[0]["provider_item_id"]
     assert alice_view[0]["rating"] == 77
     assert bob_view[0]["rating"] == 55
+
+
+# ---------------------------------------------------------------- criterion 10
+
+
+async def _seed_smart_fixture(db) -> None:
+    """Five tracks; play_count via SQL (the telemetry write path); per-owner ratings."""
+    specs = [
+        ("s1", "Alpha", 5),
+        ("s2", "Beta", 0),
+        ("s3", "Gamma", 2),
+        ("s4", "Delta", 0),
+        ("s5", "Epsilon", 1),
+    ]
+    rows = {}
+    for key, title, plays in specs:
+        row, _ = await get_or_insert_track(db, "local", key, {"title": title, "artist": "Nova"})
+        rows[key] = row["id"]
+        await db.execute("UPDATE tracks SET play_count = ? WHERE id = ?", (plays, row["id"]))
+    for key, user, rating in [
+        ("s1", "alice", 90),
+        ("s2", "alice", 10),
+        ("s3", "alice", 55),
+        ("s4", "bob", 95),
+        ("s1", "bob", 5),
+    ]:
+        await set_user_rating(db, rows[key], user, rating)
+    return rows
+
+
+async def test_smart_items_exactly_the_compilers_result(db):
+    """Criterion 10: exact set, sort order, limit applied, D7 shape, ordinal positions."""
+    await _seed_smart_fixture(db)
+    meta = await create_playlist(
+        db,
+        "alice",
+        "Smart",
+        is_smart=True,
+        rules={
+            "logic": "ALL",
+            "conditions": [{"field": "rating", "op": ">=", "value": 50}],
+            "limit": 2,
+            "sort": {"field": "rating", "direction": "desc"},
+        },
+    )
+    items = await get_items(db, "alice", meta)
+    assert [i["provider_item_id"] for i in items] == ["s1", "s3"]
+    assert [i["position"] for i in items] == [0, 1]
+    assert [i["rating"] for i in items] == [90, 55]
+    for item in items:
+        assert set(item) == D7_ITEM_KEYS
+    # Same rule, no limit: the full set in sort order.
+    meta_all = await create_playlist(
+        db,
+        "alice",
+        "SmartAll",
+        is_smart=True,
+        rules={
+            "logic": "ALL",
+            "conditions": [{"field": "rating", "op": ">=", "value": 50}],
+            "sort": {"field": "rating", "direction": "desc"},
+        },
+    )
+    items_all = await get_items(db, "alice", meta_all)
+    assert [i["provider_item_id"] for i in items_all] == ["s1", "s3"]
+
+
+async def test_smart_vacuous_rules_are_the_everything_playlist(db):
+    """Criterion 10: the compiler's vacuous semantics reach get_items."""
+    await _seed_smart_fixture(db)
+    meta = await create_playlist(
+        db, "alice", "All", is_smart=True, rules={"logic": "ALL", "conditions": []}
+    )
+    items = await get_items(db, "alice", meta)
+    assert len(items) == 5
+    assert [i["position"] for i in items] == [0, 1, 2, 3, 4]
+
+
+async def test_smart_track_count_agrees_with_membership(db):
+    """Criterion 10: list_playlists' track_count = full membership (limit-agnostic)."""
+    await _seed_smart_fixture(db)
+    meta = await create_playlist(
+        db,
+        "alice",
+        "Smart",
+        is_smart=True,
+        rules={
+            "logic": "ALL",
+            "conditions": [{"field": "play_count", "op": ">=", "value": 1}],
+            "limit": 1,
+            "sort": {"field": "title", "direction": "asc"},
+        },
+    )
+    listed = (await list_playlists(db, "alice"))[0]
+    assert listed["track_count"] == 3  # s1 (5), s3 (2), s5 (1)
+    items = await get_items(db, "alice", meta)
+    assert [i["provider_item_id"] for i in items] == ["s1"]  # limit 1, title asc
+
+
+async def test_smart_evaluation_is_owner_scoped_both_ways(db):
+    """Criterion 10: A's rating-based rule never sees B's ratings, and vice versa."""
+    await _seed_smart_fixture(db)
+    rule_95 = {"logic": "ALL", "conditions": [{"field": "rating", "op": "=", "value": 95}]}
+    rule_ge50 = {"logic": "ALL", "conditions": [{"field": "rating", "op": ">=", "value": 50}]}
+
+    meta = await create_playlist(db, "alice", "Smart", is_smart=True, rules=rule_ge50)
+    alice_items = await get_items(db, "alice", meta)
+    bob_items = await get_items(db, "bob", meta)
+    assert [i["provider_item_id"] for i in alice_items] == ["s1", "s3"]
+    assert [i["provider_item_id"] for i in bob_items] == ["s4"]
+    # The rating column is each owner's view.
+    assert {i["provider_item_id"]: i["rating"] for i in alice_items} == {"s1": 90, "s3": 55}
+    assert {i["provider_item_id"]: i["rating"] for i in bob_items} == {"s4": 95}
+
+    meta95 = await create_playlist(db, "alice", "Smart95", is_smart=True, rules=rule_95)
+    assert [i["provider_item_id"] for i in await get_items(db, "alice", meta95)] == []
+    assert [i["provider_item_id"] for i in await get_items(db, "bob", meta95)] == ["s4"]
