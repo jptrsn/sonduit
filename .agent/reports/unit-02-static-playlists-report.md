@@ -219,3 +219,55 @@ OBSERVED additions:
 
 Invariants: none added — the round brings the code into line with an
 existing settled sentence (D6), not a new fact.
+
+## Review round 2 (pre-merge minors)
+
+Round-2 verdict: APPROVE (no blocker/major); the two minor/nit findings
+were fixed pre-merge per the repo's established pattern, none rebutted.
+
+- **N1 (minor, fact — test gap): the `add_items` payload contract was
+  untested.** The unit spec's `add_items` requires "title required,
+  provider/provider_item_id non-empty (validated before any DB write)"
+  and D5 pins the `mb_*`/unknown keys as rejected, but no test exercised
+  an invalid payload. **fixed** (commit `3633e09`): one parametrized
+  test `test_invalid_item_payload_rejected_before_any_row` in
+  `tests/test_playlist_items.py` (6 cases: missing title, blank title,
+  blank provider, blank provider_item_id, non-dict item, unknown key
+  `mb_track_id`). Each case asserts `ValueError` from both entry
+  points — `create_playlist(items=…)` (zero `playlists` rows: the
+  rolled-back batch leaves nothing) and `add_items` on an existing
+  static playlist (zero `tracks` and zero `playlist_items` rows) —
+  mirroring `test_invalid_rules_rejected_before_any_row`.
+- **N2 (nit, fact): stale module docstring.** Line 1 claimed "unit-02
+  criteria 5-9" although the file also holds the D6 membership re-stamp
+  pin (round 1) and the criterion-10 smart-evaluation tests (S3).
+  **fixed** (commit `3633e09`): "unit-02 criteria 5-10 (+ the D6
+  membership re-stamp pin)".
+
+GATES re-run tails (full tree, post-fix):
+
+    uv run pytest -q:              489 passed, 1 warning in 33.45s
+    uv run ruff check .:           All checks passed!
+    uv run ruff format --check .:  60 files already formatted
+
+OBSERVED additions:
+
+- `test_invalid_item_payload_rejected_before_any_row` (6 parametrized
+  cases on the real `db` fixture) → every invalid payload raises
+  `ValueError` from both `create_playlist(items=…)` and `add_items`,
+  with zero `playlists`/`tracks`/`playlist_items` rows afterwards.
+  Negative control: with `_validate_item_payload` temporarily
+  disabled, the `non-dict` and `unknown-mb-track-id` cases fail — the
+  latter is the load-bearing one: `TRACK_FIELDS` (the track layer)
+  explicitly *accepts* `mb_*` as lazy-indexing fields, so the
+  item-payload allowlist is the sole enforcement point of D5's `mb_*`
+  rejection (a regression would let `mb_track_id` flow into
+  `tracks.mb_track_id` via a playlist add). The other four cases stay
+  green in that state via `get_or_insert_track`'s own field
+  validation (defense in depth) and remain pinned by the zero-rows
+  clause.
+- No production code changed: 483 → 489; the only new tests are the
+  six N1 cases.
+
+Invariants: none added — the round adds coverage for the existing D5
+contract (and corrects the test file's own docstring), not a new fact.
