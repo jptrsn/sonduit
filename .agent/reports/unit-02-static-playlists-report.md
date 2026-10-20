@@ -153,3 +153,69 @@ parsed `rules`).
 DEVIATIONS: none.
 
 Commit: (see ledger — S3 commit).
+
+## Review round 1
+
+All four findings addressed in one fix commit; no finding rebutted — F1
+and F2 are facts, F3 and F4 are judgment calls that stand on inspection
+(the double parse is provably redundant per read; the guard is provably
+dead code given the membership check above it).
+
+- **F1 (major, fact): the three membership mutations never re-stamped
+  `playlists.updated_at`.** D6 (intent, "CRUD surface and ownership")
+  settles "`updated_at` re-stamped via `now_utc()` (invariant 16) on every
+  mutation (rename, rules, membership)"; `rename_playlist` and
+  `update_rules` did, `add_items`/`remove_item`/`move_item` did not.
+  **fixed** (commit `4545526`): each of the three item-op transactions
+  now runs `UPDATE playlists SET updated_at = ? WHERE id = ? AND user_id =
+  ?` (`now_utc()`) after the mutation/renumber. New test
+  `test_membership_mutation_restamps_updated_at` (one parametrized test
+  over the three ops, mirroring
+  `test_rename_restamps_updated_keeps_created`): forces `updated_at` to a
+  known 1970 stamp via direct UPDATE, runs the op, asserts
+  `updated_at != old` and `updated_at >= created_at`, `created_at`
+  byte-identical. Guards D6.
+- **F2 (minor, fact): stale module docstring.** "Static item operations
+  (trigger (a)) and smart membership evaluation follow in the next build
+  steps" — both shipped in this PR (S2/S3). **fixed** (commit `4545526`):
+  the docstring now describes the full module surface (per-user CRUD for
+  both kinds, the trigger-(a) item ops, smart evaluation via the unit-01
+  compiler — D5/D6/D4).
+- **F3 (minor, judgment): a smart row's `rules_json` was parsed +
+  validated once in `_meta` and again in `_track_count` per read,
+  multiplied per playlist by `list_playlists`.** **fixed** (commit
+  `4545526`): `_track_count` takes `rules: SmartRules | None = None` and
+  the three read paths (`_meta_with_count` / `list_playlists` /
+  `get_playlist`) pass the parsed rules `_meta` already produced, so each
+  smart row parses and validates exactly once per read. Behaviour
+  unchanged by construction (same `validate_rules` output feeds
+  `compile_count`); the suite is the check.
+- **F4 (nit, judgment): unreachable `max(len(order) - 1, 0)` in
+  `move_item`'s clamp.** `track_id in order` (checked just above) implies
+  `len(order) >= 1`, so the inner `max` can never bind. **fixed** (commit
+  `4545526`): `min(max(position, 0), len(order) - 1)`, with a comment
+  recording why the empty-list guard is unneeded.
+
+GATES re-run tails (full tree, post-fix):
+
+    uv run pytest -q:              483 passed, 1 warning in 33.52s
+    uv run ruff check .:           All checks passed!
+    uv run ruff format --check .:  60 files already formatted
+
+OBSERVED additions:
+
+- `test_membership_mutation_restamps_updated_at` (3 parametrized cases on
+  the real `db` fixture) → with the pre-fix code (stashed) all three
+  cases failed: `updated_at` was still the forced 1970 stamp after
+  add/remove/move. With the fix: each op re-stamps `updated_at`
+  (>= `created_at`) and `created_at` is byte-identical — D6's "every
+  mutation" clause now holds for membership too (negative control
+  recorded; the harness sees the known-present re-stamp, per the
+  protocol's trap note).
+- F3: no behaviour change by construction; the pre-existing smart
+  evaluation / track-count / owner-scoping tests (criteria 2 and 10)
+  passed unmodified — 480 → 483, the only new tests are the three F1
+  cases.
+
+Invariants: none added — the round brings the code into line with an
+existing settled sentence (D6), not a new fact.
