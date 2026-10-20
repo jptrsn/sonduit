@@ -8,6 +8,9 @@ condition. User resolution honours X-Remote-User-Id (invariant 7); the
 Ingress path prefix is applied by the app middleware (invariant 14).
 """
 
+from collections.abc import Awaitable
+from typing import Any
+
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -30,6 +33,7 @@ from app.db import (
     update_rules,
     validate_rules,
 )
+from app.db.playlists import _validate_name
 from app.db.users import resolve_user_id
 from app.playlists.rules import rule_fields_catalog
 
@@ -112,6 +116,37 @@ def _db(request: Request):
     return request.app.state.db
 
 
+def _as_request_validation_error(exc: ValidationError | ValueError) -> RequestValidationError:
+    """Shape a playlist-surface validation failure into the standard 422.
+
+    Called only from this router's routes — the conversion must not be an
+    app-level handler: base-class (ValidationError/ValueError) handlers
+    would rewrite error semantics for every non-playlist route. Grammar
+    violations keep pydantic's own entries (the failing node stays in
+    `input`, which is how the intent-4 rule editor addresses the condition;
+    `ctx` is dropped — it embeds a non-serializable ValueError — and `url`
+    is the pydantic-docs link, not a link into this app). Repository
+    ValueErrors collapse to a single body entry.
+    """
+    if isinstance(exc, ValidationError):
+        errors = exc.errors(include_url=False, include_input=True, include_context=False)
+    else:
+        errors = [{"loc": ("body",), "msg": str(exc), "type": "value_error"}]
+    return RequestValidationError(errors)
+
+
+async def _validated(coro: Awaitable[Any]) -> Any:
+    """Await a repository call, converting its validation failures to the
+    standard 422. `PlaylistKindError` (a ValueError subclass) is re-raised
+    untouched: its registered 400 handler owns it."""
+    try:
+        return await coro
+    except PlaylistKindError:
+        raise
+    except (ValidationError, ValueError) as exc:
+        raise _as_request_validation_error(exc) from exc
+
+
 def _detail(meta: dict) -> PlaylistDetailOut:
     # The repository hands back parsed SmartRules; the API shape is a dict.
     meta = dict(meta)
@@ -133,13 +168,15 @@ async def list_playlists_route(request: Request) -> list[dict]:
 async def create_playlist_route(request: Request, body: PlaylistCreate) -> PlaylistOut:
     """Create either kind; initial items (static) run the (a) trigger."""
     user = _user(request)
-    meta = await create_playlist(
-        _db(request),
-        user,
-        body.name,
-        is_smart=body.is_smart,
-        rules=body.rules,
-        items=[item.model_dump() for item in body.items] if body.items is not None else None,
+    meta = await _validated(
+        create_playlist(
+            _db(request),
+            user,
+            body.name,
+            is_smart=body.is_smart,
+            rules=body.rules,
+            items=[item.model_dump() for item in body.items] if body.items is not None else None,
+        )
     )
     return PlaylistOut(**meta)
 
@@ -154,7 +191,14 @@ async def rule_fields_route() -> dict:
     return rule_fields_catalog()
 
 
-@router.get("/playlists/{playlist_id}", response_model=PlaylistDetailOut)
+# `response_model_exclude_unset` (D7: `rules` is smart-only): `_detail`
+# leaves `rules` unset for static playlists, so the key is omitted from the
+# response instead of serializing as `null`. The base fields are always
+# set by the repository meta, so nothing else can be excluded.
+_DETAIL_KWARGS = {"response_model": PlaylistDetailOut, "response_model_exclude_unset": True}
+
+
+@router.get("/playlists/{playlist_id}", **_DETAIL_KWARGS)
 async def get_playlist_route(request: Request, playlist_id: int) -> PlaylistDetailOut:
     meta = await get_playlist(_db(request), _user(request), playlist_id)
     if meta is None:
@@ -162,7 +206,7 @@ async def get_playlist_route(request: Request, playlist_id: int) -> PlaylistDeta
     return _detail(meta)
 
 
-@router.patch("/playlists/{playlist_id}", response_model=PlaylistDetailOut)
+@router.patch("/playlists/{playlist_id}", **_DETAIL_KWARGS)
 async def patch_playlist_route(
     request: Request, playlist_id: int, body: PlaylistPatch
 ) -> PlaylistDetailOut:
@@ -174,11 +218,22 @@ async def patch_playlist_route(
     meta = await get_playlist(_db(request), _user(request), playlist_id)
     if meta is None:
         raise PlaylistNotFound(f"playlist {playlist_id} not found")
-    if body.rules is not None:
-        validate_rules(body.rules)  # grammar 422 before the kind/ownership path
-        meta = await update_rules(_db(request), _user(request), playlist_id, body.rules)
-    if body.name is not None:
-        meta = await rename_playlist(_db(request), _user(request), playlist_id, body.name)
+    # Both operands are validated before the first write: an invalid name
+    # must not 422 after a rules update has already committed in the same
+    # request (review F2).
+    try:
+        if body.rules is not None:
+            validate_rules(body.rules)  # grammar 422 before the kind/ownership path
+        if body.name is not None:
+            _validate_name(body.name)
+        if body.rules is not None:
+            meta = await update_rules(_db(request), _user(request), playlist_id, body.rules)
+        if body.name is not None:
+            meta = await rename_playlist(_db(request), _user(request), playlist_id, body.name)
+    except PlaylistKindError:
+        raise
+    except (ValidationError, ValueError) as exc:
+        raise _as_request_validation_error(exc) from exc
     return _detail(meta)
 
 
@@ -213,9 +268,8 @@ async def add_playlist_items_route(
     """Trigger (a): the payload names tracks; unindexed ones are indexed in
     the same all-or-nothing batch as the membership."""
     meta = await _owned_playlist(request, playlist_id)
-    return await add_items(
-        _db(request), _user(request), meta["id"], [item.model_dump() for item in body.items]
-    )
+    items = [item.model_dump() for item in body.items]
+    return await _validated(add_items(_db(request), _user(request), meta["id"], items))
 
 
 @router.delete("/playlists/{playlist_id}/items/{track_id}", status_code=204)
@@ -230,7 +284,9 @@ async def move_playlist_item_route(
     request: Request, playlist_id: int, body: ItemMove
 ) -> list[dict]:
     meta = await _owned_playlist(request, playlist_id)
-    return await move_item(_db(request), _user(request), meta["id"], body.track_id, body.position)
+    return await _validated(
+        move_item(_db(request), _user(request), meta["id"], body.track_id, body.position)
+    )
 
 
 # --------------------------------------------------------- error handlers
@@ -239,9 +295,14 @@ async def move_playlist_item_route(
 def register_playlist_error_handlers(application) -> None:
     """The D7 structured error model for the playlist domain exceptions.
 
-    Validation errors (bad name, grammar violation, bad item payload) answer
-    standard pydantic 422 — repository ValueErrors are shaped into the same
-    envelope so a rule editor can address them.
+    Only the specific domain classes are registered (the providers.py
+    pattern). No base-class handlers: an app-level ValidationError/ValueError
+    handler would serve every route (Starlette dispatches by MRO) and rewrite
+    non-playlist semantics — e.g. a pydantic ValidationError raised inside
+    the telemetry route would answer 422 where a 500 is documented. The
+    playlist surface's 422s are raised locally in its routes as
+    RequestValidationError (see `_as_request_validation_error`), which
+    FastAPI's own built-in handler serves with the standard 422 shape.
     """
 
     @application.exception_handler(PlaylistNotFound)
@@ -273,28 +334,4 @@ def register_playlist_error_handlers(application) -> None:
                     "detail": _kind_details.get(exc.error_type, str(exc)),
                 }
             },
-        )
-
-    @application.exception_handler(ValidationError)
-    async def rules_validation(request: Request, exc: ValidationError) -> JSONResponse:
-        # validate_rules' pydantic grammar errors: standard 422 shape. The
-        # default errors() embeds the raw ValueError in ctx (not JSON-safe);
-        # the `input` entry is the failing node — that is how the intent-4
-        # rule editor addresses the failing condition.
-        return JSONResponse(
-            status_code=422,
-            content={
-                "detail": exc.errors(include_url=False, include_input=True, include_context=False)
-            },
-        )
-
-    @application.exception_handler(ValueError)
-    async def value_error(request: Request, exc: ValueError) -> JSONResponse:
-        # FastAPI's own body validation (RequestValidationError is a
-        # ValueError subclass) keeps the default handler's standard 422.
-        if isinstance(exc, RequestValidationError):
-            return JSONResponse(status_code=422, content={"detail": exc.errors()})
-        return JSONResponse(
-            status_code=422,
-            content={"detail": [{"loc": ("body",), "msg": str(exc), "type": "value_error"}]},
         )

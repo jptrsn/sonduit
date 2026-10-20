@@ -5,6 +5,11 @@ asserts through `client.app.state.db` where the behaviour lives below the
 HTTP surface. User resolution honours X-Remote-User-Id (invariant 7).
 """
 
+import pytest
+from pydantic import ValidationError as PydValidationError
+
+from app.api.telemetry import TelemetryCounters
+
 INGRESS = {"X-Ingress-Path": "/api/sonduit"}
 
 
@@ -155,6 +160,18 @@ async def test_create_blank_or_overlong_name_422(client):
     assert client.get("/api/playlists").json() == []
 
 
+async def test_create_smart_without_rules_422_nothing_persisted(client):
+    # D7 error mapping: "smart without rules" is a 422 (the repository
+    # ValueError), with nothing persisted.
+    response = client.post("/api/playlists", json={"name": "No rules", "is_smart": True})
+    assert response.status_code == 422
+    # `loc` is the JSON wire form of the ("body",) path.
+    assert response.json()["detail"] == [
+        {"loc": ["body"], "msg": "a smart playlist requires rules", "type": "value_error"}
+    ]
+    assert client.get("/api/playlists").json() == []
+
+
 # ---------------------------------------------------------------- criterion 3
 
 
@@ -171,7 +188,7 @@ async def test_get_meta_rules_and_track_count(client):
         },
     )
     pid = created.json()["id"]
-    client.post(
+    static = client.post(
         "/api/playlists",
         json={
             "name": "static",
@@ -186,6 +203,12 @@ async def test_get_meta_rules_and_track_count(client):
     assert body["is_smart"] is True
     assert body["track_count"] == 1
     assert body["rules"]["conditions"][0]["op"] == "contains"
+
+    # D7: `rules` is smart-only — the static detail omits the key entirely
+    # (not `"rules": null`).
+    static_body = client.get(f"/api/playlists/{static.json()['id']}").json()
+    assert static_body["is_smart"] is False
+    assert "rules" not in static_body
 
 
 async def test_get_foreign_playlist_404_no_leak(client):
@@ -213,6 +236,7 @@ async def test_patch_rename_both_kinds_restamps_updated(client):
     response = client.patch(f"/api/playlists/{pid}", json={"name": "new"})
     assert response.status_code == 200
     assert response.json()["name"] == "new"
+    assert "rules" not in response.json()  # D7: rules is smart-only
     row = (
         await client.app.state.db.query(
             "SELECT created_at, updated_at FROM playlists WHERE id = ?", (pid,)
@@ -251,6 +275,55 @@ async def test_patch_rules_smart_only(client):
 async def test_patch_empty_body_422(client):
     created = client.post("/api/playlists", json={"name": "x"})
     assert client.patch(f"/api/playlists/{created.json()['id']}", json={}).status_code == 422
+
+
+async def test_patch_blank_name_422_no_mutation(client):
+    # D7 error mapping: a bad name is a 422, with no mutation.
+    created = client.post("/api/playlists", json={"name": "old"})
+    pid = created.json()["id"]
+    updated_at = created.json()["updated_at"]
+
+    response = client.patch(f"/api/playlists/{pid}", json={"name": "   "})
+    assert response.status_code == 422
+
+    row = (
+        await client.app.state.db.query(
+            "SELECT name, updated_at FROM playlists WHERE id = ?", (pid,)
+        )
+    )[0]
+    assert row["name"] == "old"
+    assert row["updated_at"] == updated_at
+
+
+async def test_patch_rules_and_blank_name_422_no_rules_persisted(client):
+    # Review round 1, F2: with both operands in one PATCH, the name must be
+    # validated before the first write — the 422 must not commit the rules.
+    smart = client.post(
+        "/api/playlists",
+        json={"name": "S", "is_smart": True, "rules": {"logic": "ALL", "conditions": []}},
+    )
+    pid = smart.json()["id"]
+    rules_before = client.get(f"/api/playlists/{pid}").json()["rules"]
+    updated_at = (
+        await client.app.state.db.query("SELECT updated_at FROM playlists WHERE id = ?", (pid,))
+    )[0]["updated_at"]
+
+    response = client.patch(
+        f"/api/playlists/{pid}",
+        json={
+            "rules": {
+                "logic": "ALL",
+                "conditions": [{"field": "title", "op": "contains", "value": "A"}],
+            },
+            "name": "   ",
+        },
+    )
+    assert response.status_code == 422
+
+    fetched = client.get(f"/api/playlists/{pid}").json()
+    assert fetched["rules"] == rules_before  # the new rules are NOT persisted
+    rows = await client.app.state.db.query("SELECT updated_at FROM playlists WHERE id = ?", (pid,))
+    assert rows[0]["updated_at"] == updated_at  # no re-stamp
 
 
 async def test_patch_foreign_404(client):
@@ -294,3 +367,32 @@ async def test_get_playlists_under_ingress_prefix(client):
     prefixed = client.get("/api/sonduit/api/playlists", headers=INGRESS).json()
     assert bare == prefixed
     assert [p["name"] for p in prefixed] == ["ing"]
+
+
+# ------------------------------------------------------- error-handler scope
+
+
+async def test_telemetry_counter_corruption_still_500s(client):
+    # Review round 1, F1: the playlist surface must not register app-level
+    # ValidationError/ValueError handlers — Starlette dispatches by MRO, so
+    # such handlers rewrite error semantics for every non-playlist route.
+    # Pre-PR-11, a pydantic ValidationError raised inside the telemetry
+    # route (corrupt counters) answers 500, as the canary comment at
+    # app/api/telemetry.py documents.
+    class _CorruptPipeline:
+        counters = {"events_received": 1}  # six of the seven D10 keys missing
+
+    class _DownListener:
+        connected = False
+
+    # Harness canary: the corrupt shape really fails model_validate.
+    with pytest.raises(PydValidationError):
+        TelemetryCounters.model_validate(_CorruptPipeline.counters)
+
+    client.app.state.telemetry = _CorruptPipeline()
+    client.app.state.ha_listener = _DownListener()
+    # The transport keeps its own copy of the flag: an unhandled exception
+    # otherwise re-raises into the test instead of surfacing as a 500.
+    client._transport.raise_server_exceptions = False
+    response = client.get("/api/telemetry")
+    assert response.status_code == 500
