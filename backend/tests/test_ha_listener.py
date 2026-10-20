@@ -48,7 +48,11 @@ async def test_handshake_auth_get_states_subscribe_in_order() -> None:
         listener = _listener(server.uri, recorder)
         await listener.start()
         try:
-            await wait_for(lambda: listener.connected)
+            # Wait for the full handshake to be observable, not just auth_ok:
+            # `connected` flips at auth_ok, before get_states/subscribe_events
+            # are sent, so reading `received[0]` immediately after `connected`
+            # races the bootstrap (intermittent ['auth']-only reads under load).
+            await wait_for(lambda: server.subscribed_count >= 1)
             assert listener.connected is True
             messages = server.received[0]
             assert [m["type"] for m in messages] == ["auth", "get_states", "subscribe_events"]
