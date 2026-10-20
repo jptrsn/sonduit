@@ -252,4 +252,142 @@ ASSUMPTIONS: none new.
 
 DEVIATIONS: none (U1/U2 files untouched).
 
+## Review round 1
+
+Verdict: CHANGES_REQUESTED (2 major, 3 minor, 1 nit). F5 (the phase-report
+header) was already fixed by the orchestrator in `d411959` before this
+round and is not re-addressed. All five remaining findings fixed in
+`c93d789`; none rebutted.
+
+- **F1 (major, fact): fixed (c93d789).** The app-level `ValidationError` /
+  `ValueError` handlers are gone from `register_playlist_error_handlers`;
+  the three specific domain handlers (`PlaylistNotFound` /
+  `PlaylistItemNotFound` / `PlaylistKindError`) are registered app-wide
+  exactly as before (the providers.py pattern). The playlist routes now
+  convert their own validation failures locally (module helpers
+  `_as_request_validation_error` / `_validated` in `app/api/playlists.py`)
+  into `RequestValidationError` — grammar entries are
+  `exc.errors(include_url=False, include_input=True, include_context=False)`
+  (the failing node stays in `input`); repository ValueErrors are
+  `[{"loc": ("body",), "msg": str(exc), "type": "value_error"}]` — and
+  FastAPI's built-in handler serves them with the standard 422 shape.
+  `PlaylistKindError` (a `ValueError` subclass) is explicitly re-raised so
+  its 400 handler keeps owning it. Regression pin:
+  `test_telemetry_counter_corruption_still_500s` — corrupts
+  `app.state.telemetry.counters` to a dict carrying 1 of the 7 D10 keys,
+  canaries that `TelemetryCounters.model_validate` really raises on it,
+  and asserts `GET /api/telemetry` answers **500** (the pre-PR-11
+  behaviour the canary comment at `app/api/telemetry.py:50-52` documents —
+  verified by reading the route: `model_validate(pipeline.counters)`
+  raising is the route's only uncaught-error path, and no base-class
+  handler remains to rewrite it).
+- **F2 (major, fact): fixed (c93d789).** `patch_playlist_route` validates
+  both operands before the first write: `validate_rules(body.rules)`
+  (already present) and `_validate_name(body.name)` (imported from
+  `app.db.playlists`, the finding's prescribed option — the repo's name
+  check) now run before `update_rules` / `rename_playlist`. Pin:
+  `test_patch_rules_and_blank_name_422_no_rules_persisted` — PATCH
+  `{"rules": <valid new rules>, "name": "   "}` → 422, and the subsequent
+  GET returns the OLD rules with `updated_at` byte-identical (no commit,
+  no re-stamp).
+- **F3 (minor, fact): fixed (c93d789, by deletion).** The dead
+  `isinstance(exc, RequestValidationError)` guard and its false comment
+  were removed with the `ValueError` handler; a grep over `backend/`
+  confirms nothing of it remains (no `exception_handler(ValidationError)`,
+  no `exception_handler(ValueError)`, no dead guard, no false comment).
+  The finding's premise verified against the installed fastapi 0.143.0:
+  `RequestValidationError`'s MRO is
+  `RequestValidationError → ValidationException → Exception` — not a
+  `ValueError` — so the guard was indeed unreachable.
+- **F4 (minor, fact): fixed (c93d789).** Added
+  `test_create_smart_without_rules_422_nothing_persisted` (POST
+  `{"name": …, "is_smart": true}` → 422 carrying the repository
+  ValueError entry; `GET /playlists` empty — nothing persisted) and
+  `test_patch_blank_name_422_no_mutation` (PATCH `{"name": "   "}` → 422;
+  DB name and `updated_at` unchanged).
+- **F6 (nit, judgment): fixed (c93d789), with one deviation from the
+  proposed mechanism** (recorded below). Static detail responses now
+  omit the `rules` key entirely; smart detail still carries it. Pins:
+  `test_get_meta_rules_and_track_count` (extended — the static half now
+  asserts `"rules" not in body`) and a new assertion in
+  `test_patch_rename_both_kinds_restamps_updated` (the PATCH detail route
+  serves the same shape).
+
+**F6 mechanism deviation (evidence):** the finding prescribed "in
+`_detail`, return the dict WITHOUT the `rules` key". Verified against
+fastapi 0.143.0: with a `response_model`, `serialize_response` re-validates
+whatever the route returns (dict included) against the response model, so
+a keyless dict serializes back to `"rules": null` (reproduced in
+isolation: both a model instance and a dict without the key answered
+`{"id": 1, "name": "x", "rules": None}`). What achieves the finding's
+goal — the response omits the key for static, `PlaylistDetailOut.rules`
+stays an optional field defaulting to None, and `response_model_exclude_none`
+is NOT used — is `response_model_exclude_unset=True` on the two detail
+routes: `_detail` already leaves `rules` *unset* for static playlists
+(the repository meta carries no `rules` key), so exclude_unset drops it,
+and the shared `_DETAIL_KWARGS` dict keeps GET and PATCH in lockstep. The
+six base fields are always set by the repository meta, so nothing else can
+be excluded.
+
+**ASSUMPTIONS (this round):**
+
+1. Precedence corner case: for a STATIC playlist, a PATCH sending valid
+   `rules` AND an invalid `name` now answers the name 422 (previously the
+   kind 400 fired first, because the kind check lives inside
+   `update_rules`). Both are D7 error types; the finding's prescribed fix
+   (validate the name up front, mutations in the existing
+   rules-then-rename order) entails this ordering; no test pinned the old
+   precedence. The finding's F2 repro case (smart playlist) and every
+   previously pinned case keep their exact status.
+2. `_validate_name` is imported as a private from `app.db.playlists`
+   (the finding's prescribed option); `app/db/playlists.py` is untouched
+   (the unit spec's file-scope guard holds).
+
+**NOT VERIFIED (this round):**
+
+- Container checks — tests-only policy, unchanged.
+- The F1 pin exercises the telemetry route with an injected stub pipeline
+  (the real `TelemetryPipeline.counters` cannot be corrupted without
+  breaking the loop's own invariants). What is pinned is the load-bearing
+  part: `model_validate` raising inside a non-playlist route must answer
+  500, which holds iff no app-level base-class handler exists.
+
+**GATES re-run (fixed tree, before the docs commit):**
+
+```
+$ cd backend && uv run pytest -q
+525 passed, 1 warning in 34.45s
+$ cd backend && uv run ruff check .
+All checks passed!
+$ cd backend && uv run ruff format --check .
+63 files already formatted
+```
+
+(525 = 521 at the branch base + the 4 new tests of this round.)
+
+**OBSERVED additions:**
+
+- `test_create_smart_without_rules_422_nothing_persisted` → 422, detail
+  entry `{"loc": ["body"], "msg": "a smart playlist requires rules",
+  "type": "value_error"}` (the tuple `("body",)` in its JSON wire form),
+  zero playlists persisted.
+- `test_patch_blank_name_422_no_mutation` → 422; the DB row's name is
+  still "old" and `updated_at` byte-identical.
+- `test_patch_rules_and_blank_name_422_no_rules_persisted` → 422; the GET
+  returns the pre-patch rules; `updated_at` byte-identical.
+- `test_telemetry_counter_corruption_still_500s` → `GET /api/telemetry`
+  with a corrupt counters dict answers 500. Negative control:
+  re-registering the pre-fix app-level `ValidationError` handler on a
+  scratch app makes the identical scenario answer 422 — the pin is
+  sensitive to exactly this fix (harness canary in the test:
+  `model_validate` on the corrupt dict really raises).
+- `test_get_meta_rules_and_track_count` (extended) → the static detail
+  carries no `rules` key; the smart detail still carries the parsed rules.
+- All 521 pre-existing tests green, including the D7 422 shapes
+  (`test_create_invalid_rules_422_naming_condition`'s failing-node-in-
+  `input` assertion now flows through the new local conversion), the 400
+  kind errors, the 404s, and FastAPI's own body-validation 422s (the
+  missing-title item test) — per the finding's note,
+  `RequestValidationError` is a different class and keeps the default 422.
+
 
