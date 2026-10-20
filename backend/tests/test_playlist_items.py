@@ -1,4 +1,5 @@
-"""Static item repositories + lazy-insertion trigger (a): unit-02 criteria 5-9.
+"""Static item repositories + lazy-insertion trigger (a): unit-02 criteria
+5-10 (+ the D6 membership re-stamp pin).
 
 The (a) trigger routes every payload through get_or_insert_track (invariant
 2's single write path, invariant 3's once-stamp) and the whole batch through
@@ -172,6 +173,45 @@ async def test_mid_batch_failure_leaves_no_partial_state(db, monkeypatch):
     items = await add_items(db, "alice", meta["id"], [_item("ok")])
     assert [i["provider_item_id"] for i in items] == ["ok"]
     assert await db.scalar("SELECT COUNT(*) FROM tracks") == tracks_before + 1
+
+
+# ---------------------------------------------------------------- D5 (intent)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"provider": "local", "provider_item_id": "x"},
+        _item("x", title="   "),
+        {"provider": "   ", "provider_item_id": "x", "title": "T"},
+        {"provider": "local", "provider_item_id": "   ", "title": "T"},
+        "not-a-dict",
+        _item("x", mb_track_id="mbc-1"),
+    ],
+    ids=[
+        "missing-title",
+        "blank-title",
+        "blank-provider",
+        "blank-provider-item-id",
+        "non-dict",
+        "unknown-mb-track-id",
+    ],
+)
+async def test_invalid_item_payload_rejected_before_any_row(db, item):
+    """D5's payload contract: `title` required, `provider`/`provider_item_id`
+    non-empty, `mb_*` and other unknown keys not accepted — ValueError from
+    both entry points with zero rows written (the add_items contract's
+    "validated before any DB write"). Mirrors
+    test_invalid_rules_rejected_before_any_row for item payloads."""
+    with pytest.raises(ValueError):
+        await create_playlist(db, "alice", "PL", items=[item])
+    assert await db.scalar("SELECT COUNT(*) FROM playlists") == 0
+
+    meta = await create_playlist(db, "alice", "PL")
+    with pytest.raises(ValueError):
+        await add_items(db, "alice", meta["id"], [item])
+    assert await db.scalar("SELECT COUNT(*) FROM tracks") == 0
+    assert await db.scalar("SELECT COUNT(*) FROM playlist_items") == 0
 
 
 # ---------------------------------------------------------------- criterion 8
