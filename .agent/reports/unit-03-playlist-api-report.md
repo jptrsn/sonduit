@@ -1,5 +1,131 @@
 # Phase report — unit-03-playlist-api
 
+UNIT 03 (playlist-api): COMPLETE
+
+All 3 steps committed and pushed (0da23f9, f84faa5, 7cb1b1f) on
+`ai-dlc/playlist-engine/unit-03-playlist-api`; 521 tests pass (489 at
+branch base, +32 this unit); ruff check and ruff format clean.
+
+Verification policy: tests-only — no container (adaptation 4: build steps
+execute in the main session).
+
+## GO/NO-GO CHECK
+
+What it was: the unit's 12 completion criteria (per-user CRUD over HTTP,
+error shapes, no existence leak, item operations incl. the (a) trigger
+end-to-end, computed smart membership, the rule-fields catalog, ingress,
+the two user journeys, quality gates).
+Did you run it: YES
+What you observed: every criterion → the OBSERVED entries that cover it (per
+step, full tables in the Step sections):
+
+| # | Criterion | Covered by (OBSERVED) |
+|---|---|---|
+| 1 | `GET /playlists`: current user only (header + default), ORDER BY name, track_count both kinds | Step 1: `test_list_only_current_user_ordered_by_name`, `test_list_missing_header_resolves_default_user`, `test_list_track_count_both_kinds` |
+| 2 | `POST /playlists`: 201 both kinds (with/without items), smart rules reflected, invalid rules 422 naming the condition, rules-on-static 400, items-on-smart 400, bad name 422 | Step 1: `test_create_static_and_smart_201`, `test_create_smart_reflected_in_get`, `test_create_invalid_rules_422_naming_condition`, `test_create_rules_on_static_400`, `test_create_items_on_smart_400`, `test_create_blank_or_overlong_name_422` |
+| 3 | `GET /{id}`: meta + rules (smart) + track_count; foreign → 404 no leak | Step 1: `test_get_meta_rules_and_track_count`, `test_get_foreign_playlist_404_no_leak` |
+| 4 | `PATCH /{id}`: rename both kinds, rules smart-only (400 otherwise), re-stamp updated_at, created_at unchanged, empty 422, foreign 404 | Step 1: `test_patch_rename_both_kinds_restamps_updated`, `test_patch_rules_smart_only`, `test_patch_empty_body_422`, `test_patch_foreign_404` |
+| 5 | `DELETE /{id}`: 204, memberships gone, tracks survive, second 404 | Step 1: `test_delete_204_cascades_memberships_keeps_tracks` |
+| 6 | `GET items` (static): position order, D7 shape, owner rating | Step 2: `test_get_items_static_shape_order_rating` |
+| 7 | `GET items` (smart): exact set, sort, limit | Step 2: `test_get_items_smart_exact_set_sort_limit` |
+| 8 | `POST items`: trigger (a) end-to-end (track row + membership, UTC stamp, metadata), 200 = updated membership, re-add no-op byte-identical, smart 400, missing title 422 no writes | Step 2: `test_post_items_trigger_a_end_to_end`, `test_post_items_readd_noop_date_added_unchanged`, `test_post_items_on_smart_400`, `test_post_item_missing_title_422_no_writes` |
+| 9 | `DELETE item` 204 dense renumber; `PATCH items` (move) 200 clamped; non-member 404 | Step 2: `test_delete_item_204_renumbers_dense`, `test_move_item_200_renumbers_clamped`, `test_item_ops_non_member_404`, `test_item_ops_foreign_playlist_404` |
+| 10 | `GET /playlists/rule-fields` == `rule_fields_catalog()` verbatim | Step 3: `test_rule_fields_is_the_unit_01_catalog_verbatim`, `test_rule_fields_under_ingress_prefix` |
+| 11 | Ingress parity: `GET /playlists` and `POST items` bare vs prefixed | Step 1: `test_get_playlists_under_ingress_prefix`; Step 2: `test_post_items_under_ingress_prefix` |
+| 12 | Journeys: (i) context-menu instant create; (ii) rule-editor rating-driven membership | Step 3: `test_journey_context_menu_instant_create`, `test_journey_rule_editor_rating_driven_membership` |
+
+## OBSERVED (consolidated; full per-step tables in the Step sections)
+
+- Step 1 (CRUD): D7 routes and shapes over HTTP; user resolution honours
+  X-Remote-User-Id and falls back to the default user; the structured error
+  model — 404 `playlist_not_found` (foreign and non-existent ids identical),
+  400 kind errors with their `error_type`, standard pydantic 422s whose
+  entry carries the failing rule node in `input`; rename re-stamps
+  `updated_at` only; delete cascades memberships but keeps `tracks`.
+- Step 2 (items): the (a) trigger over HTTP — one POST indexes an unindexed
+  track (supplied metadata, fresh UTC stamp, `play_count` 0) and stores the
+  membership in the same batch, returning the updated membership; re-adding
+  leaves `date_added` byte-identical and the metadata untouched; smart
+  playlists reject item operations with `smart_playlist_readonly`; a missing
+  `title` is a 422 with zero DB writes; remove renumbers dense; move clamps;
+  non-members and foreign playlists 404.
+- Step 3 (rule-fields + journeys): `GET /playlists/rule-fields` returns the
+  unit-01 catalog verbatim (asserted for equality against the module
+  constants) and is not shadowed by the `{playlist_id}` route; the
+  context-menu flow creates playlist + memberships + tracks in one POST;
+  the rule-editor flow's smart membership recomputes on each read as ratings
+  move tracks across the threshold.
+
+## NOT VERIFIED
+
+- **Container (docker build / `docker compose up`)** — deferred to the
+  morning per the tests-only device policy (adaptation 1). No unit
+  criterion requires a container; behaviour is fully observed by the suite
+  (TestClient over a temp DB, DB assertions below the HTTP surface).
+- **One flaky full-suite failure (pre-existing, outside this diff)**: a
+  single full-suite run reported 1 failed / 520 passed; 8 subsequent
+  full runs were 521 passed, and the HA-listener tests pass in isolation
+  and on re-run. Matches the flake the PR-10 round-2 reviewer recorded on
+  the U2 tree (`test_ha_listener.py::test_handshake_auth_get_states_subscribe_in_order`,
+  intent-2 websocket handshake timing). Not fixed: intent-2 territory,
+  deliberately out of scope (AGENTS.md: raise, don't silently fix).
+
+## DEVIATIONS
+
+1. **`app/db/__init__.py` re-exports `validate_rules`** — outside the unit's
+   declared file scope; the API needs it to run grammar validation before
+   the kind/ownership path (a bad rule on a foreign playlist must 404, not
+   422). Pure re-export; no behaviour change.
+2. No other deviations; `app/db/playlists.py` and `app/playlists/rules.py`
+   are untouched.
+
+## GATES (orchestrator's final runs)
+
+```
+$ cd backend && uv run pytest -q
+521 passed, 1 warning in 36.34s
+$ cd backend && uv run ruff check .
+All checks passed!
+$ cd backend && uv run ruff format --check .
+63 files already formatted
+```
+
+## ASSUMPTIONS
+
+(Consolidated from the step sections.)
+
+1. `RuleFieldsOut` is not defined as a model: D7 pins the endpoint as
+   `rule_fields_catalog()` *verbatim* and the test asserts equality against
+   the unit-01 constants — a response model would be a second source of
+   truth.
+2. An empty PATCH body (`{}`) is 422 ("provide name and/or rules").
+3. The kind-error 400 `detail` sentences are mapped in the API handler from
+   `error_type` (the repository exception carries the type, not the sentence).
+4. Grammar 422s carry the failing node in each entry's `input` (U1 validates
+   leaves at parse time, so `loc` is `()`); `ctx` is dropped — it embeds a
+   non-serializable `ValueError`.
+
+## BLOCKERS
+
+None.
+
+## UNKNOWN
+
+- None: the single flaky full-suite failure is attributed to the recorded
+  pre-existing HA-listener websocket handshake flake (see NOT VERIFIED);
+  every observed result otherwise follows D6/D7, invariants 7/14, or the
+  U1/U2 contracts.
+
+## Commits
+
+| Step | SHA | Subject |
+|---|---|---|
+| S1 | `0da23f9` | CRUD endpoints (criteria 1–5, ingress) |
+| S2 | `f84faa5` | item endpoints (criteria 6–9, ingress) |
+| S3 | `7cb1b1f` | rule-fields + journeys (criteria 10–12) |
+
+# Phase report — unit-03-playlist-api
+
 ## Step 1 — Playlist CRUD endpoints
 
 Files modified/created:
