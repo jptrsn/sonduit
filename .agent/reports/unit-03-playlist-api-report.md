@@ -64,4 +64,4 @@ ASSUMPTIONS:
 DEVIATIONS: none (U2 files untouched; `app/db/__init__.py` only gained a
 re-export).
 
-Commit: (recorded in the ledger after commit+push.)
+Commit: `0da23f9` (pushed to `origin/ai-dlc/playlist-engine/unit-03-playlist-api`).
