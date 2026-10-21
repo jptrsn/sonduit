@@ -395,6 +395,20 @@ with the final summary naming the blocker. It does not attempt the next unit.
   --frozen` for a reproducible env. node v24.16.0 / npm 11.13.0 on the host
   (re-verified 2026-10-21); `frontend/package-lock.json` is committed from
   U3 onward — `npm ci`, never `npm install`.
+- **Gate hang triage (observed 2026-10-21):** a gate command that produces
+  **no output** for > 2 minutes is a stall, not a slow suite (the backend
+  suite is ~35 s, and uv's "Waiting for lock" / download progress goes to
+  stderr, which is invisible behind a pipe — run gates with output
+  visible). Observed root-cause class: a host-wide network blip overlapping
+  another uv process on the host (each opencode session's `uvx` MCP wrapper
+  keeps `~/.cache/uv/.lock` open; with the network down, its index lookups
+  retry for a long time). Triage, in order: (1) `lsof ~/.cache/uv/.lock`
+  for other sessions' uv/uvx processes; (2) probe the network
+  (`curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://pypi.org/simple/`);
+  (3) re-run the affected gate bypassing uv — backend trio: `cd backend &&
+  .venv/bin/python -m pytest -q` (same interpreter and packages, no uv env
+  check or lock) — a venv-direct run is valid gate evidence; record it as
+  such in the ledger. Do not kill other sessions' uvx/MCP processes.
 - **No live services — none needed this run.** The SPA (U3–U6) talks only
   to sonduit's own API; e2e runs a **standalone mock MA**
   (`backend/tests/mock_ma_server.py`, built in U3 — a small ASGI server
