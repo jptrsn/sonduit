@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-20)
+## Next up (updated 2026-10-21)
 
 Intent 3 `playlist-engine` is **done**: U1/U2/U3 merged as PRs #9/#10/#11
 (2026-10-20; U1 `2e40b5b`, U2 `2d736f2`, U3 `f637a51`). The run started
@@ -46,9 +46,19 @@ table, providers tree, search), U5 `unit-05-library-playlists`
 (library, stars, static playlists, context menus), U6
 `unit-06-smart-rule-editor` (TDD; catalog-driven modal). Elaboration
 report: `.agent/reports/ingress-ui-elaboration-report.md`. The
-pipeline's Run configuration (`.agent/overnight-pipeline.md` — currently
-the completed playlist-engine one) is re-instantiated in a separate
-session from the intent's "Pipeline re-instantiation notes".
+pipeline's Run configuration (`.agent/overnight-pipeline.md`) was
+**re-instantiated 2026-10-21** (commit `fc082e6`, from the intent's
+"Pipeline re-instantiation notes"): the six-unit strict chain (U1–U2
+backend, U3–U6 frontend, U6 TDD), the seven gates with per-unit
+applicability (U1–U2 the backend trio; U3–U6 all seven, and CI gains the
+`frontend`/`e2e` jobs in U3), fresh ledger
+`.agent/reports/overnight-ledger-ingress-ui.md` (gitignored), and the
+frontend review-grounding libraries pre-indexed in docs-mcp
+(`@mui/material@7.3.11`, `@tanstack/react-virtual@3.14.21`,
+`react-router-dom@7.18.4`, `vite@6.4.4`; vitest@3.2.4 and
+playwright@1.56.1 already matched the D9 pins). **The run is ready to
+start: paste the Kickoff message in `.agent/overnight-pipeline.md` as the
+entire first message of a fresh session.**
 
 ## Prior runs
 
@@ -83,7 +93,7 @@ already exist from intent 1 (schema v2), verified during elaboration.
 | 1 | `backend-foundation` | FastAPI scaffold, HA app packaging, SQLite WAL schema, MA provider abstraction, provider config | **done** (PRs #1–#5 merged, 2026-10-13/14) |
 | 2 | `lazy-indexing-telemetry` | HA playback event listener, metrics pipeline, lazy-insertion routine | **done** (PRs #6–#8 merged, 2026-10-16) |
 | 3 | `playlist-engine` | Static playlist CRUD + smart playlist JSON→SQL rule compiler | **done** (PRs #9–#11 merged, 2026-10-20) |
-| 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | queued |
+| 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **ready** (elaborated 2026-10-20; run re-instantiated 2026-10-21 — kickoff pending) |
 | 5 | `playback-plan-api` | Provider-agnostic playback plan + stream URL resolution, quality/source preferences | queued |
 | 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
 | 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | queued |

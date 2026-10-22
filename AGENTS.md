@@ -13,9 +13,10 @@ Sonduit is a containerized Home Assistant App (sidecar service): a media
 metadata, smart-playlist, and offline-sync engine in front of Music Assistant.
 Playback and output are handled entirely by Music Assistant and HA media
 player entities — sonduit only owns metadata, playlists, and sync. Backend:
-FastAPI + aiosqlite (WAL) + Pydantic v2, uv-managed, in `backend/`. Frontend
-(later intent): React + Vite + MUI SPA served by FastAPI under the Ingress
-path. Mobile clients are separate, non-interdependent projects.
+FastAPI + aiosqlite (WAL) + Pydantic v2, uv-managed, in `backend/`. Frontend:
+React + Vite + MUI SPA served by FastAPI under the Ingress path — intent 4
+`ingress-ui`, in progress; `frontend/` does not exist until that run's U3
+lands. Mobile clients are separate, non-interdependent projects.
 
 ## Read these, in this order
 
@@ -67,6 +68,10 @@ silently change it.
 - `cd backend && uv run pytest -q` → passes
 - `cd backend && uv run ruff check .` → clean
 - `cd backend && uv run ruff format --check .` → clean
+- Once `frontend/` exists (intent 4's U3 onward), frontend changes also run
+  the frontend gates — `cd frontend && npm run test:unit` / `npm run lint`
+  / `npm run build` / `npm run test:e2e` — as defined in the active intent's
+  `quality_gates` frontmatter (`.ai-dlc/<intent>/intent.md`).
 - The behaviour you changed was **observed** — in this repo, via the test
   suite (mocked Music Assistant, FastAPI `TestClient`). If a completion
   criterion requires a container (docker build / `docker compose up`), that
@@ -103,6 +108,10 @@ the code without saying so.
   manual verification, it holds the user's real, curated library: **read
   freely, never modify** (no deletes, no edits). Induce failure cases from
   sonduit's side instead.
+- **Host toolchain**: `uv` (backend, Python 3.12) and node 24 / npm
+  (frontend, from intent 4's U3). `backend/uv.lock` and
+  `frontend/package-lock.json` are committed — use `uv sync --frozen` and
+  `npm ci`, never `npm install`.
 
 ## Three traps that are worth paying for up front
 
