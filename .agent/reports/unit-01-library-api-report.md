@@ -2,13 +2,12 @@
 
 UNIT 01 (library-api): COMPLETE
 
-Built on `ai-dlc/ingress-ui/unit-01-library-api` (main `b5dbd27`). Changes
-are **uncommitted in the working tree** (interactive run; AGENTS.md — no
-commit/push without being asked): `backend/app/api/tracks.py` (new),
-`backend/tests/test_tracks_api.py` (new, 16 tests), `backend/app/main.py`
-(router include + handler registration), unit spec frontmatter.
-541 tests pass (525 at branch base, +16 this unit); ruff check and ruff
-format clean.
+Built on `ai-dlc/ingress-ui/unit-01-library-api` (main `b5dbd27`),
+committed as `4e0c38d` (PR #12; committed only after the user asked):
+`backend/app/api/tracks.py` (new), `backend/tests/test_tracks_api.py` (new,
+16 tests), `backend/app/main.py` (router include + handler registration),
+unit spec frontmatter. 541 tests pass (525 at branch base, +16 this unit);
+ruff check and ruff format clean.
 
 Verification policy: tests-only. This unit has no container criterion and
 makes no MA calls (unit spec "Scope"); nothing here needed docs-mcp's
@@ -131,3 +130,44 @@ uv run ruff format --check .:
 ## UNKNOWN — behaviour you could not explain
 
 - none
+
+## Review round 1
+
+Independent sub-agent review (review-only), commit `4e0c38d`, all six axes.
+Verdict: APPROVE — no blocker/major findings.
+
+- FINDING F1 (minor, `app/api/tracks.py:107` — route-local `except
+  LookupError` is wider than its intent; a future KeyError/IndexError in
+  `set_user_rating`'s chain would be mislabeled 404 `track_not_found`):
+  rebutted-as-of-today / recorded — the conversion shape is spec-mandated;
+  the reviewer traced the only reachable `LookupError` raiser to
+  `repositories._require_track` (ValueError/sqlite3 paths raise
+  non-LookupError types). Suggested future hardening: repository-specific
+  exception. No change in this PR.
+- FINDING F2 (minor, report header claimed "uncommitted in the working
+  tree" — stale after commit `4e0c38d`): fixed (this commit).
+- FINDING F3 (nit, `TrackOut(**row)` drops `mb_*` via pydantic
+  `extra="ignore"`): no change — D4 key set pinned by
+  `test_get_tracks_default_page_and_total`, drift fails loudly.
+- FINDING F4 (nit, criterion-8 bare/prefixed PUTs use different ids, so
+  PUT equality is status/shape/semantics not a literal body match; GET is
+  byte-equal): no change.
+- FINDING F5 (minor, pre-existing outside the diff — tests use
+  `client.app.state.db` from the pytest loop while the TestClient portal
+  loop runs handlers; safe today because aiosqlite resolves futures on the
+  caller's loop, latent only on the `transaction()` re-entrancy check under
+  concurrent writes, unreachable with serial TestClient): pre-existing
+  pattern of every prior API test; noted for the data layer, not a defect
+  of this PR.
+- FINDING F6 (nit, no API-level test for `offset` beyond `total`): no
+  change — not a unit criterion; repo-level coverage exists
+  (`tests/test_repo_list_tracks.py`).
+- Invariant-23 verification (reviewer's own): `TrackNotFound` has no
+  subclasses anywhere; `PlaylistNotFound`/`PlaylistItemNotFound` are
+  LookupError siblings with their own handlers; no `LookupError` handler
+  registered; every other route-raised class enumerated as non-LookupError.
+- GATES re-run tails: `541 passed, 1 warning in 33.94s` (pre-existing
+  StarletteDeprecationWarning) / `All checks passed!` /
+  `65 files already formatted`.
+- OBSERVED additions (if behaviour changed): none — no behaviour change
+  since the initial report.
