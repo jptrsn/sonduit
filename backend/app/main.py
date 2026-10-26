@@ -17,6 +17,8 @@ from app.api.playlists import router as playlists_router
 from app.api.providers import register_scope_error_handlers
 from app.api.providers import router as providers_router
 from app.api.telemetry import router as telemetry_router
+from app.api.tracks import register_track_error_handlers
+from app.api.tracks import router as tracks_router
 from app.db.database import Database, resolve_db_path
 from app.ha.config import HAConfig
 from app.ha.listener import HAEventListener
@@ -104,6 +106,7 @@ def create_app(
     register_ma_error_handlers(application)
     register_playlist_error_handlers(application)
     register_scope_error_handlers(application)
+    register_track_error_handlers(application)
 
     @application.middleware("http")
     async def resolve_ingress_path(
@@ -122,6 +125,7 @@ def create_app(
     application.include_router(playlists_router, prefix="/api")
     application.include_router(providers_router, prefix="/api")
     application.include_router(telemetry_router, prefix="/api")
+    application.include_router(tracks_router, prefix="/api")
     if STATIC_DIR.is_dir():
         application.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
