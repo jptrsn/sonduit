@@ -294,3 +294,31 @@ green). Two new findings.
 - GATES re-run tails: `549 passed, 1 warning in 34.63s` (pre-existing
   StarletteDeprecationWarning) / `All checks passed!` /
   `66 files already formatted`.
+
+## Review round 4
+
+Independent sub-agent review (review-only), head `bf63f31`, all eight
+dimensions, docs-mcp grounded. Verdict: approve-with-nits — round-3 H1/H2
+fixes verified by independent reproduction; no masking (guard removed in a
+scratch copy → the exact H1 2-failure repro returns); mutation controls
+(env-ignored, dist-ignored, scrub-neutered, order-flipped) all bite;
+state matrix reproduced independently (clean `8 passed`, un-built
+`frontend/` `8 passed`, built `5 passed, 3 skipped` real index
+sha256-intact, stale empty dist `3 passed, 5 skipped`); body claims
+verified; gates re-run green by the reviewer.
+
+- FINDING J1 (nit, judgment, `tests/test_spa_serving.py` — the pin's
+  built-state branch additionally depends on a real build's `index.html`
+  containing "Sonduit" (via the nested `test_ingress_path.py` content
+  asserts); a U3 title change would fail the pin with a scrub-intact run):
+  no change this PR — optional per the reviewer; the "Sonduit"-title
+  requirement is already pinned by intent D2 ("the SPA's `index.html`
+  keeps the 'Sonduit' title"), and F5's stderr capture makes the
+  signature distinguishable (200-missing-string vs the scrub's 404).
+  Carried as a U3 watch item.
+- GATES re-run tails: `549 passed, 1 warning in 34.45s` (pre-existing
+  StarletteDeprecationWarning) / `All checks passed!` /
+  `66 files already formatted`.
+
+Merge: approved by the maintainer on the round-4 approve-with-nits
+verdict.
