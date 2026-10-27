@@ -187,3 +187,45 @@ user-directed deviation for the PR, made together with its regression pin.
   `66 files already formatted`.
 - DEVIATIONS item 2 above stands as the original state; this section
   supersedes it (the conftest scrub is now part of the PR diff).
+
+## Review round 1
+
+Independent sub-agent review (review-only), commits `9ced066` + `e3c8935`,
+all eight code-review-guide dimensions, docs-mcp grounded.
+Verdict: request-changes — 1 major, 2 minor, 2 nit.
+
+- FINDING F1 (major, fact, `tests/test_spa_serving.py` — incomplete
+  un-built-state discipline: (a) the final `assert not (REPO_ROOT /
+  "frontend").exists()` fired even when `frontend/` pre-existed (the U3
+  checkout shape); (b) `test_blank_or_missing_env_override_falls_through`
+  asserted the placeholder fallback with no skip guard — reviewer
+  reproduced both red on sandbox states): fixed (this commit). (a) is now
+  conditional on `created_frontend`; (b) carries the same skip guard as the
+  other fallback tests. Verified on this checkout in the reviewer's two
+  states: `frontend/` exists without `dist` → `7 passed`; `frontend/dist`
+  built → `4 passed, 3 skipped`; clean tree → `7 passed` (tree left clean).
+- FINDING F2 (minor, judgment, `app/main.py` — no record of which static
+  dir won; empty-but-valid dir 404s `/` silently): fixed —
+  `logger.info("serving static from %s", static_dir)` at the mount site.
+- FINDING F3 (minor, fact — `conftest.py` is outside criterion 5's diff
+  scope): accepted-and-recorded, no change — reviewer independently
+  re-grounded the autouse-before-`client` ordering (pytest docs), the
+  `monkeypatch.delenv` restoration, and the pin's non-vacuity (neutering
+  the scrub → pin fails, leak reproduces verbatim).
+- FINDING F4 (nit, judgment, `app/main.py:57-58` — blank-check used the
+  stripped value but `Path(override)` the unstripped, so a padded path
+  silently fell through): fixed — the env value is stripped once; covered
+  by a padded-override assertion in `test_env_override_serves_its_index`
+  (resolves to the dir and serves it).
+- FINDING F5 (nit, fact, `tests/test_spa_serving.py:197` — pin failure
+  message dropped stderr): fixed — `(result.stdout + result.stderr)
+  [-2000:]`.
+- GATES re-run tails: `548 passed, 1 warning in 34.74s` (pre-existing
+  StarletteDeprecationWarning) / `All checks passed!` /
+  `66 files already formatted`. (Reviewer's own gate run: same results.)
+- OBSERVED additions: the state matrix above (created/removed in a
+  controlled pass); padded `SONDUIT_STATIC_DIR` → resolver returns the dir
+  and `/` serves it (new assertions in `test_env_override_serves_its_index`).
+- DEVIATIONS addition: the initial report's "Two serving tests skip…"
+  undercounted — three tests embed the un-built assumption; the corrected
+  count is the `4 passed, 3 skipped` state-2 run above.

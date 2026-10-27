@@ -68,6 +68,14 @@ def test_env_override_serves_its_index(tmp_path, monkeypatch):
         assert "ENV-MARKER" in response.text
         assert PLACEHOLDER_MARKER not in response.text
 
+    # Review round 1 (F4): a padded value (e.g. hand-edited into the HA
+    # app options) keeps the operator's evident intent instead of silently
+    # falling through to the placeholder.
+    monkeypatch.setenv("SONDUIT_STATIC_DIR", f"   {static}   ")
+    assert resolve_static_dir() == static
+    with _spa_client(tmp_path) as client:
+        assert client.get("/").status_code == 200
+
 
 def test_env_override_relative_path_resolves_against_cwd(tmp_path, monkeypatch):
     monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
@@ -83,6 +91,10 @@ def test_env_override_relative_path_resolves_against_cwd(tmp_path, monkeypatch):
 
 
 def test_blank_or_missing_env_override_falls_through(tmp_path, monkeypatch):
+    monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
+    if (REPO_ROOT / "frontend" / "dist").exists():
+        # Fallback-to-placeholder assertions need the un-built state too.
+        pytest.skip("a real frontend/dist build exists; this test needs the un-built state")
     monkeypatch.setenv("SONDUIT_STATIC_DIR", "   ")
     assert resolve_static_dir() == STATIC_DIR
 
@@ -124,11 +136,14 @@ def test_repo_root_frontend_dist_preferred_over_placeholder(tmp_path, monkeypatc
                 assert "ENV-WINS-MARKER" in second.text
                 assert "DIST-MARKER" not in second.text
     finally:
-        # Leave the tree exactly as found (frontend/ stays absent in U2).
+        # Leave the tree exactly as found (frontend/ stays absent in U2;
+        # from U3 on it may pre-exist un-built, which the test must not
+        # claim to have removed).
         shutil.rmtree(dist, ignore_errors=True)
         if created_frontend:
             (REPO_ROOT / "frontend").rmdir()
-    assert not (REPO_ROOT / "frontend").exists()
+    if created_frontend:
+        assert not (REPO_ROOT / "frontend").exists()
 
 
 def test_placeholder_served_when_no_build_present(tmp_path, monkeypatch):
@@ -194,4 +209,4 @@ def test_host_exported_static_dir_cannot_break_the_panel(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, result.stdout[-2000:]
+    assert result.returncode == 0, (result.stdout + result.stderr)[-2000:]

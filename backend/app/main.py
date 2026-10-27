@@ -53,8 +53,8 @@ def resolve_static_dir() -> Path:
     image, where the unit-03 Dockerfile stage will copy the build to
     ``/app/frontend/dist``.
     """
-    override = os.environ.get("SONDUIT_STATIC_DIR", "")
-    if override.strip():
+    override = os.environ.get("SONDUIT_STATIC_DIR", "").strip()
+    if override:
         candidate = Path(override)
         if candidate.is_dir():
             return candidate
@@ -150,6 +150,9 @@ def create_app(
     application.include_router(tracks_router, prefix="/api")
     static_dir = resolve_static_dir()
     if static_dir.is_dir():
+        # "Which dir won" must be answerable from container logs (an
+        # empty-but-valid dir otherwise 404s / with no diagnostic).
+        logger.info("serving static from %s", static_dir)
         application.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
 
     return application
