@@ -145,6 +145,11 @@ def test_env_override_wins_over_repo_root_frontend_dist(tmp_path, monkeypatch):
     monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
     frontend = REPO_ROOT / "frontend"
     dist = frontend / "dist"
+    if dist.exists() and not (dist / "index.html").is_file():
+        # Review round 3 (H1): a stale/empty dist (e.g. an interrupted
+        # build) is legitimately preferred by D2 but cannot serve a panel,
+        # so this test's serving claim cannot hold in that state.
+        pytest.skip("frontend/dist exists but cannot serve a panel (stale build?)")
     created_frontend = not frontend.exists()
     created_dist = not dist.exists()
     try:
@@ -233,6 +238,12 @@ def test_host_exported_static_dir_cannot_break_the_panel(tmp_path):
     directory without an index.html — which the unscrubbed resolver serves as
     a 404 and fails those tests (observed before the conftest scrub was
     added)."""
+    dist = REPO_ROOT / "frontend" / "dist"
+    if dist.exists() and not (dist / "index.html").is_file():
+        # Review round 3 (H1): the nested panel tests would 404 on the
+        # stale dist for reasons unrelated to the scrub — and their output
+        # is the scrub-regression signature; skip rather than misattribute.
+        pytest.skip("frontend/dist exists but cannot serve a panel (stale build?)")
     override = tmp_path / "host-exported-static"  # exists, no index.html
     override.mkdir()
     try:

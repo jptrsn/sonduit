@@ -263,3 +263,34 @@ built; pin non-vacuity re-verified; gates re-run green by the reviewer).
   built `frontend/dist` → `5 passed, 3 skipped` with the new precedence
   test running and the real `index.html` verified intact afterwards;
   clean tree → `8 passed`.
+
+## Review round 3
+
+Independent sub-agent review (review-only), head `0fa36c0`, all eight
+dimensions, docs-mcp grounded. Verdict: approve-with-nits — rounds 1–2
+fix claims all re-verified, not rubber-stamped (real-build sha256-identical
+after the always-on test; pin non-vacuity re-confirmed; gates re-run
+green). Two new findings.
+
+- FINDING H1 (minor, fact, `tests/test_spa_serving.py` — a stale/empty
+  `frontend/dist` (exists, no `index.html`, e.g. interrupted build) turned
+  both state-agnostic tests red: the always-on precedence test asserts
+  `200` on `/` while D2 legitimately prefers the unservable dist → 404
+  (starlette `get_response`, indexed docs), and the pin's nested output
+  then reproduced the scrub-regression signature verbatim — a
+  misattribution trap): fixed (this commit) — shared skip guard at the top
+  of `test_env_override_wins_over_repo_root_frontend_dist` and
+  `test_host_exported_static_dir_cannot_break_the_panel`:
+  `dist.exists() and not (dist / "index.html").is_file()` → skip.
+  State matrix re-run on this checkout (controlled create/remove, tree
+  left clean): clean → `8 passed`; `frontend/` pre-existing → `8 passed`;
+  built dist → `5 passed, 3 skipped` (real dist intact); stale empty dist
+  → `3 passed, 5 skipped` (was `2 failed, 3 passed, 3 skipped` — the
+  reviewer's repro).
+- FINDING H2 (nit, fact — PR body stale at head: "7 tests", "548 passed",
+  "Two serving tests skip"): fixed (this commit) — body refreshed via
+  `gh pr edit` (8 tests / 549 passed / guard counts as observed, review
+  history recorded).
+- GATES re-run tails: `549 passed, 1 warning in 34.63s` (pre-existing
+  StarletteDeprecationWarning) / `All checks passed!` /
+  `66 files already formatted`.
