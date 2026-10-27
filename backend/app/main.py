@@ -1,6 +1,7 @@
 """Sonduit FastAPI application factory and Ingress path handling."""
 
 import logging
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -40,6 +41,27 @@ def normalize_ingress_path(raw: str) -> str:
     if not path.startswith("/"):
         path = f"/{path}"
     return path.rstrip("/")
+
+
+def resolve_static_dir() -> Path:
+    """Resolve the directory the ``/`` StaticFiles mount serves (intent D2).
+
+    Order: ``SONDUIT_STATIC_DIR`` (non-blank) → that path if it is a
+    directory; else ``<repo-root>/frontend/dist`` (the built SPA) if it
+    exists; else the committed ``backend/app/static`` placeholder. The repo
+    root is ``Path(__file__).resolve().parents[2]`` — ``/app`` inside the
+    image, where the unit-03 Dockerfile stage will copy the build to
+    ``/app/frontend/dist``.
+    """
+    override = os.environ.get("SONDUIT_STATIC_DIR", "").strip()
+    if override:
+        candidate = Path(override)
+        if candidate.is_dir():
+            return candidate
+    built = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if built.is_dir():
+        return built
+    return STATIC_DIR
 
 
 def create_app(
@@ -126,7 +148,11 @@ def create_app(
     application.include_router(providers_router, prefix="/api")
     application.include_router(telemetry_router, prefix="/api")
     application.include_router(tracks_router, prefix="/api")
-    if STATIC_DIR.is_dir():
-        application.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+    static_dir = resolve_static_dir()
+    if static_dir.is_dir():
+        # "Which dir won" must be answerable from container logs (an
+        # empty-but-valid dir otherwise 404s / with no diagnostic).
+        logger.info("serving static from %s", static_dir)
+        application.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
 
     return application

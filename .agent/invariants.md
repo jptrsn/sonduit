@@ -33,6 +33,7 @@ surface it, do not silently pick a side.
 | 21 | HA event transport: `app/ha/` is the sole HA WebSocket client (websockets asyncio API); D8 config resolution; `old_state is None` is the bootstrap/seed marker | architecture |
 | 22 | A failed HA WS command (`success: false`) ends the session (→ reconnect with backoff); never a connected-but-unsubscribed session | architecture |
 | 23 | App-level exception handlers are registered for specific exception classes only, never base classes (the providers.py pattern); the playlist D7 422 contract is enforced by router-local conversion | architecture |
+| 24 | Static dir resolved once per app: `SONDUIT_STATIC_DIR` → `<repo-root>/frontend/dist` → `backend/app/static` | architecture |
 
 ## Data layer
 
@@ -286,3 +287,22 @@ semantics. (FastAPI 0.143's `RequestValidationError` inherits
 `ValidationException`, not `ValueError` — a base-class `ValueError`
 handler never saw it, which is how the shipped code's `isinstance` guard
 went dead.)
+
+**24. The static dir is resolved once per app by `app.main.resolve_static_dir()`
+(intent 4 D2): `SONDUIT_STATIC_DIR` env (non-blank) → that path if it is a
+directory (absolute or CWD-relative) → `<repo-root>/frontend/dist` where root
+is `Path(__file__).resolve().parents[2]` (`/app` inside the image) →
+`backend/app/static` (the committed placeholder). `create_app` mounts
+`StaticFiles(html=True)` at `/` on the resolved dir behind the existing
+`is_dir()` guard; the Ingress middleware and mount mechanics are untouched,
+so invariants 10/14 hold for the SPA by construction.**
+WHY: intent 4 D2 — the same mounted directory must be *the Vite build output*
+in dev/image (where `frontend/dist` exists, including the U3 Dockerfile
+stage's `/app/frontend/dist` copy) and *the stub* in un-built checkouts,
+with zero new API surface and no per-deploy configuration; the env override
+is the escape hatch for any other location, and a non-directory value must
+fall through rather than 404 the panel. The order is the contract: swapping
+steps 2/3 would serve a stale build over an operator's explicit override,
+and dropping the fallback would 404 `/` on every un-built checkout (the
+`tests/test_spa_serving.py` resolution + D1-parity matrix pins all three
+steps and both Ingress serving shapes).

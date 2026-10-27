@@ -7,6 +7,8 @@ from tests.ma_fixtures import MockMA
 
 _HA_ENV_VARS = ("HA_WS_URL", "HA_BASE_URL", "SUPERVISOR_TOKEN", "HA_ACCESS_TOKEN")
 
+_STATIC_ENV_VARS = ("SONDUIT_STATIC_DIR",)
+
 
 @pytest.fixture(autouse=True)
 def _ha_env_scrubbed(monkeypatch):
@@ -17,6 +19,20 @@ def _ha_env_scrubbed(monkeypatch):
     need a specific value monkeypatch it in the test body, after this
     fixture runs."""
     for name in _HA_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _static_env_scrubbed(monkeypatch):
+    """Keep the suite hermetic (unit-02 report finding): resolve_static_dir()
+    reads SONDUIT_STATIC_DIR (intent D2), so a value exported on the dev host
+    would silently point every client-fixture static test at that dir instead
+    of the committed placeholder — the same leak class _ha_env_scrubbed closes
+    (review PR 8, F1). Autouse fixtures run before the client fixture that
+    builds the app; tests that need a value monkeypatch it in the test body,
+    after this fixture runs. Pinned by
+    test_spa_serving.py::test_host_exported_static_dir_cannot_break_the_panel."""
+    for name in _STATIC_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
 
 
