@@ -1,0 +1,147 @@
+# Phase report — unit-02-spa-serving
+
+UNIT 02 (spa-serving): COMPLETE
+
+Built on `ai-dlc/ingress-ui/unit-02-spa-serving` (main `a9df788`), uncommitted
+in the working tree: `backend/app/main.py` (`resolve_static_dir()` + its use at
+the mount site), `backend/tests/test_spa_serving.py` (new, 6 tests), unit spec
+frontmatter, one appended invariant. 547 tests pass (541 at branch base, +6
+this unit); ruff check and ruff format clean.
+
+Verification policy: tests-only. No container criterion in this unit (the
+Dockerfile node stage is unit-03's, per the unit spec); no MA calls, so
+docs-mcp `music-assistant` grounding was not needed. The one external fact
+this unit leans on — `StaticFiles(html=True)` serves `index.html` for
+directory URLs and file bytes directly, 404 otherwise — was checked against
+the indexed **fastapi** docs (docs-mcp `reference/staticfiles` source) before
+writing the parity tests, then observed live below.
+
+## GO/NO-GO CHECK
+
+What it was: the unit's 6 completion criteria (D2 resolution order incl. the
+tree-left-clean requirement, D1 served-artifact duality at the static layer,
+the unmodified `test_ingress_path.py` static tests, diff scope, quality gates)
+— all observable through `TestClient` + temp dirs, the observation devices
+AGENTS.md names for this repo.
+Did you run it: YES
+What you observed: every criterion → the OBSERVED entries that cover it:
+
+| # | Criterion | Covered by (OBSERVED) |
+|---|---|---|
+| 1 | Resolution order (env marker served; temp repo-root `frontend/dist` beats placeholder; absent → placeholder "Sonduit" content; tree left clean) | `test_env_override_serves_its_index`, `test_env_override_relative_path_resolves_against_cwd`, `test_blank_or_missing_env_override_falls_through`, `test_repo_root_frontend_dist_preferred_over_placeholder`, `test_placeholder_served_when_no_build_present` |
+| 2 | SPA shape identical in all serving shapes (bare, production-shape header, `/assets/…` bare, `/api/sonduit/assets/…` + header prefix-stripped; known-absent negative) | `test_spa_shape_serves_identically_in_all_ingress_shapes` |
+| 3 | `test_ingress_path.py` static-panel tests pass unmodified | observed in the full-suite run (file untouched; `git diff` shows only `app/main.py` + the new test file) |
+| 4 | Middleware unchanged: diff to `app/main.py` touches only static-dir resolution and its use | diff inspection (below); criterion-2 known-present/known-absent tests are the harness evidence |
+| 5 | No route/middleware/Dockerfile/config change: diff scoped to `app/main.py` (static dir only) + new test file | `git diff --stat` (below) |
+| 6 | Quality gates | GATES section |
+
+## OBSERVED — actions you took and results you saw (tests, TestClient)
+
+- `SONDUIT_STATIC_DIR` set to a temp dir whose `index.html` carries
+  `ENV-MARKER` → `GET /` returned 200 with `ENV-MARKER` and without the
+  placeholder's "Scaffold shell" marker, and `resolve_static_dir()` returned
+  exactly that temp dir (`test_env_override_serves_its_index`).
+- Same override with a CWD-relative value (`rel-spa` under a monkeypatched
+  `chdir`) → `resolve_static_dir()` returned `Path("rel-spa")` and
+  `GET /` served `REL-MARKER` — the env path resolves CWD-relative per the
+  unit spec (`test_env_override_relative_path_resolves_against_cwd`).
+- `SONDUIT_STATIC_DIR` blank (`"   "`) → resolver returned `STATIC_DIR`
+  (the placeholder); a non-blank value pointing at a nonexistent dir → same
+  fallback, and `GET /` returned 200 containing "Scaffold shell" — the
+  placeholder's own committed content answers, the known-present control for
+  the fallback claim (`test_blank_or_missing_env_override_falls_through`).
+- Created `<repo-root>/frontend/dist` (the real repo root; created in the
+  test, removed in a `finally` incl. the `frontend/` parent when the test
+  created it) with `index.html` carrying `DIST-MARKER` → `GET /` returned
+  200 with `DIST-MARKER` and **without** "Scaffold shell" (the D2
+  `index.html` keeps the "Sonduit" title, so the title alone cannot
+  distinguish build from placeholder); with the same `frontend/dist` on disk
+  **plus** an env override, the env dir's `ENV-WINS-MARKER` was served and
+  `DIST-MARKER` was not — full D2 precedence order observed
+  (`test_repo_root_frontend_dist_preferred_over_placeholder`).
+- After that test, the post-`finally` assert `not (REPO_ROOT/"frontend").exists()`
+  passed, and a host-side `ls` showed `frontend/` absent; `git status --short`
+  listed only `M backend/app/main.py` + the new test file — the tree is left
+  clean (`test_repo_root_frontend_dist_preferred_over_placeholder` + GATES).
+- Neither env nor `frontend/dist` → `GET /` returned 200 with "Sonduit" and
+  "Scaffold shell" — byte-for-byte the old behaviour when no build exists
+  (`test_placeholder_served_when_no_build_present`).
+- A `base: './'`-shaped build in a temp dir (index.html containing "Sonduit",
+  a `./assets/index-test.js` reference, and a matching `assets/` file):
+  `GET /` 200 carrying the `./assets/index-test.js` reference; `GET /` with
+  `X-Ingress-Path: /api/sonduit` (prefix not matching the path — the
+  production shape) returned the **identical body** (`production.text ==
+  bare.text`); `GET /assets/index-test.js` bare and
+  `GET /api/sonduit/assets/index-test.js` with the header (prefix-stripped)
+  both returned the exact asset bytes (`text == SPA_JS`); the same prefixed
+  asset path **without** the header returned 404 — the known-absent half of
+  the duality claim, with the bare-asset 200 as its known-present control in
+  the same test (`test_spa_shape_serves_identically_in_all_ingress_shapes`).
+- `tests/test_ingress_path.py` ran **unmodified** (6 tests, all pass, incl.
+  `test_static_panel_under_ingress_prefix_is_served` and
+  `test_static_panel_at_bare_root_is_served` on the placeholder path)
+  — full-suite run.
+- Negative-control (the AGENTS.md two-claim trap, done at the harness level):
+  mutating `resolve_static_dir()` to ignore the env override → 4 failed /
+  2 passed; mutating it to ignore `frontend/dist` → 1 failed / 5 passed;
+  original restored, 6/6 pass again. The tests can see the behaviours they
+  claim absent.
+- Diff scope (criteria 4–5): `git diff` shows `app/main.py` +25/−2 —
+  `import os`, the new `resolve_static_dir()` def, and the mount site
+  (`static_dir = resolve_static_dir()` with the `is_dir()` guard kept);
+  `normalize_ingress_path`, the `resolve_ingress_path` middleware, all router
+  includes, and the `StaticFiles(..., html=True)` mount call are untouched;
+  the only other change is the new test file. `app/api/`, `app/db/`,
+  `app/playlists/`, `app/Dockerfile`, `app/config.yaml`, `frontend/` — no diff.
+- StaticFiles `html=True` semantics (directory URL → `index.html`, file →
+  bytes, miss → 404) confirmed against the docs-mcp indexed
+  `fastapi` `reference/staticfiles` source (`get_response`) before the parity
+  tests were written.
+
+## NOT VERIFIED — implemented but not exercised, and why
+
+- The unit-03 Dockerfile stage copying a real Vite build to
+  `/app/frontend/dist`: out of this unit's scope (unit spec); container
+  checks are manual (human) work (tests-only device policy). The
+  `/app/backend/app/main.py` → `parents[2]` = `/app` claim in the resolver's
+  docstring is reasoned from the documented image layout, not exercised in a
+  container here.
+- A real `npm run build` `frontend/dist` being served: no `frontend/` exists
+  until U3; tests build SPA-shaped temp dirs instead (unit spec: "tests
+  create it in temp locations").
+- Real HA Ingress header injection / proxy path forwarding: simulated by
+  request headers, as every prior unit (invariant 14's pinned middleware
+  tests).
+- `404.html`-style error pages and trailing-slash redirect behaviour of
+  `StaticFiles(html=True)`: not a criterion; the docs-mcp source shows
+  directory-URL redirects, which hash routing (D1) never triggers.
+
+## DEVIATIONS — anything not done as the unit specified
+
+- none. (Two observations raised rather than "fixed":
+  1. The repo-root `frontend/dist` and placeholder tests `pytest.skip` when a
+     real build exists on disk — the honest un-built-state guard; on today's
+     tree they run (observed above), and U3 will see them skip only if
+     `npm run build` is run locally.
+  2. If a dev host exports `SONDUIT_STATIC_DIR`, the conftest `client`-fixture
+     tests (incl. `test_ingress_path.py`'s static panel tests) would serve the
+     override instead of the placeholder — a hermeticity hazard of the same
+     class conftest scrubs for HA env vars (review PR 8, F1). The conftest is
+     out of this unit's diff scope (criterion 5), so it is reported, not
+     changed.)
+
+## GATES
+
+uv run pytest -q:
+  `547 passed, 1 warning in 33.92s` (the warning is the pre-existing
+  `StarletteDeprecationWarning: Using httpx with starlette.testclient`
+  from fastapi's testclient import — present at branch base, not from a
+  new file)
+uv run ruff check .:
+  `All checks passed!`
+uv run ruff format --check .:
+  `66 files already formatted`
+
+## UNKNOWN — behaviour you could not explain
+
+- none

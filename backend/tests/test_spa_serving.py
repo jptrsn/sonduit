@@ -1,0 +1,172 @@
+"""SPA static serving (intent 4 D1/D2; invariants 10/14 at the serving layer).
+
+Resolution order (D2): ``SONDUIT_STATIC_DIR`` env override →
+``<repo-root>/frontend/dist`` (the built SPA) → ``backend/app/static``
+(the committed placeholder). Served-artifact parity mirrors
+``tests/test_ingress_path.py``'s known-present/known-absent style: a
+``base: './'``-shaped build (relative ``./assets/...`` references) must
+serve identically at the bare path and under an ``X-Ingress-Path`` prefix.
+"""
+
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import STATIC_DIR, create_app, resolve_static_dir
+from tests.ma_fixtures import MockMA
+
+INGRESS = {"X-Ingress-Path": "/api/sonduit"}
+
+# backend/tests/test_spa_serving.py -> repo root, the same root the
+# resolver computes from app/main.py.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# Unique to backend/app/static/index.html.
+PLACEHOLDER_MARKER = "Scaffold shell"
+
+SPA_HTML = (
+    "<!doctype html><html><head><title>Sonduit</title></head>"
+    '<body><div id="root"></div><script src="./assets/index-test.js"></script></body></html>'
+)
+SPA_JS = "const sonduitSpa = 'built artifact';"
+
+
+def _write_spa_shape(root: Path, marker: str) -> None:
+    """An index.html in D1's build shape plus the asset it references."""
+    (root / "assets").mkdir(parents=True, exist_ok=True)
+    (root / "index.html").write_text(f"<h1>{marker}</h1>{SPA_HTML}")
+    (root / "assets" / "index-test.js").write_text(SPA_JS)
+
+
+@contextmanager
+def _spa_client(tmp_path) -> Iterator[TestClient]:
+    """TestClient over a fresh create_app — built AFTER the test body has
+    arranged the environment (the conftest `client` fixture builds the app
+    during fixture setup, i.e. before monkeypatch calls in the test body)."""
+    app = create_app(db_path=tmp_path / "sonduit.db", ma_client=MockMA().client())
+    with TestClient(app) as client:
+        yield client
+
+
+def test_env_override_serves_its_index(tmp_path, monkeypatch):
+    monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
+    static = tmp_path / "built-spa"
+    _write_spa_shape(static, "ENV-MARKER")
+    monkeypatch.setenv("SONDUIT_STATIC_DIR", str(static))
+
+    assert resolve_static_dir() == static
+    with _spa_client(tmp_path) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "ENV-MARKER" in response.text
+        assert PLACEHOLDER_MARKER not in response.text
+
+
+def test_env_override_relative_path_resolves_against_cwd(tmp_path, monkeypatch):
+    monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
+    _write_spa_shape(tmp_path / "rel-spa", "REL-MARKER")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SONDUIT_STATIC_DIR", "rel-spa")
+
+    assert resolve_static_dir() == Path("rel-spa")
+    with _spa_client(tmp_path) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "REL-MARKER" in response.text
+
+
+def test_blank_or_missing_env_override_falls_through(tmp_path, monkeypatch):
+    monkeypatch.setenv("SONDUIT_STATIC_DIR", "   ")
+    assert resolve_static_dir() == STATIC_DIR
+
+    monkeypatch.setenv("SONDUIT_STATIC_DIR", str(tmp_path / "does-not-exist"))
+    assert resolve_static_dir() == STATIC_DIR
+    with _spa_client(tmp_path) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        # Known-present control for the fallback claim: it is the
+        # placeholder's own committed content that answers.
+        assert PLACEHOLDER_MARKER in response.text
+
+
+def test_repo_root_frontend_dist_preferred_over_placeholder(tmp_path, monkeypatch):
+    monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
+    dist = REPO_ROOT / "frontend" / "dist"
+    if dist.exists():
+        pytest.skip("a real frontend/dist build exists; this test needs the un-built state")
+    created_frontend = not (REPO_ROOT / "frontend").exists()
+    dist.mkdir(parents=True)
+    try:
+        _write_spa_shape(dist, "DIST-MARKER")
+        assert resolve_static_dir() == dist
+        with _spa_client(tmp_path) as client:
+            response = client.get("/")
+            assert response.status_code == 200
+            assert "DIST-MARKER" in response.text
+            # Not the placeholder — the build wins (its index keeps the
+            # "Sonduit" title, so the title alone cannot distinguish).
+            assert PLACEHOLDER_MARKER not in response.text
+
+            # Env override still wins over an existing frontend/dist (D2 order).
+            env_dir = tmp_path / "env-spa"
+            _write_spa_shape(env_dir, "ENV-WINS-MARKER")
+            monkeypatch.setenv("SONDUIT_STATIC_DIR", str(env_dir))
+            with _spa_client(tmp_path) as overridden:
+                second = overridden.get("/")
+                assert second.status_code == 200
+                assert "ENV-WINS-MARKER" in second.text
+                assert "DIST-MARKER" not in second.text
+    finally:
+        # Leave the tree exactly as found (frontend/ stays absent in U2).
+        shutil.rmtree(dist, ignore_errors=True)
+        if created_frontend:
+            (REPO_ROOT / "frontend").rmdir()
+    assert not (REPO_ROOT / "frontend").exists()
+
+
+def test_placeholder_served_when_no_build_present(tmp_path, monkeypatch):
+    monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
+    if (REPO_ROOT / "frontend" / "dist").exists():
+        pytest.skip("a real frontend/dist build exists; this test needs the un-built state")
+    with _spa_client(tmp_path) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "Sonduit" in response.text
+        assert PLACEHOLDER_MARKER in response.text
+
+
+def test_spa_shape_serves_identically_in_all_ingress_shapes(tmp_path, monkeypatch):
+    monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
+    _write_spa_shape(tmp_path / "spa", "PARITY-MARKER")
+    monkeypatch.setenv("SONDUIT_STATIC_DIR", str(tmp_path / "spa"))
+
+    with _spa_client(tmp_path) as client:
+        bare = client.get("/")
+        assert bare.status_code == 200
+        assert "Sonduit" in bare.text
+        assert "./assets/index-test.js" in bare.text
+
+        # Production shape: header present, prefix does not match the
+        # request path → no strip, same document.
+        production = client.get("/", headers=INGRESS)
+        assert production.status_code == 200
+        assert production.text == bare.text
+
+        # The browser's asset requests (D1: './assets/...' resolved against
+        # the document URL) — bare and prefix-stripped both hit the bytes.
+        asset = client.get("/assets/index-test.js")
+        assert asset.status_code == 200
+        assert asset.text == SPA_JS
+
+        prefixed_asset = client.get("/api/sonduit/assets/index-test.js", headers=INGRESS)
+        assert prefixed_asset.status_code == 200
+        assert prefixed_asset.text == SPA_JS
+
+        # Known-absent: the prefixed asset path without the header must NOT
+        # resolve (the prefix is not a real directory in the static root).
+        # Known-present control for this negative: the bare asset above.
+        assert client.get("/api/sonduit/assets/index-test.js").status_code == 404
