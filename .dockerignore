@@ -15,6 +15,12 @@ backend/.venv
 # test code is not part of the runtime image
 backend/tests/
 
+# host node_modules would overwrite the linux tree `npm ci` builds in the
+# frontend stage (platform-specific binaries) and bloat the context
+frontend/node_modules/
+frontend/dist/
+frontend/.e2e-data/
+
 # repo metadata not referenced by the Dockerfile
 .git
 .agent

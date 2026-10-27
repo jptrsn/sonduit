@@ -45,3 +45,56 @@ jobs:
       - name: Format
         if: steps.detect.outputs.present == 'true'
         run: uv run ruff format --check .
+
+  frontend:
+    # Unit-03 (intent 4 D10): the frontend quartet's unit/lint/build half.
+    needs: gates
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Unit tests
+        run: npm run test:unit
+      - name: Lint
+        run: npm run lint
+      - name: Build
+        run: npm run build
+
+  e2e:
+    # Real stack (uvicorn + mock MA), both Ingress shapes — the SPA's live
+    # invariant-14 proof. Chromium only (playwright.config.ts).
+    needs: gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Backend sync
+        working-directory: backend
+        run: uv sync --frozen
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+      - name: Install browsers
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: e2e
+        working-directory: frontend
+        run: npm run test:e2e

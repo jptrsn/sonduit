@@ -1,0 +1,147 @@
+// The frozen backend shapes as TS types (D4 = D7 item shape minus
+// `position`; browse/search/provider/catalog shapes mirror
+// backend/app/ma/models.py, app/api/ma.py, app/api/providers.py,
+// app/api/playlists.py and app/playlists/rules.py — do not drift).
+
+export interface PlaylistOut {
+  id: number
+  name: string
+  is_smart: boolean
+  track_count: number
+  created_at: string
+  updated_at: string
+}
+
+export type RuleLogic = 'ALL' | 'ANY'
+
+export interface RuleLeaf {
+  field: string
+  op: string
+  value: string | number
+}
+
+export interface RuleGroup {
+  logic: RuleLogic
+  conditions: (RuleLeaf | RuleGroup)[]
+}
+
+export interface RuleSort {
+  field: string
+  direction: 'asc' | 'desc'
+}
+
+/** The frozen D1 grammar: root group with root-only limit/sort. */
+export interface SmartRules extends RuleGroup {
+  limit?: number
+  sort?: RuleSort
+}
+
+export interface PlaylistDetailOut extends PlaylistOut {
+  rules?: SmartRules | null
+}
+
+/** D4/D7 item shape minus `position` (identical to GET /api/tracks items). */
+export interface TrackRow {
+  id: number
+  provider: string
+  provider_item_id: string
+  title: string
+  artist: string | null
+  album: string | null
+  duration: number | null
+  artwork_url: string | null
+  play_count: number
+  skip_count: number
+  rating: number
+  date_added: string
+  last_played: string | null
+  last_skipped: string | null
+}
+
+/** Mirror of app/ma/models.py TrackCandidate. */
+export interface TrackCandidate {
+  provider: string
+  provider_item_id: string
+  title: string
+  artist: string | null
+  album: string | null
+  duration: number | null
+  artwork_url: string | null
+  mb_track_id: string | null
+  mb_album_id: string | null
+  mb_artist_id: string | null
+  uri: string | null
+}
+
+/** GET /api/providers/{id}/browse item (BrowseItem). */
+export interface BrowseRow {
+  item_id: string
+  provider: string
+  name: string
+  media_type: string | null
+  is_folder: boolean
+  path: string | null
+  uri: string | null
+  artwork_url: string | null
+  title: string | null
+  artist: string | null
+  album: string | null
+  duration: number | null
+  track: TrackCandidate | null
+}
+
+/** GET /api/search item (SearchResult). */
+export interface SearchRow {
+  media_type: string
+  provider: string
+  item_id: string
+  name: string
+  uri: string | null
+  artwork_url: string | null
+  artist: string | null
+  album: string | null
+  duration: number | null
+  mb_track_id: string | null
+  mb_album_id: string | null
+  mb_artist_id: string | null
+}
+
+export interface RuleFieldEntry {
+  field: string
+  value_kind: string
+  operators: string[]
+  sort: boolean
+}
+
+/** GET /api/playlists/rule-fields payload (single source of truth, D5). */
+export interface RuleFieldsCatalog {
+  fields: RuleFieldEntry[]
+  sort_fields: string[]
+  logics: string[]
+  bounds: {
+    max_depth: number
+    max_group_children: number
+    max_leaves: number
+    min_limit: number
+    max_limit: number
+    rating_min: number
+    rating_max: number
+  }
+}
+
+/** GET /api/providers entry (ProviderScopeInfo: ProviderInfo + in_scope). */
+export interface ProviderInfo {
+  provider_id: string
+  domain: string
+  name: string
+  type: string
+  active: boolean
+  in_scope: boolean
+}
+
+/** PUT /api/providers/{id}/config and POST /api/providers/refresh rows. */
+export interface ProviderConfigStatus {
+  provider_id: string
+  enabled: boolean
+  updated_at: string
+}
