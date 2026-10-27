@@ -8,7 +8,10 @@ Resolution order (D2): ``SONDUIT_STATIC_DIR`` env override →
 serve identically at the bare path and under an ``X-Ingress-Path`` prefix.
 """
 
+import os
 import shutil
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -170,3 +173,25 @@ def test_spa_shape_serves_identically_in_all_ingress_shapes(tmp_path, monkeypatc
         # resolve (the prefix is not a real directory in the static root).
         # Known-present control for this negative: the bare asset above.
         assert client.get("/api/sonduit/assets/index-test.js").status_code == 404
+
+
+def test_host_exported_static_dir_cannot_break_the_panel(tmp_path):
+    """Regression pin (unit-02 report finding): a SONDUIT_STATIC_DIR exported
+    on the dev host must not leak into the conftest ``client`` fixture's app
+    and redirect its static tests off the placeholder (the PR-8 F1 leak class
+    for HA env vars). The host can only set process env, so the simulation is
+    a real process-level export, observed through a nested pytest run of the
+    static-panel harness (tests/test_ingress_path.py) pointed at an existing
+    directory without an index.html — which the unscrubbed resolver serves as
+    a 404 and fails those tests (observed before the conftest scrub was
+    added)."""
+    override = tmp_path / "host-exported-static"  # exists, no index.html
+    override.mkdir()
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_ingress_path.py", "-q"],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "SONDUIT_STATIC_DIR": str(override)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout[-2000:]

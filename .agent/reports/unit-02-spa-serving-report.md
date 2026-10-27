@@ -2,11 +2,14 @@
 
 UNIT 02 (spa-serving): COMPLETE
 
-Built on `ai-dlc/ingress-ui/unit-02-spa-serving` (main `a9df788`), uncommitted
-in the working tree: `backend/app/main.py` (`resolve_static_dir()` + its use at
-the mount site), `backend/tests/test_spa_serving.py` (new, 6 tests), unit spec
-frontmatter, one appended invariant. 547 tests pass (541 at branch base, +6
-this unit); ruff check and ruff format clean.
+Built on `ai-dlc/ingress-ui/unit-02-spa-serving` (main `a9df788`), committed
+as `9ced066` (committed only after the user asked): `backend/app/main.py`
+(`resolve_static_dir()` + its use at the mount site),
+`backend/tests/test_spa_serving.py` (new, 6 tests), unit spec frontmatter,
+one appended invariant. 547 tests pass (541 at branch base, +6 this unit);
+ruff check and ruff format clean. A second commit (pre-PR, user-requested)
+closes the host-export leak recorded in DEVIATIONS — see the amendment
+section (548 tests, +1 pin).
 
 Verification policy: tests-only. No container criterion in this unit (the
 Dockerfile node stage is unit-03's, per the unit spec); no MA calls, so
@@ -145,3 +148,42 @@ uv run ruff format --check .:
 ## UNKNOWN — behaviour you could not explain
 
 - none
+
+## Pre-PR amendment — host-export leak (DEVIATIONS item 2) resolved
+
+Raised as a finding (reported, not fixed) in the initial report; fixed on
+user request before opening the PR, in a second commit. The fix touches
+`backend/tests/conftest.py`, which is outside the unit spec's diff scope
+(criterion 5: "app/main.py + the new test file") — a deliberate,
+user-directed deviation for the PR, made together with its regression pin.
+
+- Hazard demonstrated first (the two-claim trap: show it can fail):
+  `SONDUIT_STATIC_DIR=<existing dir without index.html> uv run pytest
+  tests/test_ingress_path.py tests/test_tracks_api.py -q` →
+  `2 failed, 20 passed` — `test_static_panel_at_bare_root_is_served` and the
+  prefixed static-panel test serve the host dir instead of the placeholder
+  (StaticFiles html=True, no index → 404, matching the docs-mcp
+  `get_response` source).
+- Fix: conftest gains an autouse `_static_env_scrubbed` fixture
+  (`monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)`), the same
+  mechanism as `_ha_env_scrubbed` (PR-8 F1 precedent). Grounded in the
+  docs-mcp indexed **pytest** docs: "Autouse fixtures are executed first
+  within their scope" (so the scrub runs before the `client` fixture calls
+  `create_app` → `resolve_static_dir()` reads the env) and "All
+  modifications will be undone after the requesting test function or
+  fixture has finished" (`monkeypatch.delenv` restores the host value after
+  each test; `raising=False` tolerates absence).
+- Regression pin:
+  `test_spa_serving.py::test_host_exported_static_dir_cannot_break_the_panel`
+  — the host can only set process env, so the pin simulates it with a real
+  process-level export in a nested `subprocess` pytest run of
+  `tests/test_ingress_path.py` (override = existing dir, no `index.html`);
+  asserts exit 0. Negative control: neutering the scrub fixture body → the
+  pin fails (`1 failed`); restored → passes.
+- Post-fix observations: `tests/test_spa_serving.py` → `7 passed`; full
+  suite with the host export set → `548 passed, 1 warning in 35.11s`
+  (the two static-panel failures above are gone); clean-env gates re-run:
+  `548 passed, 1 warning in 34.98s` / `All checks passed!` /
+  `66 files already formatted`.
+- DEVIATIONS item 2 above stands as the original state; this section
+  supersedes it (the conftest scrub is now part of the PR diff).
