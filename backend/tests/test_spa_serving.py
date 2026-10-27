@@ -90,7 +90,7 @@ def test_env_override_relative_path_resolves_against_cwd(tmp_path, monkeypatch):
         assert "REL-MARKER" in response.text
 
 
-def test_blank_or_missing_env_override_falls_through(tmp_path, monkeypatch):
+def test_blank_or_non_directory_env_override_falls_through(tmp_path, monkeypatch):
     monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
     if (REPO_ROOT / "frontend" / "dist").exists():
         # Fallback-to-placeholder assertions need the un-built state too.
@@ -125,16 +125,6 @@ def test_repo_root_frontend_dist_preferred_over_placeholder(tmp_path, monkeypatc
             # Not the placeholder — the build wins (its index keeps the
             # "Sonduit" title, so the title alone cannot distinguish).
             assert PLACEHOLDER_MARKER not in response.text
-
-            # Env override still wins over an existing frontend/dist (D2 order).
-            env_dir = tmp_path / "env-spa"
-            _write_spa_shape(env_dir, "ENV-WINS-MARKER")
-            monkeypatch.setenv("SONDUIT_STATIC_DIR", str(env_dir))
-            with _spa_client(tmp_path) as overridden:
-                second = overridden.get("/")
-                assert second.status_code == 200
-                assert "ENV-WINS-MARKER" in second.text
-                assert "DIST-MARKER" not in second.text
     finally:
         # Leave the tree exactly as found (frontend/ stays absent in U2;
         # from U3 on it may pre-exist un-built, which the test must not
@@ -144,6 +134,49 @@ def test_repo_root_frontend_dist_preferred_over_placeholder(tmp_path, monkeypatc
             (REPO_ROOT / "frontend").rmdir()
     if created_frontend:
         assert not (REPO_ROOT / "frontend").exists()
+
+
+def test_env_override_wins_over_repo_root_frontend_dist(tmp_path, monkeypatch):
+    """Review round 2 (G1): the env-beats-dist precedence — and step 2's
+    "dist serves, not the placeholder" — must not vanish with the
+    un-built-state skips. Runs in BOTH states: un-built (dist created and
+    removed by the test) and built (a real dist is used read-only and left
+    untouched)."""
+    monkeypatch.delenv("SONDUIT_STATIC_DIR", raising=False)
+    frontend = REPO_ROOT / "frontend"
+    dist = frontend / "dist"
+    created_frontend = not frontend.exists()
+    created_dist = not dist.exists()
+    try:
+        if created_dist:
+            dist.mkdir(parents=True)
+            _write_spa_shape(dist, "DIST-MARKER")
+
+        assert resolve_static_dir() == dist
+        with _spa_client(tmp_path) as client:
+            response = client.get("/")
+            assert response.status_code == 200
+            # A real build's index keeps the "Sonduit" title and never the
+            # placeholder's marker, so this half holds in both states.
+            assert PLACEHOLDER_MARKER not in response.text
+            if created_dist:
+                assert "DIST-MARKER" in response.text
+
+        env_dir = tmp_path / "env-spa"
+        _write_spa_shape(env_dir, "ENV-WINS-MARKER")
+        monkeypatch.setenv("SONDUIT_STATIC_DIR", str(env_dir))
+        assert resolve_static_dir() == env_dir
+        with _spa_client(tmp_path) as overridden:
+            second = overridden.get("/")
+            assert second.status_code == 200
+            assert "ENV-WINS-MARKER" in second.text
+            if created_dist:
+                assert "DIST-MARKER" not in second.text
+    finally:
+        if created_dist:
+            shutil.rmtree(dist, ignore_errors=True)
+        if created_frontend:
+            frontend.rmdir()
 
 
 def test_placeholder_served_when_no_build_present(tmp_path, monkeypatch):
@@ -202,11 +235,15 @@ def test_host_exported_static_dir_cannot_break_the_panel(tmp_path):
     added)."""
     override = tmp_path / "host-exported-static"  # exists, no index.html
     override.mkdir()
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests/test_ingress_path.py", "-q"],
-        cwd=Path(__file__).resolve().parents[1],
-        env={**os.environ, "SONDUIT_STATIC_DIR": str(override)},
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "tests/test_ingress_path.py", "-q"],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "SONDUIT_STATIC_DIR": str(override)},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("nested pytest run hung (120 s timeout)")
     assert result.returncode == 0, (result.stdout + result.stderr)[-2000:]

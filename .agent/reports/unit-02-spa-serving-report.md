@@ -229,3 +229,37 @@ Verdict: request-changes — 1 major, 2 minor, 2 nit.
 - DEVIATIONS addition: the initial report's "Two serving tests skip…"
   undercounted — three tests embed the un-built assumption; the corrected
   count is the `4 passed, 3 skipped` state-2 run above.
+
+## Review round 2
+
+Independent sub-agent review (review-only), head `fda5074`, all eight
+dimensions, docs-mcp grounded. Verdict: approve-with-nits — all five
+round-1 fixes verified independently (state matrix reproduced: `7 passed`
+clean, `7 passed` with pre-existing `frontend/`, `4 passed 3 skipped`
+built; pin non-vacuity re-verified; gates re-run green by the reviewer).
+
+- FINDING G1 (minor, judgment, `tests/test_spa_serving.py` — skip guards
+  created a coverage cliff: in a built tree the env-beats-dist precedence
+  skipped with the rest and D2 precedence went fully untested while the
+  run read green): fixed (this commit) — extracted
+  `test_env_override_wins_over_repo_root_frontend_dist`, which runs in
+  BOTH states (un-built: dist created/removed by the test; built: real
+  dist used read-only, asserted intact after the run) and covers
+  env-beats-dist plus the state-agnostic half of step 2 (dist serves, not
+  the placeholder — the real index never carries the placeholder marker).
+  Residual, inherent: with a real build on disk the placeholder-fallback
+  step cannot be observed in that tree; full matrix requires the clean
+  tree (noted for U3's CI wiring).
+- FINDING G2 (nit, judgment — pin's `subprocess.run` had no timeout):
+  fixed — `timeout=120` + `pytest.fail` on `TimeoutExpired`.
+- FINDING G3 (nit, judgment — test name said "missing" but the body only
+  exercised blank/non-directory values): fixed — renamed to
+  `test_blank_or_non_directory_env_override_falls_through`.
+- GATES re-run tails: `549 passed, 1 warning in 34.64s` (pre-existing
+  StarletteDeprecationWarning; +1 test this round) /
+  `All checks passed!` / `66 files already formatted`.
+- OBSERVED additions (state matrix on this checkout, controlled
+  create/remove, tree left clean): un-built `frontend/` → `8 passed`;
+  built `frontend/dist` → `5 passed, 3 skipped` with the new precedence
+  test running and the real `index.html` verified intact afterwards;
+  clean tree → `8 passed`.
