@@ -34,6 +34,7 @@ surface it, do not silently pick a side.
 | 22 | A failed HA WS command (`success: false`) ends the session (→ reconnect with backoff); never a connected-but-unsubscribed session | architecture |
 | 23 | App-level exception handlers are registered for specific exception classes only, never base classes (the providers.py pattern); the playlist D7 422 contract is enforced by router-local conversion | architecture |
 | 24 | Static dir resolved once per app: `SONDUIT_STATIC_DIR` → `<repo-root>/frontend/dist` → `backend/app/static` | architecture |
+| 25 | The SPA never sets identity headers; identity is the proxy's (supervisor-injected) input and invariant 7's resolution is the single source of truth | architecture |
 
 ## Data layer
 
@@ -306,3 +307,21 @@ steps 2/3 would serve a stale build over an operator's explicit override,
 and dropping the fallback would 404 `/` on every un-built checkout (the
 `tests/test_spa_serving.py` resolution + D1-parity matrix pins all three
 steps and both Ingress serving shapes).
+
+**25. The SPA never sets identity headers** (intent 4 D7, unit-03):
+`frontend/src/lib/api.ts` `apiFetch` sets no `X-Remote-User-Id`,
+`X-Remote-User-Name`, `X-Remote-User-Display-Name` (and no `Authorization`)
+on any request it makes — the client's URL composition (`apiBase + '/api' +
+path`) and error model are its only request-side contract. Identity is a
+property of the HA supervisor's proxy, which adds these headers to *every*
+proxied request; server-side resolution (invariant 7: missing header →
+default user) is the single source of truth.
+WHY: intent 4 D7 + the verified supervisor behaviour — a client-supplied
+identity value could only be spoofable noise over the proxy's own headers,
+and reading one server-side from a client that can also set it would split
+invariant 7's source of truth into two (one of them forgeable). The pin is
+`frontend/src/lib/api.test.ts` ("never sets an identity header across
+request shapes", asserting on the captured `fetch` init for bare/prefixed/
+deep pathnames and GET/POST shapes); a future "convenience" that forwards
+the user id from the client turns per-user scoping (owner playlists,
+owner ratings) into client input instead of proxy input.

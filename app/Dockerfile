@@ -1,3 +1,15 @@
+# Frontend build stage (intent 4 D2): node 24 builds the SPA reproducibly
+# against the committed package-lock.json (npm ci — D9's anchor). The
+# output is copied into the final stage at /app/frontend/dist — exactly the
+# path resolve_static_dir() prefers (invariant 24). The uv layer order and
+# the CMD below are unchanged (invariant 20's pinning test).
+FROM node:24-slim AS frontend
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 # Required on the Dockerfile itself when the image is not built by the Home
@@ -19,6 +31,10 @@ COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY backend/ ./
+
+# The SPA build (D2): /app/backend/app/main.py's resolve_static_dir()
+# computes repo root as parents[2] = /app and serves /app/frontend/dist.
+COPY --from=frontend /build/dist /app/frontend/dist
 
 RUN useradd --uid 1000 --create-home sonduit \
     && mkdir -p /data \

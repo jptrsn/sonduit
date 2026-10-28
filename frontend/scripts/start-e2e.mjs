@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// e2e stack launcher (intent 4 D10): spawns from backend/ the mock MA
+// (:12291) and the real uvicorn app (:18099) with env per the unit spec —
+// MA_BASE_URL at the mock, empty MA token, gitignored temp data dir (wiped
+// on start), and the HA env vars scrubbed to empty (HAConfig.enabled =
+// False → no listener, backend/app/ha/config.py). Polls /api/health (30 s
+// budget), then stays alive until the Playwright webServer kills us;
+// tears both processes down on exit.
+import { spawn } from 'node:child_process'
+import { mkdirSync, rmSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const backendDir = path.join(frontendDir, '..', 'backend')
+const dataDir = path.join(frontendDir, '.e2e-data')
+
+const MOCK_MA_PORT = 12291
+const APP_PORT = 18099
+const HEALTH_URL = `http://127.0.0.1:${APP_PORT}/api/health`
+const HEALTH_BUDGET_MS = 30_000
+
+const children = []
+let shuttingDown = false
+
+function shutdown(code = 0) {
+  if (shuttingDown) return
+  shuttingDown = true
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM')
+    }
+  }
+  process.exit(code)
+}
+
+process.on('SIGINT', () => shutdown())
+process.on('SIGTERM', () => shutdown())
+
+function start(name, args, env = {}) {
+  const child = spawn('uv', args, {
+    cwd: backendDir,
+    env: { ...process.env, ...env },
+    stdio: ['ignore', 'inherit', 'inherit'],
+  })
+  child.on('error', (err) => {
+    console.error(`[start-e2e] failed to spawn ${name}: ${err.message}`)
+    shutdown(1)
+  })
+  child.on('exit', (code, signal) => {
+    if (shuttingDown) return
+    console.error(`[start-e2e] ${name} exited (code ${code}, signal ${signal})`)
+    shutdown(1)
+  })
+  children.push(child)
+  return child
+}
+
+rmSync(dataDir, { recursive: true, force: true })
+mkdirSync(dataDir, { recursive: true })
+
+start('mock-ma', ['run', 'python', '-m', 'tests.mock_ma_server', '--port', String(MOCK_MA_PORT)])
+start('sonduit', ['run', 'uvicorn', 'app.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(APP_PORT)], {
+  MA_BASE_URL: `http://127.0.0.1:${MOCK_MA_PORT}`,
+  MA_ACCESS_TOKEN: '',
+  SONDUIT_DATA_DIR: dataDir,
+  SUPERVISOR_TOKEN: '',
+  HA_ACCESS_TOKEN: '',
+  HA_WS_URL: '',
+  HA_BASE_URL: '',
+})
+
+const deadline = Date.now() + HEALTH_BUDGET_MS
+let ready = false
+while (!ready && Date.now() < deadline) {
+  try {
+    const response = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(2000) })
+    const body = await response.json().catch(() => null)
+    ready = response.ok && body?.status === 'ok' && body?.db === 'ok'
+  } catch {
+    // not listening yet
+  }
+  if (!ready) await new Promise((resolve) => setTimeout(resolve, 250))
+}
+if (!ready) {
+  console.error(`[start-e2e] app not healthy at ${HEALTH_URL} within ${HEALTH_BUDGET_MS} ms`)
+  shutdown(1)
+}
+
+// stay alive until the harness kills us (Playwright webServer)
+setInterval(() => {}, 1 << 30)

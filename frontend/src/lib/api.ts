@@ -1,0 +1,84 @@
+// D1/D4/D7 client core (intent 4).
+//
+// URL derivation (D1): the API base is the document *pathname* with
+// trailing slashes stripped — `/api/sonduit` under the panel, `` bare. The
+// hash router keeps view routes out of the pathname, so it only ever holds
+// the serving path. Every request is `apiBase + '/api' + path`.
+//
+// D7: the client NEVER sets identity headers. `X-Remote-User-Id`,
+// `X-Remote-User-Name` and `X-Remote-User-Display-Name` are added
+// server-side by the HA supervisor to every proxied request; a
+// client-supplied value would be spoofable noise over the proxy's.
+
+const API_SEGMENT = '/api'
+
+export function deriveApiBase(pathname: string): string {
+  const stripped = pathname.replace(/\/+$/, '')
+  // With hash routing a single-segment pathname is the app on the bare
+  // path (an Ingress prefix is always multi-segment: /api/<slug>); a
+  // multi-segment pathname is exactly the prefix to prepend.
+  const segments = stripped.split('/').filter((segment) => segment.length > 0)
+  return segments.length >= 2 ? stripped : ''
+}
+
+export function apiUrl(path: string, pathname: string = window.location.pathname): string {
+  return deriveApiBase(pathname) + API_SEGMENT + path
+}
+
+/** Structured `{"error": {"type", "detail"}}` failure (502/503/404/400…). */
+export class ApiError extends Error {
+  readonly type: string
+  readonly detail: string
+
+  constructor(type: string, detail: string) {
+    super(`${type}: ${detail}`)
+    this.name = 'ApiError'
+    this.type = type
+    this.detail = detail
+  }
+}
+
+/** One standard pydantic 422 entry; `input` verbatim (the D5 addressing). */
+export interface ValidationEntry {
+  type: string
+  loc: (string | number)[]
+  msg: string
+  input: unknown
+}
+
+/** Standard pydantic 422 body (`{"detail": [...]}`) — the frozen D7 shape. */
+export class ValidationErrors extends Error {
+  readonly detail: ValidationEntry[]
+
+  constructor(detail: ValidationEntry[]) {
+    super(`validation failed (${detail.length} entries)`)
+    this.name = 'ValidationErrors'
+    this.detail = detail
+  }
+}
+
+function parseStructuredError(body: unknown, status: number, statusText: string): ApiError {
+  const error = (body as { error?: { type?: unknown; detail?: unknown } } | null)?.error
+  if (error && typeof error.type === 'string') {
+    return new ApiError(error.type, typeof error.detail === 'string' ? error.detail : '')
+  }
+  return new ApiError('http_error', `${status} ${statusText}`)
+}
+
+export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(apiUrl(path), init)
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    body = null
+  }
+  if (!response.ok) {
+    const detail = (body as { detail?: unknown } | null)?.detail
+    if (response.status === 422 && Array.isArray(detail)) {
+      throw new ValidationErrors(detail as ValidationEntry[])
+    }
+    throw parseStructuredError(body, response.status, response.statusText)
+  }
+  return body as T
+}
