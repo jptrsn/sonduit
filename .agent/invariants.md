@@ -35,6 +35,7 @@ surface it, do not silently pick a side.
 | 23 | App-level exception handlers are registered for specific exception classes only, never base classes (the providers.py pattern); the playlist D7 422 contract is enforced by router-local conversion | architecture |
 | 24 | Static dir resolved once per app: `SONDUIT_STATIC_DIR` → `<repo-root>/frontend/dist` → `backend/app/static` | architecture |
 | 25 | The SPA never sets identity headers; identity is the proxy's (supervisor-injected) input and invariant 7's resolution is the single source of truth | architecture |
+| 26 | The e2e harness builds `frontend/dist` itself (in `scripts/start-e2e.mjs`) and its spec asserts the U2 placeholder is not what is being served | architecture |
 
 ## Data layer
 
@@ -324,4 +325,19 @@ invariant 7's source of truth into two (one of them forgeable). The pin is
 request shapes", asserting on the captured `fetch` init for bare/prefixed/
 deep pathnames and GET/POST shapes); a future "convenience" that forwards
 the user id from the client turns per-user scoping (owner playlists,
-owner ratings) into client input instead of proxy input.
+  owner ratings) into client input instead of proxy input.
+
+**26. The e2e harness builds what it serves** (intent 4 D10, unit-03 CI
+round): `frontend/scripts/start-e2e.mjs` runs `npm run build` before
+spawning uvicorn, and `frontend/e2e/app-shell.spec.ts` asserts the
+placeholder marker text is absent on every page load.
+WHY: uvicorn serves `frontend/dist` (invariant 24's order), but a fresh
+checkout has no dist — the app then serves the U2 placeholder at
+`backend/app/static/index.html`, which shares `<title>Sonduit</title>`, so
+a title-only check passes on the placeholder and every later assertion
+dies as "element(s) not found" pointing at app code. Observed on U3's CI
+maiden flight: both shapes failed in the `e2e` job while local runs
+passed — truthfully, because a local build gate had left a `dist` behind;
+the harness was never observing a fresh tree (AGENTS.md's two-claim rule).
+Removing the build step to "speed up e2e", or the guard because "the
+title already checks it", silently reinstates the misattribution.

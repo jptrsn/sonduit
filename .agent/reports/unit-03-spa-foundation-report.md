@@ -333,3 +333,47 @@ without header → 404) confirmed; N2/N3 as below. Three findings.
   (prefixed asset without header → 404); M1 (base flip breaks the config
   pin) and M3 (identity-header injection breaks BOTH `api.test.ts` and
   `App.test.tsx`) re-confirm the D1/D7 pins non-vacuously.
+
+## CI round 1 (post-merge, first real runner)
+
+PR #14 merged on the maintainer's explicit instruction without waiting
+for checks. On the runner: `gates` **pass** (40 s), `frontend` **pass**,
+`e2e` **FAIL** — both shapes, `app-shell.spec.ts:44`,
+`getByRole('navigation', …).getByRole('link', { name: 'Library' })` →
+`element(s) not found` — while the `toHaveTitle('Sonduit')` on the line
+above had passed.
+
+- FINDING C1 (major, fact, `frontend/scripts/start-e2e.mjs` +
+  `.github/workflows/ci.yaml`): the `e2e` job served the **U2
+  placeholder**, not the SPA. CI checkouts have no `frontend/dist`;
+  invariant 24's fallback serves `backend/app/static/index.html`, whose
+  `<title>` is also `Sonduit` — so the spec's title assertion passed on
+  the placeholder and every assertion after it failed with no build step
+  anywhere in the e2e path (`test:e2e` → `playwright test` →
+  webServer → `start-e2e.mjs`: none build). The builder's and reviewer's
+  `e2e 2 passed` claims were true of their trees (a `build` gate run had
+  left a `dist` behind) but the harness never observed a fresh checkout —
+  precisely AGENTS.md's two-claim trap: the negative result was a claim
+  about the feature AND a leftover artifact. Reproduced exactly on this
+  host: `rm -rf frontend/dist && npm run test:e2e` → same 2 failed, same
+  signature: fixed (this commit) — `start-e2e.mjs` now runs `npm run
+  build` (fail-fast) before spawning anything, so the served bundle is
+  always current with the tree in any state, local or CI; the spec gains
+  a harness-sanity guard (`expect(getByText('Scaffold shell'))
+  .toHaveCount(0)`) that fails loudly at the placeholder instead of
+  misattributing to the app.
+- OBSERVED (fix verification, this host): dist-less tree → `npm run
+  test:e2e` builds via the harness → `2 passed`; dist-present reuse run →
+  `2 passed`; `lint` clean. Mutation control on the new pieces: neuter
+  the harness build (`['run','--if-present','nonexistent']`) + no dist →
+  the guard bites (`toHaveCount` on 'Scaffold shell' fails, spec:45) —
+  restored from backup with matching sha1; the guard is non-vacuous and
+  the build is load-bearing.
+- GATES: backend trio unaffected (no backend delta in this fix); the
+  CI `gates`/`frontend` jobs already passed on the runner. Fix re-merged
+  only after the runner's `e2e` job goes green — the mistake this round
+  was merging before the first real run of a maiden job.
+- Governance: invariant 26 added (harness builds what it serves +
+  placeholder guard, with the misattribution WHY), so a future "speed-up"
+  that drops the build step or the guard is a fact-check, not a style
+  opinion.

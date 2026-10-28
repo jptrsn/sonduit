@@ -6,7 +6,7 @@
 // False → no listener, backend/app/ha/config.py). Polls /api/health (30 s
 // budget), then stays alive until the Playwright webServer kills us;
 // tears both processes down on exit.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -54,6 +54,21 @@ function start(name, args, env = {}) {
   })
   children.push(child)
   return child
+}
+
+// Build first, always: uvicorn serves frontend/dist, and the U2 placeholder
+// at backend/app/static shares <title>Sonduit</title> — a missing/stale dist
+// still passes the spec's title assertion and misattributes every later
+// failure (seen on the U3 CI maiden flight: 2 failed, "element(s) not
+// found", because the job checked out without dist). Building here keeps the
+// harness correct in any tree and the served bundle current with it.
+const build = spawnSync('npm', ['run', 'build'], {
+  cwd: frontendDir,
+  stdio: 'inherit',
+})
+if (build.status !== 0) {
+  console.error(`[start-e2e] npm run build failed (status ${build.status})`)
+  process.exit(build.status ?? 1)
 }
 
 rmSync(dataDir, { recursive: true, force: true })

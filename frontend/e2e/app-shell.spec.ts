@@ -37,6 +37,12 @@ for (const shape of SHAPES) {
     }) => {
       await page.goto(shape.path)
       await expect(page).toHaveTitle('Sonduit')
+      // Harness sanity (AGENTS.md two-claim rule): the U2 placeholder at
+      // backend/app/static shares <title>Sonduit</title>, so the title
+      // alone cannot prove the SPA is being served — a missing dist passed
+      // line above and failed everything after it on the U3 CI maiden
+      // flight. The placeholder text must never be present.
+      await expect(page.getByText('Scaffold shell')).toHaveCount(0)
 
       // D3 drawer: all four sections.
       const nav = page.getByRole('navigation', { name: 'Sonduit sections' })
