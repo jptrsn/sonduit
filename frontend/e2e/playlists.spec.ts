@@ -133,3 +133,134 @@ for (const shape of SHAPES) {
     })
   })
 }
+
+// ---------------------------------------------------------------------------
+// Unit-05 step 4, criterion 6 (e2e, OBSERVED): the playlist items view.
+// A static playlist created through the real API with 3 items opens from
+// the drawer into dense position order (1-based display of the dense
+// 0-based `position`); Remove on the middle item → survivors renumber
+// (1,2,3 → 1,2) via the observed DELETE 204 + items refetch, and
+// navigating away and back agrees (server's dense renumbering is observed,
+// not assumed); Move down on the first item swaps it with the second — the
+// PATCH response (the full updated list) is asserted AND the reopened view
+// agrees. Fresh playlists per assertion (unique stamped names) so the two
+// journeys cannot couple.
+// ---------------------------------------------------------------------------
+
+const isItemsUrl = (url: string): boolean => /\/api\/playlists\/\d+\/items$/.test(pathname(url))
+const isItemDeleteUrl = (url: string): boolean =>
+  /\/api\/playlists\/\d+\/items\/\d+$/.test(pathname(url))
+
+// Adapter column order: position, artwork, title, … (1-based nth-child).
+const positionCells = (page: Page) => page.locator('tbody tr[data-index] td:nth-child(1)')
+const itemTitleCells = (page: Page) => page.locator('tbody tr[data-index] td:nth-child(3)')
+
+async function createItemsPlaylist(
+  page: Page,
+  shape: Shape,
+  name: string,
+  titles: string[],
+): Promise<void> {
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const items = titles.map((title, index) => ({
+    provider: 'local--1',
+    provider_item_id: `items-journey-${shape.name}-${stamp}-${index + 1}`,
+    title,
+  }))
+  const response = await page.request.post(`${shape.path}api/playlists`, {
+    data: { name, is_smart: false, items },
+  })
+  expect(response.ok()).toBeTruthy()
+}
+
+// Fresh document load at #/library (the drawer lists the stamped playlist),
+// then open it from the Static Playlists section. The entry button's full
+// accessible name is `${name} ${count} tracks` (primary + secondary — the
+// drawer-test convention); the exact name also disambiguates it from the
+// entry's `playlist actions …` overflow button.
+async function openFromDrawer(
+  page: Page,
+  shape: Shape,
+  name: string,
+  tracks: number,
+): Promise<void> {
+  await page.goto(`${shape.path}#/library`)
+  await expect(page).toHaveTitle('Sonduit')
+  await expect(page.getByText('Scaffold shell')).toHaveCount(0)
+  const region = playlistsRegion(page)
+  await expect(region.getByRole('heading', { name: 'Static Playlists' })).toBeVisible()
+  await region.getByRole('button', { name: `${name} ${tracks} track${tracks === 1 ? '' : 's'}` }).click()
+}
+
+for (const shape of SHAPES) {
+  test.describe(`Ingress shape: ${shape.name} — playlist items`, () => {
+    test.use(shape.extraHTTPHeaders ? { extraHTTPHeaders: shape.extraHTTPHeaders } : {})
+
+    test('3 items render at 1,2,3 → Remove the middle → survivors 1,2 (refetch) → reopen agrees', async ({
+      page,
+    }) => {
+      const name = `Items Remove ${shape.name} ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      await createItemsPlaylist(page, shape, name, ['Item A', 'Item B', 'Item C'])
+
+      await openFromDrawer(page, shape, name, 3)
+      await expect(itemTitleCells(page)).toHaveText(['Item A', 'Item B', 'Item C'])
+      await expect(positionCells(page)).toHaveText(['1', '2', '3'])
+
+      await page.getByRole('button', { name: 'item actions Item B' }).click()
+      const removed = page.waitForResponse(
+        (response) =>
+          isItemDeleteUrl(response.url()) &&
+          response.request().method() === 'DELETE' &&
+          response.status() === 204,
+      )
+      const refetched = page.waitForResponse(
+        (response) => isItemsUrl(response.url()) && response.request().method() === 'GET',
+      )
+      await page.getByRole('menuitem', { name: 'Remove' }).click()
+      await removed
+      await refetched
+      await expect(itemTitleCells(page)).toHaveText(['Item A', 'Item C'])
+      await expect(positionCells(page)).toHaveText(['1', '2'])
+
+      // Navigate away and back → the reopened view refetches from the
+      // server: the dense renumbering (1,2) is observed, not client state.
+      // (The drawer's track_count is now 2 — the seam refetched on Remove.)
+      await openFromDrawer(page, shape, name, 2)
+      await expect(itemTitleCells(page)).toHaveText(['Item A', 'Item C'])
+      await expect(positionCells(page)).toHaveText(['1', '2'])
+    })
+
+    test('Move down on the first item swaps the first two (PATCH list observed) → reopen agrees', async ({
+      page,
+    }) => {
+      const name = `Items Move ${shape.name} ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      await createItemsPlaylist(page, shape, name, ['Item A', 'Item B'])
+
+      await openFromDrawer(page, shape, name, 2)
+      await expect(itemTitleCells(page)).toHaveText(['Item A', 'Item B'])
+      await expect(positionCells(page)).toHaveText(['1', '2'])
+
+      const moved = page.waitForResponse(
+        (response) =>
+          isItemsUrl(response.url()) &&
+          response.request().method() === 'PATCH' &&
+          response.status() === 200,
+      )
+      await page.getByRole('button', { name: 'item actions Item A' }).click()
+      await page.getByRole('menuitem', { name: 'Move down' }).click()
+      const response = await moved
+      // The PATCH response is the full updated (re-densified) list — the
+      // view renders exactly this, no extra GET.
+      const updated = (await response.json()) as Array<{ title: string }>
+      expect(updated.map((row) => row.title)).toEqual(['Item B', 'Item A'])
+      await expect(itemTitleCells(page)).toHaveText(['Item B', 'Item A'])
+      await expect(positionCells(page)).toHaveText(['1', '2'])
+
+      // Navigate away and back → server truth agrees with the swap (a move
+      // changes order, never the count, so the drawer still reads 2 tracks).
+      await openFromDrawer(page, shape, name, 2)
+      await expect(itemTitleCells(page)).toHaveText(['Item B', 'Item A'])
+      await expect(positionCells(page)).toHaveText(['1', '2'])
+    })
+  })
+}
