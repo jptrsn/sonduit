@@ -2,44 +2,34 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-30)
+## Next up (updated 2026-10-30, U5 built)
 
-Intent 4 `ingress-ui` is **in flight**: U1 `library-api`, U2 `spa-serving`,
-U3 `spa-foundation` (incl. the CI e2e-harness fix) merged as PRs #12–#15;
-**U4 `providers-browse` is BUILT in the working tree, uncommitted** —
-branch `ai-dlc/ingress-ui/unit-04-providers-browse` at HEAD of main
-(`1518ac2`) with all seven gates green (546 backend tests; 63 frontend
-unit tests; lint/format/build clean; Playwright 14 passed on both Ingress
-shapes; report `.agent/reports/unit-04-providers-browse-report.md`). Built
-attended with build steps delegated to fresh-context subagents (user
-decision 2026-10-30, following the overnight-pipeline per-build-step
-shape). Left for the human: review → commit/PR → merge (the standing
-pipeline flow), then the unit frontmatter `pending → completed` sync.
+Intent 4 `ingress-ui` is **in flight**: U1–U3 merged (PRs #12–#15), U4
+`providers-browse` merged (PR #16, review r1 CHANGES_REQUESTED → fix → r2
+APPROVE), **U5 `library-playlists` BUILT on branch
+`ai-dlc/ingress-ui/unit-05-library-playlists`, awaiting review/PR** —
+all seven gates green (116 frontend unit tests, 28 e2e both shapes,
+backend trio unchanged green; report
+`.agent/reports/unit-05-library-playlists-report.md`). **U6
+`smart-rule-editor` (TDD discipline) is the last unit — pending.**
 
-What the merged/built surface gives U5: the D4 `VirtualTable`
-(`src/components/VirtualTable.tsx` — fixed 56 px rows, overscan 10, spacer
-rows, `onApproachBottom` fires once per `rows.length` value when the
-visible window's last index is within 10 of the end: the exact contract
-the Library's incremental 200-row pages build on; `columns` adapter +
-`getRowKey` per view) and the `Artwork` component (D8), the frozen API
-shapes (`src/lib/types.ts`), the app-bar search-field/search-overlay
-pattern (App.tsx), the drawer tree, and the e2e SHAPES pattern +
-`workers: 1` (the harness DB is shared across specs — any spec mutating
-provider scope must restore it). U5 (US-03…US-07: Library view over
-`GET /api/tracks` + pages + server-side `q`, stars via
-`PUT /api/tracks/{id}/rating`, static playlists, context-menu flows) is
-**next: pending**. U6 (rule editor, TDD) follows.
+What the built surface gives U6: the drawer's Smart Playlists section +
+its disabled "New" placeholder (the rule-editor modal lands there —
+dispatch `sonduit:playlists-changed` on create/save, invariant 28); the
+playlist route `/playlists/:playlistId` with the read-only smart items
+view (edit affordance lands there); `GET /playlists/rule-fields` frozen
+payload (types.ts `RuleFieldsCatalog`, the D5 single source); the
+grammar-422 `input`-node shape (`api.ts` `ValidationErrors` carries
+`detail[].input` verbatim — D5 addresses nodes by deep equality);
+`SmartRules`/`RuleGroup`/`RuleLeaf` types (frozen D1 grammar); the
+Snackbar/Alert error conventions.
 
-Earlier context, still true: the D7 REST contract (`GET/POST/PATCH/DELETE
-/playlists[/{id}[/items...]]`, `GET /playlists/rule-fields`), the
-structured error model (`{"error": {"type", "detail"}}` + standard
-pydantic 422s carrying the failing rule node in `input`), the `rule-fields`
-catalog, per-user resolution via `X-Remote-User-Id` (the SPA sends no
-identity headers — invariant 25), and Ingress-prefix serving
-(`X-Ingress-Path`, invariants 10/14). U1's `GET /api/tracks` +
-`PUT /api/tracks/{id}/rating` are merged (PR #12). Container verification
-(docker build / `docker compose up`) remains the standing manual (human)
-item (tests-only device policy).
+Standing: the D7 REST contract + structured error model, the browse/
+search/scope API (U4 tree/table), Ingress duality (invariants 10/14),
+SPA sends no identity headers (25), the e2e harness builds what it
+serves (26), U4 table/route contracts (27), U5 event seams + star
+mapping + paging (28). Container verification remains the standing
+manual (human) item (tests-only device policy).
 
 ## Prior runs
 
@@ -74,7 +64,7 @@ already exist from intent 1 (schema v2), verified during elaboration.
 | 1 | `backend-foundation` | FastAPI scaffold, HA app packaging, SQLite WAL schema, MA provider abstraction, provider config | **done** (PRs #1–#5 merged, 2026-10-13/14) |
 | 2 | `lazy-indexing-telemetry` | HA playback event listener, metrics pipeline, lazy-insertion routine | **done** (PRs #6–#8 merged, 2026-10-16) |
 | 3 | `playlist-engine` | Static playlist CRUD + smart playlist JSON→SQL rule compiler | **done** (PRs #9–#11 merged, 2026-10-20) |
-| 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **in flight** (U1–U3 merged PRs #12–#15; U4 built in the working tree, awaiting review/PR; U5 next) |
+| 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **in flight** (U1–U4 merged PRs #12–#16; U5 built, awaiting review/PR; U6 pending) |
 | 5 | `playback-plan-api` | Provider-agnostic playback plan + stream URL resolution, quality/source preferences | queued |
 | 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
 | 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | queued |

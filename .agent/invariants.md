@@ -37,6 +37,7 @@ surface it, do not silently pick a side.
 | 25 | The SPA never sets identity headers; identity is the proxy's (supervisor-injected) input and invariant 7's resolution is the single source of truth | architecture |
 | 26 | The e2e harness builds `frontend/dist` itself (in `scripts/start-e2e.mjs`) and its spec asserts the U2 placeholder is not what is being served | architecture |
 | 27 | U4 frontend contracts: VirtualTable row/window rules, `onApproachBottom` once-per-`rows.length`, the `#/providers/:id?path=` stack + computed-`..` breadcrumb, tree top = path-less browse (backend defaults `{id}://`), e2e `workers: 1` | architecture |
+| 28 | U5 frontend seams: the two `sonduit:*` CustomEvents are the only sanctioned cross-component refresh, stars = `rating/20` ⇄ `round(stars*20)`, Library pages of 200, stable e2e seeds | architecture |
 
 ## Data layer
 
@@ -374,3 +375,25 @@ the tree's provider expansion duplicates the level under a second cache key
 parallel e2e workers re-introduces cross-spec races on the shared
 `provider_config` (the scope-toggle spec vs the search journey, which needs
 Spotify in scope).
+
+**28. U5 frontend seams (intent 4, unit-05): cross-component refresh is the
+two window CustomEvents — `sonduit:playlists-changed` (dispatched on every
+playlist mutation; `PlaylistsDrawer` refetches on it; unit-06's rule editor
+MUST dispatch it on create/save) and `sonduit:playlist-items-updated`
+(detail `{playlistId, items}` from the add-items POST response; an open
+`PlaylistView` replaces its rows from it, no extra GET). The star mapping
+is frozen: display `rating / 20`, write `Math.round(stars * 20)` into
+`PUT /tracks/{id}/rating`; MUI clear = rating 0. Library paging is exactly
+`limit=200` + the invariant-27 `onApproachBottom` hook, stopping at
+`rows.length >= total`, "N of M" header. E2e seeding rules: all specs share
+one harness DB (workers: 1) — seed with STABLE track identities (lazy
+insertion dedups) and per-run-stamped playlist names.**
+WHY: D9 forbids a data-fetching/state library, so the events are the only
+sanctioned cross-component channel — replacing them with prop-drilling or a
+store silently un-links the drawer/items views from the context-menu flows
+the events pin (unit-06's editor will be a third publisher). A divisor
+"cleanup" (e.g. /10) breaks the frozen 0–100 ⇄ 0–5 contract both
+`RatingStars.test.tsx` and the persistence e2e pin. Unstable e2e seed
+titles re-grow the catalog on every reuse-server run and desync the exact
+`200 of 253`-style totals that `library.spec.ts` pins (observed when the
+context-menu spec indexed 3 rows before it — see the unit-05 report).
