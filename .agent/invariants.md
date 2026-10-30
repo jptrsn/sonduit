@@ -36,6 +36,7 @@ surface it, do not silently pick a side.
 | 24 | Static dir resolved once per app: `SONDUIT_STATIC_DIR` → `<repo-root>/frontend/dist` → `backend/app/static` | architecture |
 | 25 | The SPA never sets identity headers; identity is the proxy's (supervisor-injected) input and invariant 7's resolution is the single source of truth | architecture |
 | 26 | The e2e harness builds `frontend/dist` itself (in `scripts/start-e2e.mjs`) and its spec asserts the U2 placeholder is not what is being served | architecture |
+| 27 | U4 frontend contracts: VirtualTable row/window rules, `onApproachBottom` once-per-`rows.length`, the `#/providers/:id?path=` stack + computed-`..` breadcrumb, tree top = path-less browse (backend defaults `{id}://`), e2e `workers: 1` | architecture |
 
 ## Data layer
 
@@ -341,3 +342,35 @@ passed — truthfully, because a local build gate had left a `dist` behind;
 the harness was never observing a fresh tree (AGENTS.md's two-claim rule).
 Removing the build step to "speed up e2e", or the guard because "the
 title already checks it", silently reinstates the misattribution.
+
+**27. U4 frontend contracts (intent 4, unit-04): the central table is the
+one `VirtualTable` (`src/components/VirtualTable.tsx`) — fixed 56 px rows,
+overscan 10, top/bottom spacer rows summing with visible rows to
+`rows.length × 56`, and `onApproachBottom` fires at most once per distinct
+`rows.length` when the last visible index is within 10 of the end. The
+browse level stack lives in the hash route (`#/providers/:providerId` +
+`?path=`); breadcrumb segments and the `..` row's up-navigation are
+COMPUTED from the current path — never from the row: the `..` parent comes
+from ONE shared helper, `parentBrowsePath` (`src/lib/browse.ts`), used by
+BOTH `BrowseView` and `ProvidersTree` (strip the last `/` segment; null =
+no-op at the provider top; never a trailing separator beyond `://`, never
+below `{providerId}://`) — the fixture `..` row's own `path`/`provider` are
+not trusted (the top-level `..` carries a fake `"root"`/"library"). Expanding a provider in the drawer
+tree fetches `browse` WITHOUT a `path` query — the MA client fills the
+default `{provider}://` (`app/ma/client.py`, pinned by intent-1 tests), so
+tree and table show the same top level. E2e runs `workers: 1` because the
+harness is one uvicorn + SQLite shared by all specs: any spec mutating
+provider scope must restore it (unit-04's does, plus a defensive re-enable
+in `search.spec.ts`).**
+WHY: unit-05's Library pagination is built on exactly the
+`onApproachBottom` contract (once per `rows.length`, re-arming on append —
+the vitest pins in `VirtualTable.test.tsx` are its spec), and unit-05's
+context menus mount into BrowseView's placeholder slot; a "cleanup" that
+re-fires the hook per scroll or measures rows breaks lazy loading silently.
+Reading `..` from the row would navigate to the fake `"root"` path → mock/MA
+400 → 502 error state where the UI should go up. Adding a `path` param to
+the tree's provider expansion duplicates the level under a second cache key
+(tree/table cache divergence, criterion 6's "no refetch"). Restoring
+parallel e2e workers re-introduces cross-spec races on the shared
+`provider_config` (the scope-toggle spec vs the search journey, which needs
+Spotify in scope).

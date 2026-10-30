@@ -26,13 +26,13 @@ const SHAPES: Shape[] = [
   },
 ]
 
-const SECTION_LABELS = ['Library', 'Providers', 'Smart Playlists', 'Static Playlists']
+const SECTION_LABELS = ['Library', 'Smart Playlists', 'Static Playlists']
 
 for (const shape of SHAPES) {
   test.describe(`Ingress shape: ${shape.name}`, () => {
     test.use(shape.extraHTTPHeaders ? { extraHTTPHeaders: shape.extraHTTPHeaders } : {})
 
-    test('panel loads, drawer has the four sections, Providers lists the mock MA, Library placeholder shows', async ({
+    test('panel loads, drawer has the sections + Providers tree, Library placeholder shows', async ({
       page,
     }) => {
       await page.goto(shape.path)
@@ -44,7 +44,7 @@ for (const shape of SHAPES) {
       // flight. The placeholder text must never be present.
       await expect(page.getByText('Scaffold shell')).toHaveCount(0)
 
-      // D3 drawer: all four sections.
+      // D3 drawer: the three navigation sections.
       const nav = page.getByRole('navigation', { name: 'Sonduit sections' })
       for (const label of SECTION_LABELS) {
         await expect(nav.getByRole('link', { name: label })).toBeVisible()
@@ -55,17 +55,15 @@ for (const shape of SHAPES) {
       await expect(page.getByRole('banner').getByRole('heading', { name: 'Library' })).toBeVisible()
       expect(page.url()).toContain('#/library')
 
-      // Providers section lists the mock MA's music providers (fixture
-      // data: Local Files + Spotify active, Tidal inactive).
-      await nav.getByRole('link', { name: 'Providers' }).click()
-      await expect(page.getByRole('heading', { name: 'Providers' })).toBeVisible()
-      const list = page.getByRole('list', { name: 'music providers' })
-      await expect(list).toBeVisible()
-      await expect(list.getByText('Local Files', { exact: true })).toBeVisible()
-      await expect(list.getByText('Spotify', { exact: true })).toBeVisible()
-      const tidal = list.getByRole('listitem').filter({ hasText: 'Tidal' })
-      await expect(tidal).toContainText('inactive')
-      await expect(tidal.getByRole('button')).toHaveAttribute('aria-disabled', 'true')
+      // D3 (unit-04): the drawer's Providers section IS the tree — it lists
+      // the mock MA's music providers (fixture data: Local Files + Spotify
+      // active, Tidal inactive → no expand control).
+      const tree = page.getByRole('region', { name: 'Providers' })
+      await expect(tree.getByText('Local Files')).toBeVisible()
+      await expect(tree.getByText('Spotify')).toBeVisible()
+      await expect(tree.getByText('Tidal')).toBeVisible()
+      await expect(tree.getByRole('button', { name: 'expand Local Files' })).toBeVisible()
+      await expect(tree.getByRole('button', { name: 'expand Tidal' })).toHaveCount(0)
     })
   })
 }

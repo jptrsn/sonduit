@@ -9,6 +9,12 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:18099',
   },
+  // The harness runs ONE uvicorn + mock MA (webServer) whose SQLite file is
+  // shared by every spec: unit-04's scope-toggle spec writes provider_config,
+  // so parallel workers would race provider scope against the search/browse
+  // specs. One worker keeps the suite deterministic (the whole e2e suite is
+  // seconds).
+  workers: 1,
   // chromium only (the unit spec's gate definition). `channel: 'chromium'`
   // runs headless on the full chromium build (new headless mode) rather
   // than the separate chromium-headless-shell artifact — one browser
