@@ -129,6 +129,31 @@ describe('LibraryView — criterion 3: incremental pages + total', () => {
     expect(tracks()).toHaveLength(2)
   })
 
+  it('dedupes appended rows by id when a server-side window shift re-serves a boundary row (invariant 28 paging)', async () => {
+    // A lazy insertion mid-paging (instant-create indexes a row into the
+    // DESC list) shifts the offset window: the offset=200 response can
+    // re-serve the row the client already has at index 199. Without the
+    // append dedupe, rows.length would OVERCOUNT (header "251 of 250").
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const page2 = url.includes('offset=200')
+        const items = page2 ? [ALL[199] as TrackRow, ...ALL.slice(200, 249)] : ALL.slice(0, 200)
+        return new Response(JSON.stringify({ items, total: 250 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }),
+    )
+    render(view())
+    await runTimers(0)
+    const scroller = makeRowsVisible(200 * ROW_HEIGHT)
+    fireScroll(scroller, 200 * ROW_HEIGHT - VIEWPORT_HEIGHT)
+    await runTimers(0)
+    expect(screen.getByText('249 of 250')).toBeInTheDocument()
+  })
+
   it('a debounced search resets the cursor: one fetch with q and offset=0, total refreshes', async () => {
     const { calls } = stubFetch(respondLibrary)
     const tracks = () => calls.filter((call) => call.url.startsWith('/api/tracks'))

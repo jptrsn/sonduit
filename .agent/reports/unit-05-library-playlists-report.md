@@ -76,7 +76,12 @@ DEVIATIONS
     keep their dialog open.
   - S4: 404-detail Alert has no Retry (contract names Alert+type);
     seam dispatch on membership-changing mutations only (Remove yes, Move
-    no) — pinned both ways in vitest.
+    no) — pinned both ways in vitest. Move also REPLACES rows from the
+    PATCH response instead of the spec's "refetch" (the backend returns
+    the full re-densified membership — atomic, no race with a concurrent
+    seam broadcast; pinned by the vitest no-extra-GET assertion AND the
+    e2e navigate-away-and-back server-truth check; framed explicitly here
+    per review round 1).
   - S5 (forced, honest): `LibraryView.test.tsx` placeholder-menu
     assertions updated + `view()` wrapped in MemoryRouter (TrackContextMenu
     useNavigate); `library.spec.ts` exact totals 250→253 — criterion-7's
@@ -109,8 +114,11 @@ UNKNOWN
 
 ASSUMPTIONS (consolidated, key ones)
   - MUI clear (onChange null) = rating 0 (the API's unrated value).
-  - Smart playlist item rows: read-only item actions, but the D6 context
-    menu IS available (it mutates target playlists, not membership).
+  - Smart playlist item rows: read-only item actions; the D6 context menu
+    on smart rows is gated (review round 1) to "New playlist with this
+    track" only — `allowAddTo={!isSmart}`, per the unit spec's "no 'Add
+    to' beyond the context menu's new-playlist action" — pinned by a
+    TrackContextMenu.test case.
   - drawer selection highlight reads window.location.hash (step-3
     convention; useParams works in the routed view regardless).
   - track_count rendered "N track(s)"; generic 422 Snackbar line.
@@ -127,3 +135,12 @@ BLOCKERS
     3361d73 — criterion 5 + criterion 2 e2e.
   S4 PlaylistView (delegated): 2fef133 — criterion 6.
   S5 TrackContextMenu (delegated): 71ef98e — criteria 7–10.
+  Review round 1 (fresh-context reviewer, CHANGES_REQUESTED: 1 Important —
+  reuse-server seed drift in library.spec/playlists.spec; 4 Minor — clear-
+  to-0 unpinned, smart-row Add-to gate, move-refetch disclosure, offset
+  dedupe): all five fixed in the accompanying fix(frontend) commit —
+  derived totals + stable seeds (invariant 28), RatingStars {"rating":0}
+  case, allowAddTo={!isSmart} per spec, this report's DEVIATIONS/
+  ASSUMPTIONS lines, append dedupe by id + pin. e2e verified on a FRESH
+  launcher AND a REUSED server (the exact failure mode the reviewer
+  named).

@@ -161,10 +161,14 @@ async function createItemsPlaylist(
   name: string,
   titles: string[],
 ): Promise<void> {
-  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  // STABLE track identities (invariant 28 — the harness DB persists across
+  // reuse-server runs): get_or_insert_track dedupes on
+  // (provider, provider_item_id), so re-seeding never grows the catalog.
+  // Only the PLAYLIST name is per-run-stamped (callers), which cannot
+  // affect any catalog total.
   const items = titles.map((title, index) => ({
     provider: 'local--1',
-    provider_item_id: `items-journey-${shape.name}-${stamp}-${index + 1}`,
+    provider_item_id: `items-journey-${shape.name}-${index + 1}`,
     title,
   }))
   const response = await page.request.post(`${shape.path}api/playlists`, {

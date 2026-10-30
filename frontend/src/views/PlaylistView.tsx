@@ -281,6 +281,7 @@ export function PlaylistView() {
         anchor={ctx?.anchor ?? null}
         identity={ctx?.identity ?? null}
         onClose={() => setCtx(null)}
+        allowAddTo={!isSmart}
       />
       <Menu anchorEl={menu?.anchor ?? null} open={menu !== null} onClose={() => setMenu(null)}>
         <MenuItem

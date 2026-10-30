@@ -4,8 +4,11 @@ import type { Page } from '@playwright/test'
 // Unit-05 step 2, criterion 4 (e2e half): the Library view over GET
 // /api/tracks — one POST /playlists with 250 generated items seeds the
 // catalog through the frozen trigger-(a) lazy indexing; fresh navigation to
-// #/library shows 200 rows + "200 of 253" (250 own + 3 stable foreign rows
-// re-seeded for order-independence — see seedLibrary); scrolling the virtual
+// #/library shows 200 rows + "200 of <total>" (250 own + the stable
+// foreign rows — the exact total is DERIVED from GET /api/tracks?limit=1
+// after seeding, so a reused harness server's accumulated stable seeds can
+// never desync a hardcoded number — invariant 28's e2e seeding discipline);
+// scrolling the virtual
 // scroller to the bottom loads the remaining 53 ("253 of 253"); the library
 // search field (300 ms debounce) drives the server-side q (the LIKE
 // semantics — every visible title contains "Track 1", and "Track 1" itself
@@ -36,13 +39,15 @@ async function seedLibrary(page: Page, shape: Shape): Promise<void> {
   // context-menu.spec (earlier alphabetically on the shared harness DB)
   // indexes three stable catalog rows through the same frozen journey: the
   // browse fixture's Midnight City (local--1/f-1) and its two 'Ctx Target'
-  // seeds. Re-seeding the identical identities here (get_or_insert_track
-  // dedupes on (provider, provider_item_id)) pins the catalog total at 253
-  // for THIS spec regardless of whether context-menu.spec ran before it —
-  // so the exact "N of M" assertions below hold in isolation AND in-suite.
+  // seeds; the rating-persistence journey below uses the two stable
+  // 'Rating Probe' rows. Re-seeding the identical identities here
+  // (get_or_insert_track dedupes on (provider, provider_item_id)) keeps
+  // this spec self-sufficient in isolation; the exact "N of M" assertions
+  // derive the total from GET /api/tracks rather than hardcoding it
+  // (invariant 28's e2e discipline).
   const foreign = await page.request.post(`${shape.path}api/playlists`, {
     data: {
-      name: `Seed Foreign 3 ${shape.name}`,
+      name: `Seed Foreign 5 ${shape.name}`,
       is_smart: false,
       items: [
         { provider: 'local--1', provider_item_id: 'f-1', title: 'Midnight City' },
@@ -51,6 +56,12 @@ async function seedLibrary(page: Page, shape: Shape): Promise<void> {
           provider: 'local--1',
           provider_item_id: 'ctx-target-prefixed',
           title: 'Ctx Target prefixed',
+        },
+        { provider: 'local--1', provider_item_id: 'rating-probe-bare', title: 'Rating Probe bare' },
+        {
+          provider: 'local--1',
+          provider_item_id: 'rating-probe-prefixed',
+          title: 'Rating Probe prefixed',
         },
       ],
     },
@@ -85,10 +96,22 @@ for (const shape of SHAPES) {
   test.describe(`Ingress shape: ${shape.name} — library`, () => {
     test.use(shape.extraHTTPHeaders ? { extraHTTPHeaders: shape.extraHTTPHeaders } : {})
 
-    test('250-item seed (+3 stable foreign rows) → fresh #/library shows 200 + "200 of 253", scroll loads 253, search filters server-side', async ({
+    test('250-item seed (+stable foreign rows) → fresh #/library shows 200 + "200 of <total>", scroll loads all, search filters server-side', async ({
       page,
     }) => {
       await seedLibrary(page, shape)
+
+      // The expected total is DERIVED from the server (not a spec-run-order
+      // hardcoded number): every spec's seeds use stable track identities
+      // (invariant 28), so a reused harness server's catalog is exactly
+      // what GET /api/tracks reports — and it cannot have grown between
+      // this call and the assertions below (no spec inserts concurrently;
+      // workers: 1).
+      const listBody = (await (
+        await page.request.get(`${shape.path}api/tracks?limit=1`)
+      ).json()) as { total: number }
+      const total = listBody.total
+      expect(total).toBeGreaterThanOrEqual(253) // 250 own + 3 foreign re-seeded
 
       // Fresh navigation (full document load) straight at the library route.
       await page.goto(`${shape.path}#/library`)
@@ -98,7 +121,7 @@ for (const shape of SHAPES) {
       await expect(page.getByText('Scaffold shell')).toHaveCount(0)
 
       const header = page.getByRole('main').getByText(/\d+ of \d+/)
-      await expect(header).toHaveText('200 of 253')
+      await expect(header).toHaveText(`200 of ${total}`)
       // Virtualized: only the visible window (+overscan) is in the DOM.
       expect(await page.locator('tbody tr[data-index]').count()).toBeLessThan(100)
 
@@ -109,7 +132,7 @@ for (const shape of SHAPES) {
       )
       await scroller.evaluate((el) => el.scrollTo(0, el.scrollHeight))
       await secondPage
-      await expect(header).toHaveText('253 of 253')
+      await expect(header).toHaveText(`${total} of ${total}`)
 
       // Server-side search (300 ms debounce): every visible row matches
       // /Track 1/ and "Track 1" itself is present. Back to the top first,
@@ -130,14 +153,19 @@ for (const shape of SHAPES) {
 }
 
 // Unit-05 criterion 2 (e2e half, deferred from step 2 — built in step 3):
-// the (b)-trigger persistence proof. This spec SEEDS ITS OWN ROW (a uniquely
-// titled track through the frozen trigger-(a) one-POST journey) so it is
-// fresh-unrated in every run — clicking an already-checked star would fire
-// no change event and no PUT (observed when both shapes shared a row the
-// first shape had rated). Rate the FIRST row (asserted to be the probe) 3.5
-// stars → exactly one PUT /api/tracks/{id}/rating {"rating":70}; the row
-// shows 3.5; RELOAD → the row (matched by its seeded title) still shows 3.5
-// — the default user's user_ratings row read back through GET /api/tracks.
+// the (b)-trigger persistence proof. This spec SEEDS ITS OWN ROW through
+// the frozen trigger-(a) one-POST journey with a STABLE identity
+// (invariant 28: a reused harness server's catalog must not grow run over
+// run). The rating itself is RESET to 0 (the unrated value) through the
+// frozen PUT before the click — clicking an already-checked star fires no
+// change event and no PUT (observed when both shapes shared a row the
+// first shape had rated). The row is located by SERVER-SIDE SEARCH, not a
+// first-row claim: under a reused DB the probe's date_added position is
+// inherited from the first insertion run, so any ordering assumption
+// breaks on run 2. Rate it 3.5 stars → exactly one PUT
+// /api/tracks/{id}/rating {"rating":70}; the row shows 3.5; RELOAD + re-
+// search → the row still shows 3.5 — the default user's user_ratings row
+// read back through GET /api/tracks.
 // (Checked-radio value is the observable: MUI's Rating DOM carries no
 // aria-valuenow — same substrate note as RatingStars.test.tsx. The click is
 // dispatched ON the 3.5 radio input: a star's half/full radios are both 1×1
@@ -150,13 +178,12 @@ for (const shape of SHAPES) {
   test.describe(`Ingress shape: ${shape.name} — rating persistence`, () => {
     test.use(shape.extraHTTPHeaders ? { extraHTTPHeaders: shape.extraHTTPHeaders } : {})
 
-    test('rate the first row 3.5 → reload → still 3.5 (user_ratings via GET /api/tracks)', async ({
+    test('rate the probe row 3.5 → reload → still 3.5 (user_ratings via GET /api/tracks)', async ({
       page,
     }) => {
-      // Fresh, never-rated probe row (unique titles per run → the DB
-      // accumulation across runs cannot collide or carry a rating).
-      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      const probeTitle = `Rating Probe ${shape.name} ${stamp}`
+      // Stable probe identity (seedLibrary re-seeds the same two): never
+      // grows the catalog, never collides across runs.
+      const probeTitle = `Rating Probe ${shape.name}`
       const seed = await page.request.post(`${shape.path}api/playlists`, {
         data: {
           name: `Seed ${probeTitle}`,
@@ -164,7 +191,7 @@ for (const shape of SHAPES) {
           items: [
             {
               provider: 'local--1',
-              provider_item_id: `rating-probe-${shape.name}-${stamp}`,
+              provider_item_id: `rating-probe-${shape.name}`,
               title: probeTitle,
             },
           ],
@@ -172,16 +199,30 @@ for (const shape of SHAPES) {
       })
       expect(seed.ok()).toBeTruthy()
 
+      // Deterministic pre-state: PUT {"rating":0} through the frozen
+      // contract (0 = unrated), so a prior run's rating cannot suppress the
+      // change event when 3.5 is clicked.
+      const probe = (await (
+        await page.request.get(
+          `${shape.path}api/tracks?limit=1&q=${encodeURIComponent(probeTitle)}`,
+        )
+      ).json()) as { items: { id: number }[] }
+      expect(probe.items).toHaveLength(1)
+      const reset = await page.request.put(
+        `${shape.path}api/tracks/${probe.items[0]?.id}/rating`,
+        { data: { rating: 0 } },
+      )
+      expect(reset.ok()).toBeTruthy()
+
       await page.goto(`${shape.path}#/library`)
       await expect(page).toHaveTitle('Sonduit')
       await expect(page.getByText('Scaffold shell')).toHaveCount(0)
       await expect(page.getByRole('main').getByText(/\d+ of \d+/)).toBeVisible()
 
       // The harness SEES the known-present row (AGENTS.md two-claim rule):
-      // the probe has the newest date_added → it is the first row.
-      const firstRow = page.locator('tbody tr[data-index]').first()
-      await expect(firstRow).toBeVisible()
-      await expect(firstRow.locator('td:nth-child(2)')).toHaveText(probeTitle)
+      // the server-side search filters the list to exactly the probe, so
+      // the row is reliably in the virtualized window.
+      await page.getByRole('textbox', { name: 'library search' }).fill(probeTitle)
       const row = page
         .locator('tbody tr[data-index]')
         .filter({ has: page.getByText(probeTitle, { exact: true }) })
@@ -213,9 +254,14 @@ for (const shape of SHAPES) {
       await expect(row.locator('input[type="radio"][value="3.5"]:checked')).toHaveCount(1)
 
       // Persistence is the observation: a full reload re-reads the rows
-      // from GET /api/tracks (the user_ratings join), no local state.
+      // from GET /api/tracks (the user_ratings join), no local state. The
+      // search must be re-applied — it is component state, not URL state —
+      // and with the now-STABLE probe identity its date_added position is
+      // inherited from the first insertion run, so the filter (not the
+      // virtualized window) is what puts the row on screen.
       await page.reload()
       await expect(page.getByRole('main').getByText(/\d+ of \d+/)).toBeVisible()
+      await page.getByRole('textbox', { name: 'library search' }).fill(probeTitle)
       const reloadedRow = page
         .locator('tbody tr[data-index]')
         .filter({ has: page.getByText(probeTitle, { exact: true }) })

@@ -90,6 +90,30 @@ describe('RatingStars — criterion 1: interactive PUT round trip', () => {
     await waitFor(() => expect(checkedRadioValues()).toEqual(['3.5']))
   })
 
+  it('clicking the already-checked 3.5 (MUI clear → onChange(null)) PUTs {"rating":0} — the frozen unrated value', async () => {
+    const { calls } = stubFetch(() => ({ status: 200, body: { track_id: 7, rating: 0 } }))
+    render(<RatingStars trackId={7} rating={70} interactive />)
+    expect(checkedRadioValues()).toEqual(['3.5'])
+
+    // MUI fires onChange(null) when the selected value is clicked again
+    // (Rating.js handleClear, wired to the radio input's onClick); the
+    // frozen mapping (invariant 28) is clear = rating 0 — dropping the
+    // `?? 0` would send {"rating":null} and 422 every clear, unnoticed.
+    // handleClear ignores zero-coordinate clicks (the keyboard guard),
+    // and jsdom rects are zero-sized so userEvent cannot lift clientX —
+    // a real mouse click carries coordinates, fireEvent carries them
+    // explicitly (clicking an already-checked radio fires click, not
+    // change, which is exactly the handleClear path).
+    fireEvent.click(screen.getByRole('radio', { name: '3.5 Stars' }), {
+      clientX: 5,
+      clientY: 5,
+    })
+
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]?.init.body).toBe('{"rating":0}')
+    await waitFor(() => expect(checkedRadioValues()).toEqual([]))
+  })
+
   it('a 404 track_not_found reverts the display to the prop and the Snackbar shows the structured detail', async () => {
     const { calls } = stubFetch(() => ({
       status: 404,

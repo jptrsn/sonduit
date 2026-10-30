@@ -123,7 +123,13 @@ export function LibraryView() {
         if (gen !== generationRef.current) {
           return
         }
-        setRows((prev) => [...(prev ?? []), ...data.items])
+        setRows((prev) => {
+          // The offset cursor over a date_added DESC list can re-serve
+          // boundary rows when a lazy insertion shifts the window mid
+          // paging (instant-create indexes rows) — dedupe by id on append.
+          const seen = new Set((prev ?? []).map((row) => row.id))
+          return [...(prev ?? []), ...data.items.filter((row) => !seen.has(row.id))]
+        })
         setTotal(data.total)
       })
       .catch((err: unknown) => {
