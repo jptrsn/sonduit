@@ -58,7 +58,7 @@ for (const shape of SHAPES) {
         await expect(scopeSpotify).toBeChecked()
       }
 
-      const searchField = page.getByRole('textbox', { name: 'search' })
+      const searchField = page.getByRole('textbox', { name: 'search', exact: true })
       const rows = page.getByRole('row')
 
       await searchField.fill('Daft')
@@ -89,8 +89,12 @@ for (const shape of SHAPES) {
       await expect(rows.filter({ hasText: 'Get Lucky' })).toHaveCount(0)
 
       // Clear → the previous view (Library) returns without another fetch.
+      // (The U3 "Library placeholder" text is gone since unit-05 S2: the real
+      // Library view is the previous view — identified by its search field +
+      // "N of M" header, shape-agnostic to whatever the shared DB holds.)
       await page.getByRole('button', { name: 'clear search' }).click()
-      await expect(page.getByText(/Library placeholder/)).toBeVisible()
+      await expect(page.getByRole('textbox', { name: 'library search' })).toBeVisible()
+      await expect(page.getByText(/^\d+ of \d+$/)).toBeVisible()
       await expect(
         page.getByRole('banner').getByRole('heading', { name: 'Library' }),
       ).toBeVisible()

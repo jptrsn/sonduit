@@ -2,9 +2,7 @@ import { useEffect, useState } from 'react'
 import CloseIcon from '@mui/icons-material/Close'
 import LibraryMusic from '@mui/icons-material/LibraryMusic'
 import MenuIcon from '@mui/icons-material/Menu'
-import QueueMusic from '@mui/icons-material/QueueMusic'
 import SearchIcon from '@mui/icons-material/Search'
-import Tune from '@mui/icons-material/Tune'
 import {
   AppBar,
   Box,
@@ -31,6 +29,7 @@ import {
   useNavigate,
   useSearchParams,
 } from 'react-router-dom'
+import PlaylistsDrawer from './components/PlaylistsDrawer'
 import ProvidersTree from './components/ProvidersTree'
 import { apiFetch } from './lib/api'
 import type { ProviderInfo } from './lib/types'
@@ -38,11 +37,7 @@ import SearchView from './views/SearchView'
 
 const DRAWER_WIDTH = 240
 
-const SECTIONS = [
-  { title: 'Library', path: '/library', icon: <LibraryMusic /> },
-  { title: 'Smart Playlists', path: '/playlists/smart', icon: <Tune /> },
-  { title: 'Static Playlists', path: '/playlists/static', icon: <QueueMusic /> },
-]
+const SECTIONS = [{ title: 'Library', path: '/library', icon: <LibraryMusic /> }]
 
 // D3 app-bar breadcrumb (browse view): one clickable segment per level of
 // the `?path=` stack (top = provider name). Each segment navigates to that
@@ -129,6 +124,12 @@ export default function App() {
       {/* D3: the drawer's Providers section *is* the tree (tree =
           navigation); the central table is where row features live. */}
       <ProvidersTree />
+      {/* D3/US-07 (unit-05 step 3): the Smart/Static playlist LINK sections
+          are replaced by the live PlaylistsDrawer sections (one GET
+          /playlists, split by is_smart; entries navigate to
+          /playlists/:playlistId). */}
+      <Divider />
+      <PlaylistsDrawer />
     </Box>
   )
 

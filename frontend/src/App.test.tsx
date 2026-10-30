@@ -5,11 +5,19 @@ import { RouterProvider } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAppRouter } from './router'
 import { stubFetch } from './test/fetch-stub'
-import { providersList } from './test/fixtures'
+import { playlistsList, providersList } from './test/fixtures'
 import { fireResize, stubViewportRect } from './test/virtual'
 import type { BrowseRow, SearchRow } from './lib/types'
 
-const SECTION_LABELS = ['Library', 'Smart Playlists', 'Static Playlists']
+// Unit-05 step 3: the drawer's Smart/Static LINK sections are replaced by
+// the PlaylistsDrawer — the nav keeps only the Library link, the playlist
+// sections are headings + per-section New buttons (asserted separately).
+const APP_FETCH_DEFAULTS = (url: string) =>
+  url.endsWith('/api/playlists')
+    ? { status: 200 as const, body: playlistsList }
+    : url.startsWith('/api/tracks')
+      ? { status: 200 as const, body: { items: [], total: 0 } }
+      : { status: 200 as const, body: [] }
 
 afterEach(() => {
   cleanup()
@@ -108,12 +116,32 @@ const SEARCH_ROWS: SearchRow[] = [
 
 describe('app shell (D3 / FR-1.1, criterion 2)', () => {
   it('renders the drawer sections + Providers tree, the app bar, and the central pane', async () => {
+    stubFetch(APP_FETCH_DEFAULTS)
     window.location.hash = '#/library'
     renderApp()
     const nav = await screen.findByRole('navigation', { name: 'Sonduit sections' })
-    for (const label of SECTION_LABELS) {
-      expect(within(nav).getByRole('link', { name: label })).toBeInTheDocument()
-    }
+    expect(within(nav).getByRole('link', { name: 'Library' })).toBeInTheDocument()
+    // Unit-05 step 3: no dead /playlists/smart|static links remain.
+    expect(within(nav).queryByRole('link', { name: 'Smart Playlists' })).toBeNull()
+    expect(within(nav).queryByRole('link', { name: 'Static Playlists' })).toBeNull()
+
+    // D3: the two playlist sections live in the PlaylistsDrawer — headings
+    // + the per-section "New" affordances (smart's is the unit-06
+    // placeholder: disabled).
+    const playlists = await screen.findByRole('region', { name: 'Playlists' })
+    expect(
+      within(playlists).getByRole('heading', { name: 'Static Playlists' }),
+    ).toBeInTheDocument()
+    expect(
+      within(playlists).getByRole('heading', { name: 'Smart Playlists' }),
+    ).toBeInTheDocument()
+    expect(
+      within(playlists).getByRole('button', { name: 'new static playlist' }),
+    ).toBeEnabled()
+    expect(
+      within(playlists).getByRole('button', { name: 'new smart playlist' }),
+    ).toBeDisabled()
+
     // D3: the drawer's Providers section IS the tree (US-02).
     expect(await screen.findByRole('heading', { name: 'Providers' })).toBeInTheDocument()
     expect(screen.getByRole('banner')).toBeInTheDocument()
@@ -121,6 +149,7 @@ describe('app shell (D3 / FR-1.1, criterion 2)', () => {
   })
 
   it('titles the app bar with the current view', async () => {
+    stubFetch(APP_FETCH_DEFAULTS)
     window.location.hash = '#/library'
     renderApp()
     expect(await screen.findByRole('heading', { level: 1, name: 'Library' })).toBeInTheDocument()

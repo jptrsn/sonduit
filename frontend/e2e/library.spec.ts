@@ -101,3 +101,99 @@ for (const shape of SHAPES) {
     })
   })
 }
+
+// Unit-05 criterion 2 (e2e half, deferred from step 2 — built in step 3):
+// the (b)-trigger persistence proof. This spec SEEDS ITS OWN ROW (a uniquely
+// titled track through the frozen trigger-(a) one-POST journey) so it is
+// fresh-unrated in every run — clicking an already-checked star would fire
+// no change event and no PUT (observed when both shapes shared a row the
+// first shape had rated). Rate the FIRST row (asserted to be the probe) 3.5
+// stars → exactly one PUT /api/tracks/{id}/rating {"rating":70}; the row
+// shows 3.5; RELOAD → the row (matched by its seeded title) still shows 3.5
+// — the default user's user_ratings row read back through GET /api/tracks.
+// (Checked-radio value is the observable: MUI's Rating DOM carries no
+// aria-valuenow — same substrate note as RatingStars.test.tsx. The click is
+// dispatched ON the 3.5 radio input: a star's half/full radios are both 1×1
+// visually-hidden at the label origin, so a real pointer click cannot
+// separate 3.0 from 3.5 — the browser hit-test resolves to one of them
+// (observed: a pointer click landed on the 3.0 sibling → {"rating":60}).
+// input.click() is exactly the activation path React's onChange listens to,
+// the same path RatingStars.test drives under jsdom.)
+for (const shape of SHAPES) {
+  test.describe(`Ingress shape: ${shape.name} — rating persistence`, () => {
+    test.use(shape.extraHTTPHeaders ? { extraHTTPHeaders: shape.extraHTTPHeaders } : {})
+
+    test('rate the first row 3.5 → reload → still 3.5 (user_ratings via GET /api/tracks)', async ({
+      page,
+    }) => {
+      // Fresh, never-rated probe row (unique titles per run → the DB
+      // accumulation across runs cannot collide or carry a rating).
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const probeTitle = `Rating Probe ${shape.name} ${stamp}`
+      const seed = await page.request.post(`${shape.path}api/playlists`, {
+        data: {
+          name: `Seed ${probeTitle}`,
+          is_smart: false,
+          items: [
+            {
+              provider: 'local--1',
+              provider_item_id: `rating-probe-${shape.name}-${stamp}`,
+              title: probeTitle,
+            },
+          ],
+        },
+      })
+      expect(seed.ok()).toBeTruthy()
+
+      await page.goto(`${shape.path}#/library`)
+      await expect(page).toHaveTitle('Sonduit')
+      await expect(page.getByText('Scaffold shell')).toHaveCount(0)
+      await expect(page.getByRole('main').getByText(/\d+ of \d+/)).toBeVisible()
+
+      // The harness SEES the known-present row (AGENTS.md two-claim rule):
+      // the probe has the newest date_added → it is the first row.
+      const firstRow = page.locator('tbody tr[data-index]').first()
+      await expect(firstRow).toBeVisible()
+      await expect(firstRow.locator('td:nth-child(2)')).toHaveText(probeTitle)
+      const row = page
+        .locator('tbody tr[data-index]')
+        .filter({ has: page.getByText(probeTitle, { exact: true }) })
+      await expect(row).toHaveCount(1)
+
+      const puts: string[] = []
+      page.on('response', (response) => {
+        if (
+          /\/api\/tracks\/\d+\/rating$/.test(response.url()) &&
+          response.request().method() === 'PUT'
+        ) {
+          puts.push(String(response.request().postData()))
+        }
+      })
+      const putRating = page.waitForResponse(
+        (response) =>
+          /\/api\/tracks\/\d+\/rating$/.test(response.url()) &&
+          response.request().method() === 'PUT',
+      )
+      await row
+        .getByRole('radio', { name: '3.5 Stars' })
+        .evaluate((el) => (el as HTMLInputElement).click())
+      const put = await putRating
+      expect(put.request().postData()).toBe('{"rating":70}')
+      expect(put.status()).toBe(200)
+      await expect.poll(() => puts).toEqual(['{"rating":70}'])
+
+      // The row shows 3.5 (the half-star the user clicked, 70/20).
+      await expect(row.locator('input[type="radio"][value="3.5"]:checked')).toHaveCount(1)
+
+      // Persistence is the observation: a full reload re-reads the rows
+      // from GET /api/tracks (the user_ratings join), no local state.
+      await page.reload()
+      await expect(page.getByRole('main').getByText(/\d+ of \d+/)).toBeVisible()
+      const reloadedRow = page
+        .locator('tbody tr[data-index]')
+        .filter({ has: page.getByText(probeTitle, { exact: true }) })
+      await expect(reloadedRow).toHaveCount(1)
+      await expect(reloadedRow.locator('input[type="radio"][value="3.5"]:checked')).toHaveCount(1)
+    })
+  })
+}
