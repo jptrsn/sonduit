@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { MouseEvent } from 'react'
 import MoreVert from '@mui/icons-material/MoreVert'
-import { Alert, Button, IconButton, Menu, MenuItem, TextField, Typography } from '@mui/material'
+import { Alert, Button, IconButton, TextField, Typography } from '@mui/material'
 import { Artwork } from '../components/Artwork'
 import { RatingStars } from '../components/RatingStars'
+import { TrackContextMenu, payloadFromTrackRow } from '../components/TrackContextMenu'
 import { VirtualTable } from '../components/VirtualTable'
 import type { VirtualColumn } from '../components/VirtualTable'
 import { ApiError, apiFetch } from '../lib/api'
 import { formatDuration } from '../lib/format'
-import type { TrackRow } from '../lib/types'
+import type { ItemPayload, TrackRow } from '../lib/types'
 
 const PAGE_SIZE = 200
 const DEBOUNCE_MS = 300
@@ -62,7 +62,9 @@ export function LibraryView() {
   const [total, setTotal] = useState(0)
   const [error, setError] = useState<FetchError | null>(null)
   const [retryTick, setRetryTick] = useState(0)
-  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  // D6 context menu: one menu per view, opened by either trigger (the row
+  // contextmenu or the row's "row actions" IconButton — parity, criterion 10).
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; identity: ItemPayload } | null>(null)
 
   // inFlight is a ref, not state: onApproachBottom fires from the
   // VirtualTable's effect, so the guard must be visible synchronously to
@@ -136,9 +138,8 @@ export function LibraryView() {
       })
   }, [rows, total, q])
 
-  const openPlaceholderMenu = (event: MouseEvent<HTMLElement>): void => {
-    event.stopPropagation()
-    setMenuAnchor(event.currentTarget)
+  const openMenu = (row: TrackRow, anchor: HTMLElement): void => {
+    setMenu({ anchor, identity: payloadFromTrackRow(row) })
   }
 
   const columns: VirtualColumn<TrackRow>[] = [
@@ -188,10 +189,17 @@ export function LibraryView() {
     {
       id: 'actions',
       header: '',
-      // Every Library row is a track, so every row carries the slot.
-      // Placeholder only — the actions themselves land in unit-05 step 5.
-      renderCell: () => (
-        <IconButton aria-label="row actions" size="small" onClick={openPlaceholderMenu}>
+      // Every Library row is a track, so every row carries the slot — the
+      // same D6 menu the row contextmenu opens (criterion 10 parity).
+      renderCell: (row) => (
+        <IconButton
+          aria-label="row actions"
+          size="small"
+          onClick={(event) => {
+            event.stopPropagation()
+            openMenu(row, event.currentTarget)
+          }}
+        >
           <MoreVert />
         </IconButton>
       ),
@@ -232,16 +240,18 @@ export function LibraryView() {
             rows={rows}
             columns={columns}
             getRowKey={(row) => row.id}
-            onRowContextMenu={(_row, _index, event) => {
-              setMenuAnchor(event.currentTarget as HTMLElement)
+            onRowContextMenu={(row, _index, event) => {
+              openMenu(row, event.currentTarget as HTMLElement)
             }}
             onApproachBottom={loadMore}
           />
         </>
       )}
-      <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}>
-        <MenuItem disabled>Actions land in unit-05</MenuItem>
-      </Menu>
+      <TrackContextMenu
+        anchor={menu?.anchor ?? null}
+        identity={menu?.identity ?? null}
+        onClose={() => setMenu(null)}
+      />
     </>
   )
 }

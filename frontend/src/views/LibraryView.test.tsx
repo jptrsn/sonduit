@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
+import { MemoryRouter } from 'react-router-dom'
 import { LibraryView } from './LibraryView'
 import { stubFetch } from '../test/fetch-stub'
 import type { StubResponse } from '../test/fetch-stub'
@@ -55,7 +56,11 @@ function respondLibrary(url: string): StubResponse {
 function view() {
   return (
     <ThemeProvider theme={createTheme()}>
-      <LibraryView />
+      {/* MemoryRouter (unit-05 step 5): the wired-in TrackContextMenu uses
+          useNavigate for the instant-create "Open" offer. */}
+      <MemoryRouter>
+        <LibraryView />
+      </MemoryRouter>
     </ThemeProvider>
   )
 }
@@ -175,8 +180,8 @@ describe('LibraryView — criterion 3: the TrackRow adapter columns', () => {
   })
 })
 
-describe('LibraryView — context-menu placeholder (unit-05 step 5 slot)', () => {
-  it('the "row actions" IconButton opens the disabled placeholder menu', async () => {
+describe('LibraryView — D6 context menu (unit-05 step 5)', () => {
+  it('the "row actions" IconButton opens the D6 menu with both actions', async () => {
     stubFetch(respondLibrary)
     render(view())
     await runTimers(0)
@@ -185,11 +190,14 @@ describe('LibraryView — context-menu placeholder (unit-05 step 5 slot)', () =>
     const row = screen.getByText('Track 1', { exact: true }).closest('tr') as HTMLElement
     fireEvent.click(within(row).getByRole('button', { name: 'row actions' }))
     await runTimers(0)
-    const placeholder = screen.getByText('Actions land in unit-05')
-    expect(placeholder).toHaveAttribute('aria-disabled', 'true')
+    const menu = screen.getByRole('menu')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'New playlist with this track' }),
+    ).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Add to playlist…' })).toBeInTheDocument()
   })
 
-  it('right-clicking a row opens the same placeholder menu', async () => {
+  it('right-clicking a row opens the same menu', async () => {
     stubFetch(respondLibrary)
     render(view())
     await runTimers(0)
@@ -198,7 +206,11 @@ describe('LibraryView — context-menu placeholder (unit-05 step 5 slot)', () =>
     const row = screen.getByText('Track 1', { exact: true }).closest('tr') as HTMLElement
     fireEvent.contextMenu(row)
     await runTimers(0)
-    expect(screen.getByText('Actions land in unit-05')).toBeInTheDocument()
+    const menu = screen.getByRole('menu')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'New playlist with this track' }),
+    ).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Add to playlist…' })).toBeInTheDocument()
   })
 })
 

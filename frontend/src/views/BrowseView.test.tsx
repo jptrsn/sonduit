@@ -343,10 +343,17 @@ describe('BrowseView — states', () => {
   })
 })
 
-// Criterion 9/10 placeholder slot: both triggers (button + contextmenu) open
-// the same disabled menu; unit-05 wires the real actions.
-describe('BrowseView — track-row actions placeholder', () => {
-  it('the track row has a "row actions" IconButton opening the unit-05 placeholder menu', async () => {
+// Criterion 10 (unit-05 step 5): both triggers (button + contextmenu) open
+// the SAME D6 menu with the two frozen actions; folder rows get neither.
+describe('BrowseView — track-row actions (D6 menu)', () => {
+  const expectBothActions = (menu: HTMLElement): void => {
+    expect(
+      within(menu).getByRole('menuitem', { name: 'New playlist with this track' }),
+    ).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Add to playlist…' })).toBeInTheDocument()
+  }
+
+  it('the track row has a "row actions" IconButton opening the D6 menu with both actions', async () => {
     stubFetch(respondBrowse)
     renderView('/providers/local--1?path=local--1%3A%2F%2FMusic')
     await primeRows("Midnight City — M83 — Hurry Up, We're Dreaming")
@@ -356,21 +363,20 @@ describe('BrowseView — track-row actions placeholder', () => {
     expect(screen.getAllByRole('button', { name: 'row actions' })).toHaveLength(1)
 
     await userEvent.click(button)
-    const placeholder = await screen.findByText('Actions land in unit-05')
-    expect(placeholder).toHaveAttribute('aria-disabled', 'true')
+    expectBothActions(await screen.findByRole('menu'))
   })
 
-  it('right-click opens the placeholder menu on a track row, not on a folder row', async () => {
+  it('right-click opens the D6 menu on a track row, not on a folder row', async () => {
     stubFetch(respondBrowse)
     renderView('/providers/local--1?path=local--1%3A%2F%2FMusic')
     await primeRows("Midnight City — M83 — Hurry Up, We're Dreaming")
 
     fireEvent.contextMenu(screen.getByText('..').closest('tr') as HTMLElement)
-    expect(screen.queryByText('Actions land in unit-05')).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
 
     fireEvent.contextMenu(
       screen.getByText("Midnight City — M83 — Hurry Up, We're Dreaming").closest('tr') as HTMLElement,
     )
-    expect(await screen.findByText('Actions land in unit-05')).toBeInTheDocument()
+    expectBothActions(await screen.findByRole('menu'))
   })
 })

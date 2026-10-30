@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react'
-import type { MouseEvent } from 'react'
 import MoreVert from '@mui/icons-material/MoreVert'
-import { Alert, Button, IconButton, Menu, MenuItem, Typography } from '@mui/material'
+import { Alert, Button, IconButton, Typography } from '@mui/material'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Artwork } from '../components/Artwork'
+import { TrackContextMenu, payloadFromBrowseRow } from '../components/TrackContextMenu'
 import { VirtualTable } from '../components/VirtualTable'
 import type { VirtualColumn } from '../components/VirtualTable'
 import { ApiError, apiFetch } from '../lib/api'
 import { parentBrowsePath } from '../lib/browse'
 import { formatDuration } from '../lib/format'
-import type { BrowseRow } from '../lib/types'
+import type { BrowseRow, ItemPayload } from '../lib/types'
 
 const EM_DASH = '—'
 
@@ -38,7 +38,10 @@ export function BrowseView() {
   const [error, setError] = useState<BrowseError | null>(null)
   const [loading, setLoading] = useState(true)
   const [retryTick, setRetryTick] = useState(0)
-  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  // D6 context menu (track rows only): one menu per view, opened by either
+  // trigger — the row contextmenu or the row's "row actions" IconButton
+  // (criterion 10 parity).
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; identity: ItemPayload } | null>(null)
 
   useEffect(() => {
     if (providerId === undefined) {
@@ -48,7 +51,7 @@ export function BrowseView() {
     setLoading(true)
     setError(null)
     setRows(null)
-    setMenuAnchor(null)
+    setMenu(null)
     // Top level = no `path` query at all (the frozen browse endpoint's shape).
     const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`
     apiFetch<BrowseRow[]>(`/providers/${providerId}/browse${query}`)
@@ -107,9 +110,13 @@ export function BrowseView() {
     }
   }
 
-  const openPlaceholderMenu = (event: MouseEvent<HTMLElement>): void => {
-    event.stopPropagation()
-    setMenuAnchor(event.currentTarget)
+  // Track rows with a candidate identity open the D6 menu; everything else
+  // (folders, candidate-less rows → payloadFromBrowseRow null) opens nothing.
+  const openMenu = (row: BrowseRow, anchor: HTMLElement): void => {
+    const identity = payloadFromBrowseRow(row)
+    if (identity !== null) {
+      setMenu({ anchor, identity })
+    }
   }
 
   const columns: VirtualColumn<BrowseRow>[] = [
@@ -139,8 +146,15 @@ export function BrowseView() {
       header: '',
       renderCell: (row) =>
         row.media_type === 'track' ? (
-          // Placeholder slot only — the actions themselves land in unit-05.
-          <IconButton aria-label="row actions" size="small" onClick={openPlaceholderMenu}>
+          // The same D6 menu the row contextmenu opens (criterion 10 parity).
+          <IconButton
+            aria-label="row actions"
+            size="small"
+            onClick={(event) => {
+              event.stopPropagation()
+              openMenu(row, event.currentTarget)
+            }}
+          >
             <MoreVert />
           </IconButton>
         ) : null,
@@ -182,13 +196,15 @@ export function BrowseView() {
         onRowClick={handleRowClick}
         onRowContextMenu={(row, _index, event) => {
           if (row.media_type === 'track') {
-            setMenuAnchor(event.currentTarget as HTMLElement)
+            openMenu(row, event.currentTarget as HTMLElement)
           }
         }}
       />
-      <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}>
-        <MenuItem disabled>Actions land in unit-05</MenuItem>
-      </Menu>
+      <TrackContextMenu
+        anchor={menu?.anchor ?? null}
+        identity={menu?.identity ?? null}
+        onClose={() => setMenu(null)}
+      />
     </>
   )
 }

@@ -4,15 +4,18 @@ import type { Page } from '@playwright/test'
 // Unit-05 step 2, criterion 4 (e2e half): the Library view over GET
 // /api/tracks — one POST /playlists with 250 generated items seeds the
 // catalog through the frozen trigger-(a) lazy indexing; fresh navigation to
-// #/library shows 200 rows + "200 of 250"; scrolling the virtual scroller
-// to the bottom loads the remaining 50 ("250 of 250"); the library search
-// field (300 ms debounce) drives the server-side q (the LIKE semantics —
-// every visible title contains "Track 1", and "Track 1" itself is present).
-// Mirrors app-shell.spec's two-shape pattern (bare + Ingress prefix).
+// #/library shows 200 rows + "200 of 253" (250 own + 3 stable foreign rows
+// re-seeded for order-independence — see seedLibrary); scrolling the virtual
+// scroller to the bottom loads the remaining 53 ("253 of 253"); the library
+// search field (300 ms debounce) drives the server-side q (the LIKE
+// semantics — every visible title contains "Track 1", and "Track 1" itself
+// is present). Mirrors app-shell.spec's two-shape pattern (bare + Ingress
+// prefix).
 //
 // Shared harness DB (workers: 1): the seed PERSISTS — provider_item_ids are
-// fixed ("seed-N") so get_or_insert_track makes re-seeding idempotent, and
-// this spec pins no totals outside its own seeded counts.
+// fixed ("seed-N", plus the 3 context-menu.spec identities) so
+// get_or_insert_track makes re-seeding idempotent, and this spec pins no
+// totals outside its own seeded counts + those 3 foreign rows.
 
 interface Shape {
   name: string
@@ -30,6 +33,30 @@ const SHAPES: Shape[] = [
 ]
 
 async function seedLibrary(page: Page, shape: Shape): Promise<void> {
+  // context-menu.spec (earlier alphabetically on the shared harness DB)
+  // indexes three stable catalog rows through the same frozen journey: the
+  // browse fixture's Midnight City (local--1/f-1) and its two 'Ctx Target'
+  // seeds. Re-seeding the identical identities here (get_or_insert_track
+  // dedupes on (provider, provider_item_id)) pins the catalog total at 253
+  // for THIS spec regardless of whether context-menu.spec ran before it —
+  // so the exact "N of M" assertions below hold in isolation AND in-suite.
+  const foreign = await page.request.post(`${shape.path}api/playlists`, {
+    data: {
+      name: `Seed Foreign 3 ${shape.name}`,
+      is_smart: false,
+      items: [
+        { provider: 'local--1', provider_item_id: 'f-1', title: 'Midnight City' },
+        { provider: 'local--1', provider_item_id: 'ctx-target-bare', title: 'Ctx Target bare' },
+        {
+          provider: 'local--1',
+          provider_item_id: 'ctx-target-prefixed',
+          title: 'Ctx Target prefixed',
+        },
+      ],
+    },
+  })
+  expect(foreign.ok()).toBeTruthy()
+
   const items = Array.from({ length: 250 }, (_, i) => ({
     provider: 'local--1',
     provider_item_id: `seed-${i + 1}`,
@@ -58,7 +85,7 @@ for (const shape of SHAPES) {
   test.describe(`Ingress shape: ${shape.name} — library`, () => {
     test.use(shape.extraHTTPHeaders ? { extraHTTPHeaders: shape.extraHTTPHeaders } : {})
 
-    test('250-item seed → fresh #/library shows 200 + "200 of 250", scroll loads 250, search filters server-side', async ({
+    test('250-item seed (+3 stable foreign rows) → fresh #/library shows 200 + "200 of 253", scroll loads 253, search filters server-side', async ({
       page,
     }) => {
       await seedLibrary(page, shape)
@@ -71,7 +98,7 @@ for (const shape of SHAPES) {
       await expect(page.getByText('Scaffold shell')).toHaveCount(0)
 
       const header = page.getByRole('main').getByText(/\d+ of \d+/)
-      await expect(header).toHaveText('200 of 250')
+      await expect(header).toHaveText('200 of 253')
       // Virtualized: only the visible window (+overscan) is in the DOM.
       expect(await page.locator('tbody tr[data-index]').count()).toBeLessThan(100)
 
@@ -82,7 +109,7 @@ for (const shape of SHAPES) {
       )
       await scroller.evaluate((el) => el.scrollTo(0, el.scrollHeight))
       await secondPage
-      await expect(header).toHaveText('250 of 250')
+      await expect(header).toHaveText('253 of 253')
 
       // Server-side search (300 ms debounce): every visible row matches
       // /Track 1/ and "Track 1" itself is present. Back to the top first,

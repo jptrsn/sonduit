@@ -5,11 +5,16 @@ import { useParams } from 'react-router-dom'
 import { Artwork } from '../components/Artwork'
 import { PLAYLISTS_CHANGED_EVENT } from '../components/PlaylistsDrawer'
 import { RatingStars } from '../components/RatingStars'
+import {
+  PLAYLIST_ITEMS_UPDATED_EVENT,
+  TrackContextMenu,
+  payloadFromTrackRow,
+} from '../components/TrackContextMenu'
 import { VirtualTable } from '../components/VirtualTable'
 import type { VirtualColumn } from '../components/VirtualTable'
 import { ApiError, ValidationErrors, apiFetch } from '../lib/api'
 import { formatDuration } from '../lib/format'
-import type { PlaylistItemRow, PlaylistOut } from '../lib/types'
+import type { ItemPayload, PlaylistItemRow, PlaylistOut } from '../lib/types'
 
 const EM_DASH = '—'
 
@@ -67,6 +72,11 @@ export function PlaylistView() {
   const [error, setError] = useState<FetchError | null>(null)
   const [snackbar, setSnackbar] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ row: PlaylistItemRow; anchor: HTMLElement } | null>(null)
+  // D6 context menu (right-click, static AND smart rows): the flows mutate
+  // the TARGET playlist, never this row's membership — so smart's computed
+  // membership is untouched and the context menu is allowed there (the
+  // static-only REMOVE/MOVE item-actions menu stays exactly as-is).
+  const [ctx, setCtx] = useState<{ anchor: HTMLElement; identity: ItemPayload } | null>(null)
 
   // Detail + items fetched in parallel (one effect keyed on the route
   // param); either failure lands in the load-time error branch.
@@ -96,6 +106,25 @@ export function PlaylistView() {
       })
     return () => {
       cancelled = true
+    }
+  }, [playlistId])
+
+  // D6's add-to flow broadcasts the POST /playlists/{id}/items 200 body (the
+  // full updated membership): when it names the on-screen playlist, the body
+  // REPLACES the rows — no extra GET.
+  useEffect(() => {
+    if (playlistId === undefined) {
+      return
+    }
+    const onItemsUpdated = (event: Event): void => {
+      const { detail } = event as CustomEvent<{ playlistId: number; items: PlaylistItemRow[] }>
+      if (detail !== undefined && Number(detail.playlistId) === Number(playlistId)) {
+        setRows(detail.items)
+      }
+    }
+    window.addEventListener(PLAYLIST_ITEMS_UPDATED_EVENT, onItemsUpdated)
+    return () => {
+      window.removeEventListener(PLAYLIST_ITEMS_UPDATED_EVENT, onItemsUpdated)
     }
   }, [playlistId])
 
@@ -240,11 +269,19 @@ export function PlaylistView() {
                 rows={rows}
                 columns={columns}
                 getRowKey={(row) => row.id}
+                onRowContextMenu={(row, _index, event) => {
+                  setCtx({ anchor: event.currentTarget as HTMLElement, identity: payloadFromTrackRow(row) })
+                }}
               />
             </>
           )}
         </>
       )}
+      <TrackContextMenu
+        anchor={ctx?.anchor ?? null}
+        identity={ctx?.identity ?? null}
+        onClose={() => setCtx(null)}
+      />
       <Menu anchorEl={menu?.anchor ?? null} open={menu !== null} onClose={() => setMenu(null)}>
         <MenuItem
           onClick={() => {
