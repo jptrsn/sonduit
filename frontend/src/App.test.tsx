@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAppRouter } from './router'
 import { stubFetch } from './test/fetch-stub'
 import { providersList } from './test/fixtures'
+import { fireResize, stubViewportRect } from './test/virtual'
+import type { BrowseRow, SearchRow } from './lib/types'
 
-const SECTION_LABELS = ['Library', 'Providers', 'Smart Playlists', 'Static Playlists']
+const SECTION_LABELS = ['Library', 'Smart Playlists', 'Static Playlists']
 
 afterEach(() => {
   cleanup()
@@ -24,14 +26,87 @@ function renderApp() {
   )
 }
 
+function browseRow(overrides: Partial<BrowseRow>): BrowseRow {
+  return {
+    item_id: 'x',
+    provider: 'local--1',
+    name: 'x',
+    media_type: 'folder',
+    is_folder: true,
+    path: null,
+    uri: null,
+    artwork_url: null,
+    title: null,
+    artist: null,
+    album: null,
+    duration: null,
+    track: null,
+    ...overrides,
+  }
+}
+
+const LOCAL_TOP: BrowseRow[] = [
+  browseRow({ item_id: 'root', name: '..', path: 'root' }),
+  browseRow({ item_id: 'Music', name: 'Music', path: 'local--1://Music' }),
+  browseRow({
+    item_id: 'f-2',
+    name: 'No Metadata',
+    media_type: 'track',
+    is_folder: false,
+    title: 'No Metadata',
+    duration: 0,
+  }),
+]
+
+const LOCAL_MUSIC: BrowseRow[] = [
+  browseRow({ item_id: 'back', name: '..', path: 'local--1://' }),
+  browseRow({
+    item_id: 'f-1',
+    name: 'Midnight City',
+    media_type: 'track',
+    is_folder: false,
+    title: 'Midnight City',
+    artist: 'M83',
+    album: "Hurry Up, We're Dreaming",
+    duration: 245,
+  }),
+]
+
+// jsdom has no layout: the virtualizer renders no window until its scroll
+// element reports a viewport (see src/test/virtual.tsx).
+async function makeRowsVisible(): Promise<void> {
+  const el = await screen.findByTestId('virtual-scroll')
+  stubViewportRect(el, 480)
+  fireResize()
+}
+
+const SEARCH_ROWS: SearchRow[] = [
+  {
+    media_type: 'track',
+    provider: 'spotify--s',
+    item_id: 'T1',
+    name: 'Get Lucky',
+    uri: null,
+    artwork_url: null,
+    artist: 'Daft Punk',
+    album: 'Random Access Memories',
+    duration: 369,
+    mb_track_id: null,
+    mb_album_id: null,
+    mb_artist_id: null,
+  },
+]
+
 describe('app shell (D3 / FR-1.1, criterion 2)', () => {
-  it('renders the drawer with all four sections, the app bar, and the central pane', async () => {
+  it('renders the drawer sections + Providers tree, the app bar, and the central pane', async () => {
     window.location.hash = '#/library'
     renderApp()
     const nav = await screen.findByRole('navigation', { name: 'Sonduit sections' })
     for (const label of SECTION_LABELS) {
       expect(within(nav).getByRole('link', { name: label })).toBeInTheDocument()
     }
+    // D3: the drawer's Providers section IS the tree (US-02).
+    expect(await screen.findByRole('heading', { name: 'Providers' })).toBeInTheDocument()
     expect(screen.getByRole('banner')).toBeInTheDocument()
     expect(screen.getByRole('main')).toBeInTheDocument()
   })
@@ -50,27 +125,83 @@ describe('app shell (D3 / FR-1.1, criterion 2)', () => {
     expect(window.location.hash).toBe('#/library')
     expect(window.location.pathname).toBe('/')
   })
+})
 
-  it('navigates from the drawer by hash and lists providers with the inactive state', async () => {
-    const { calls } = stubFetch(() => ({ status: 200, body: providersList }))
+describe('providers tree in the drawer (unit-04, criteria 5/8 + D7)', () => {
+  it('lists providers with the inactive state and sends no identity header', async () => {
+    const { calls } = stubFetch((url) =>
+      url.includes('/api/providers') && !url.includes('/browse')
+        ? { status: 200, body: providersList }
+        : { status: 200, body: [] },
+    )
     window.location.hash = '#/library'
     renderApp()
-    const nav = await screen.findByRole('navigation', { name: 'Sonduit sections' })
-    await userEvent.click(within(nav).getByRole('link', { name: 'Providers' }))
+    // The tree section is Box component="section" aria-label="Providers".
+    const treeScope = await screen.findByRole('region', { name: 'Providers' })
+    expect(await within(treeScope).findByText('Local Files')).toBeInTheDocument()
+    expect(within(treeScope).getByText('Spotify')).toBeInTheDocument()
+    // Tidal is inactive in the mock MA fixtures → no expand control.
+    expect(within(treeScope).queryByRole('button', { name: 'expand Tidal' })).not.toBeInTheDocument()
+    expect(within(treeScope).getByRole('button', { name: 'expand Local Files' })).toBeInTheDocument()
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Providers' })).toBeInTheDocument()
-    expect(window.location.hash).toBe('#/providers')
-
-    const list = await screen.findByRole('list', { name: 'music providers' })
-    expect(within(list).getByText('Local Files')).toBeInTheDocument()
-    expect(within(list).getByText('Spotify')).toBeInTheDocument()
-    // Tidal is inactive in the mock MA fixtures → rendered in a disabled state.
-    const tidalButton = within(list).getByRole('button', { name: /Tidal/ })
-    expect(tidalButton).toHaveAttribute('aria-disabled', 'true')
-    expect(tidalButton).toHaveTextContent('inactive')
-
-    // The client sent no identity header on that fetch (D7).
-    const headers = new Headers((calls[0]?.init.headers as HeadersInit | undefined) ?? {})
+    // The client sent no identity header on that fetch (D7 / invariant 25).
+    const providerCall = calls.find((call) => call.url.endsWith('/api/providers'))
+    const headers = new Headers((providerCall?.init.headers as HeadersInit | undefined) ?? {})
     expect(headers.has('x-remote-user-id')).toBe(false)
+  })
+})
+
+describe('browse route + app-bar breadcrumb (unit-04, criteria 9–10)', () => {
+  it('shows provider/level segments and each segment navigates to its level', async () => {
+    stubFetch((url) => {
+      if (url.endsWith('/api/providers')) return { status: 200, body: providersList }
+      if (url.includes('path=local--1%3A%2F%2FMusic')) return { status: 200, body: LOCAL_MUSIC }
+      if (url.includes('/browse')) return { status: 200, body: LOCAL_TOP }
+      return { status: 200, body: [] }
+    })
+    window.location.hash = '#/providers/local--1?path=local--1%3A%2F%2FMusic'
+    renderApp()
+
+    // The level renders in the central table.
+    await makeRowsVisible()
+    expect(await screen.findByText(/Midnight City/)).toBeInTheDocument()
+
+    // Breadcrumb (in the AppBar): one segment per stack level, top = provider name.
+    const banner = screen.getByRole('banner')
+    expect(await within(banner).findByRole('button', { name: 'Local Files' })).toBeInTheDocument()
+    expect(within(banner).getByRole('button', { name: 'Music' })).toBeInTheDocument()
+
+    // Clicking `Local Files` returns to the top level.
+    await userEvent.click(within(banner).getByRole('button', { name: 'Local Files' }))
+    expect(window.location.hash).toBe('#/providers/local--1?path=local--1%3A%2F%2F')
+    await makeRowsVisible()
+    expect(await screen.findByText('No Metadata')).toBeInTheDocument()
+  })
+})
+
+describe('app-bar search (unit-04, criteria 11–12 app half)', () => {
+  it('switches the central view to results and back on clear without refetching', async () => {
+    const { calls } = stubFetch((url) => {
+      if (url.endsWith('/api/providers')) return { status: 200, body: providersList }
+      if (url.includes('/api/search')) return { status: 200, body: SEARCH_ROWS }
+      return { status: 200, body: [] }
+    })
+    window.location.hash = '#/library'
+    renderApp()
+    await screen.findByText(/Library placeholder/)
+
+    await userEvent.type(screen.getByRole('textbox', { name: 'search' }), 'Daft')
+    // 300 ms debounce (real timers): the results view replaces the Outlet.
+    expect(await screen.findByRole('heading', { level: 1, name: 'Search' })).toBeInTheDocument()
+    await makeRowsVisible()
+    expect(await screen.findByText('Get Lucky')).toBeInTheDocument()
+    expect(screen.queryByText(/Library placeholder/)).not.toBeInTheDocument()
+
+    const searchCalls = () => calls.filter((call) => call.url.includes('/api/search')).length
+    const before = searchCalls()
+    await userEvent.click(screen.getByRole('button', { name: 'clear search' }))
+    // Clearing returns to the previous view WITHOUT a search fetch.
+    expect(await screen.findByText(/Library placeholder/)).toBeInTheDocument()
+    expect(searchCalls()).toBe(before)
   })
 })

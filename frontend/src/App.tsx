@@ -1,40 +1,112 @@
-import { useState } from 'react'
-import Cloud from '@mui/icons-material/Cloud'
+import { useEffect, useState } from 'react'
+import CloseIcon from '@mui/icons-material/Close'
 import LibraryMusic from '@mui/icons-material/LibraryMusic'
 import MenuIcon from '@mui/icons-material/Menu'
 import QueueMusic from '@mui/icons-material/QueueMusic'
+import SearchIcon from '@mui/icons-material/Search'
 import Tune from '@mui/icons-material/Tune'
 import {
   AppBar,
   Box,
+  Breadcrumbs,
+  Button,
+  Divider,
   Drawer,
   IconButton,
+  InputAdornment,
   List,
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  TextField,
   Toolbar,
   Typography,
 } from '@mui/material'
-import { Link, Outlet, useLocation, useMatches } from 'react-router-dom'
+import {
+  Link,
+  Outlet,
+  matchPath,
+  useLocation,
+  useMatches,
+  useNavigate,
+  useSearchParams,
+} from 'react-router-dom'
+import ProvidersTree from './components/ProvidersTree'
+import { apiFetch } from './lib/api'
+import type { ProviderInfo } from './lib/types'
+import SearchView from './views/SearchView'
 
 const DRAWER_WIDTH = 240
 
 const SECTIONS = [
   { title: 'Library', path: '/library', icon: <LibraryMusic /> },
-  { title: 'Providers', path: '/providers', icon: <Cloud /> },
   { title: 'Smart Playlists', path: '/playlists/smart', icon: <Tune /> },
   { title: 'Static Playlists', path: '/playlists/static', icon: <QueueMusic /> },
 ]
 
-// D3 (FR-1.1): permanent Drawer >= md / temporary below, AppBar with the
-// current view's title, central <main> with the routed view.
+// D3 app-bar breadcrumb (browse view): one clickable segment per level of
+// the `?path=` stack (top = provider name). Each segment navigates to that
+// level, so the breadcrumb is the observable path stack (unit spec).
+function BrowseBreadcrumb({ providerId }: { providerId: string }) {
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const [providers, setProviders] = useState<ProviderInfo[] | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    apiFetch<ProviderInfo[]>('/providers')
+      .then((items) => {
+        if (!cancelled) setProviders(items)
+      })
+      .catch(() => {
+        if (!cancelled) setProviders([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const prefix = `${providerId}://`
+  const path = searchParams.get('path') ?? prefix
+  const rest = path.startsWith(prefix) ? path.slice(prefix.length) : path
+  const segments = rest.split('/').filter((segment) => segment.length > 0)
+  const name = providers?.find((p) => p.provider_id === providerId)?.name ?? providerId
+  const goTo = (target: string) =>
+    navigate(`/providers/${providerId}?path=${encodeURIComponent(target)}`)
+
+  return (
+    <Breadcrumbs aria-label="browse breadcrumb" sx={{ color: 'inherit', minWidth: 0 }}>
+      <Button color="inherit" size="small" onClick={() => goTo(prefix)}>
+        {name}
+      </Button>
+      {segments.map((segment, index) => (
+        <Button
+          key={`${segment}-${index}`}
+          color="inherit"
+          size="small"
+          onClick={() => goTo(`${prefix}${segments.slice(0, index + 1).join('/')}`)}
+        >
+          {segment}
+        </Button>
+      ))}
+    </Breadcrumbs>
+  )
+}
+
+// D3 (FR-1.1): permanent Drawer >= md / temporary below — Library /
+// Providers tree (US-01/US-02) / Smart Playlists / Static Playlists;
+// AppBar with the view title (browse breadcrumb), the provider search
+// field (US-02) and the routed central view.
 export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [searchText, setSearchText] = useState('')
   const location = useLocation()
   const matches = useMatches()
   const handle = matches[matches.length - 1]?.handle as { title?: string } | undefined
   const title = handle?.title ?? 'Sonduit'
+
+  const searchActive = searchText.trim().length > 0
+  const browseMatch = matchPath('/providers/:providerId', location.pathname)
+  const providerId = browseMatch?.params.providerId ?? null
 
   const drawerContent = (
     <Box>
@@ -53,6 +125,10 @@ export default function App() {
           </ListItemButton>
         ))}
       </List>
+      <Divider />
+      {/* D3: the drawer's Providers section *is* the tree (tree =
+          navigation); the central table is where row features live. */}
+      <ProvidersTree />
     </Box>
   )
 
@@ -75,9 +151,57 @@ export default function App() {
           >
             <MenuIcon />
           </IconButton>
-          <Typography variant="h6" noWrap component="h1">
-            {title}
-          </Typography>
+          {searchActive ? (
+            <Typography variant="h6" noWrap component="h1">
+              Search
+            </Typography>
+          ) : providerId !== null ? (
+            <Box sx={{ minWidth: 0 }}>
+              <BrowseBreadcrumb providerId={providerId} />
+            </Box>
+          ) : (
+            <Typography variant="h6" noWrap component="h1">
+              {title}
+            </Typography>
+          )}
+          {/* US-02 (D3): the provider search field, visible in every view.
+              The view switch (search results ↔ previous view) is by
+              mounting/unmounting SearchView — clearing the field returns
+              to the route still underneath, without an extra fetch. */}
+          <Box sx={{ flexGrow: 1 }} />
+          <TextField
+            size="small"
+            placeholder="Search"
+            inputProps={{ 'aria-label': 'search' }}
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            sx={{
+              bgcolor: 'background.paper',
+              borderRadius: 1,
+              '& .MuiInputBase-root': { color: 'text.primary' },
+            }}
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" />
+                  </InputAdornment>
+                ),
+                endAdornment:
+                  searchText === '' ? null : (
+                    <InputAdornment position="end">
+                      <IconButton
+                        size="small"
+                        aria-label="clear search"
+                        onClick={() => setSearchText('')}
+                      >
+                        <CloseIcon fontSize="small" />
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+              },
+            }}
+          />
         </Toolbar>
       </AppBar>
       <Box sx={{ width: { md: DRAWER_WIDTH }, flexShrink: { md: 0 } }}>
@@ -109,7 +233,7 @@ export default function App() {
         sx={{ flexGrow: 1, p: 3, width: { md: `calc(100% - ${DRAWER_WIDTH}px)` } }}
       >
         <Toolbar />
-        <Outlet />
+        {searchActive ? <SearchView query={searchText} /> : <Outlet />}
       </Box>
     </Box>
   )
