@@ -26,13 +26,15 @@ const SHAPES: Shape[] = [
   },
 ]
 
-const SECTION_LABELS = ['Library', 'Smart Playlists', 'Static Playlists']
+// Unit-05 step 3: the drawer's Smart/Static LINK sections are replaced by
+// the PlaylistsDrawer (headings + per-section "New" affordances; smart's is
+// the unit-06 placeholder). The nav keeps only the Library link.
 
 for (const shape of SHAPES) {
   test.describe(`Ingress shape: ${shape.name}`, () => {
     test.use(shape.extraHTTPHeaders ? { extraHTTPHeaders: shape.extraHTTPHeaders } : {})
 
-    test('panel loads, drawer has the sections + Providers tree, Library placeholder shows', async ({
+    test('panel loads, drawer has the sections + Providers tree, Library view shows', async ({
       page,
     }) => {
       await page.goto(shape.path)
@@ -44,14 +46,27 @@ for (const shape of SHAPES) {
       // flight. The placeholder text must never be present.
       await expect(page.getByText('Scaffold shell')).toHaveCount(0)
 
-      // D3 drawer: the three navigation sections.
+      // D3 drawer: the Library link; no dead /playlists/* links remain.
       const nav = page.getByRole('navigation', { name: 'Sonduit sections' })
-      for (const label of SECTION_LABELS) {
-        await expect(nav.getByRole('link', { name: label })).toBeVisible()
-      }
+      await expect(nav.getByRole('link', { name: 'Library' })).toBeVisible()
+      await expect(nav.getByRole('link', { name: 'Smart Playlists' })).toHaveCount(0)
+      await expect(nav.getByRole('link', { name: 'Static Playlists' })).toHaveCount(0)
 
-      // Central pane: the Library placeholder; AppBar titles the view.
-      await expect(page.getByText(/Library placeholder/)).toBeVisible()
+      // D3 (unit-05 step 3): the playlist sections are the PlaylistsDrawer
+      // — Static/Smart headings + the two "New" affordances (smart's is a
+      // disabled unit-06 placeholder).
+      const playlists = page.getByRole('region', { name: 'Playlists' })
+      await expect(playlists.getByRole('heading', { name: 'Static Playlists' })).toBeVisible()
+      await expect(playlists.getByRole('heading', { name: 'Smart Playlists' })).toBeVisible()
+      await expect(playlists.getByRole('button', { name: 'new static playlist' })).toBeVisible()
+      await expect(playlists.getByRole('button', { name: 'new smart playlist' })).toBeDisabled()
+
+      // Central pane: the live Library view (unit-05 step 2 retired the
+      // placeholder) — "N of M" header + the dedicated library search
+      // field; totals are NOT pinned here (the shared harness DB is seeded
+      // by other specs). AppBar titles the view.
+      await expect(page.getByRole('main').getByText(/\d+ of \d+/)).toBeVisible()
+      await expect(page.getByRole('textbox', { name: 'library search' })).toBeVisible()
       await expect(page.getByRole('banner').getByRole('heading', { name: 'Library' })).toBeVisible()
       expect(page.url()).toContain('#/library')
 
