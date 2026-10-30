@@ -96,8 +96,22 @@ for (const shape of SHAPES) {
       // pinned by backend/tests/test_ma_api.py:61 — the MA global root is
       // never what GET /providers/{id}/browse without path returns.)
       await expect(localRow.getByRole('button', { name: 'expand Music' })).toHaveCount(1)
-      await expect(localRow.getByRole('button', { name: 'expand ..' })).toHaveCount(1)
+      // F1 (review round 1, invariant 27): `..` is NOT an ordinary folder —
+      // its own path/provider are fixture noise (the top-level `..` carries
+      // "root"/"library"; fetching them 502s), so it gets NO expand control.
+      await expect(localRow.getByRole('button', { name: 'expand ..' })).toHaveCount(0)
       await expect(localRow.getByRole('button', { name: 'expand No Metadata' })).toHaveCount(0)
+
+      // The `..` LABEL navigates: expand Music, then click the `..` row
+      // inside its level (the second `..` in DOM order) → central table at
+      // the COMPUTED parent of the containing level (local--1://), never at
+      // the row's own `path`.
+      await localRow.getByRole('button', { name: 'expand Music' }).click()
+      await expect(localRow.getByText('Midnight City')).toBeVisible()
+      await localRow.getByRole('button', { name: '..', exact: true }).nth(1).click()
+      await expect
+        .poll(() => page.url())
+        .toMatch(new RegExp(`#/providers/${LOCAL}\\?path=${encodeURIComponent(`${LOCAL}://`)}$`))
 
       // Provider row label click → central table for ?path=local--1://.
       await localRow.getByRole('button', { name: 'Local Files', exact: true }).click()

@@ -80,6 +80,15 @@ async function makeRowsVisible(): Promise<void> {
   fireResize()
 }
 
+// While the search overlay is active the routed view stays MOUNTED (hidden),
+// so more than one virtualizer exists and every scroller must be primed.
+async function makeAllRowsVisible(): Promise<void> {
+  for (const el of await screen.findAllByTestId('virtual-scroll')) {
+    stubViewportRect(el, 480)
+  }
+  fireResize()
+}
+
 const SEARCH_ROWS: SearchRow[] = [
   {
     media_type: 'track',
@@ -195,13 +204,50 @@ describe('app-bar search (unit-04, criteria 11–12 app half)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Search' })).toBeInTheDocument()
     await makeRowsVisible()
     expect(await screen.findByText('Get Lucky')).toBeInTheDocument()
-    expect(screen.queryByText(/Library placeholder/)).not.toBeInTheDocument()
+    // Review round 1 F4: the routed view is now HIDDEN, not unmounted, so
+    // the placeholder stays in the DOM — visibility, not presence, is the
+    // contract (adjusted deliberately with the behaviour change).
+    expect(screen.getByText(/Library placeholder/)).not.toBeVisible()
 
     const searchCalls = () => calls.filter((call) => call.url.includes('/api/search')).length
     const before = searchCalls()
     await userEvent.click(screen.getByRole('button', { name: 'clear search' }))
     // Clearing returns to the previous view WITHOUT a search fetch.
-    expect(await screen.findByText(/Library placeholder/)).toBeInTheDocument()
+    expect(await screen.findByText(/Library placeholder/)).toBeVisible()
     expect(searchCalls()).toBe(before)
+  })
+
+  // Invariant 27 / review round 1 F4: clearing the search field over a
+  // BROWSE route must return the previous level without refetching it —
+  // the old `searchActive ? <SearchView/> : <Outlet/>` unmounted BrowseView
+  // and remounted (refetched) it on clear.
+  it('search over a browse route: type then clear returns the level with NO re-fetch of /browse', async () => {
+    const { calls } = stubFetch((url) => {
+      if (url.endsWith('/api/providers')) return { status: 200, body: providersList }
+      if (url.includes('/api/search')) return { status: 200, body: SEARCH_ROWS }
+      if (url.includes('path=local--1%3A%2F%2FMusic')) return { status: 200, body: LOCAL_MUSIC }
+      if (url.includes('/browse')) return { status: 200, body: LOCAL_TOP }
+      return { status: 200, body: [] }
+    })
+    window.location.hash = '#/providers/local--1?path=local--1%3A%2F%2FMusic'
+    renderApp()
+    await makeRowsVisible()
+    expect(await screen.findByText(/Midnight City/)).toBeInTheDocument()
+
+    const browseCalls = () =>
+      calls.filter((call) => call.url.includes('/providers/local--1/browse')).length
+    expect(browseCalls()).toBe(1)
+
+    await userEvent.type(screen.getByRole('textbox', { name: 'search' }), 'Daft')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Search' })).toBeInTheDocument()
+    // Wait for the debounced fetch to have ANSWERED (the results table
+    // mounts only then — its scroller does not exist before).
+    await vi.waitFor(() => expect(screen.getAllByTestId('virtual-scroll')).toHaveLength(2))
+    await makeAllRowsVisible()
+    expect(await screen.findByText('Get Lucky')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'clear search' }))
+    expect(await screen.findByText(/Midnight City/)).toBeVisible()
+    expect(browseCalls()).toBe(1)
   })
 })

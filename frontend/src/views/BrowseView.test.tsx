@@ -227,6 +227,48 @@ describe('BrowseView — criterion 9: level navigation', () => {
     expect(calls).toHaveLength(1)
   })
 
+  // Review round 1 F2 (invariant 27): `..` from a TWO-segment path must
+  // navigate to the SLASHLESS parent — the old local parentPath kept the
+  // separator (`local--1://Music/`), which matches no MA browse path. The
+  // responder below is the negative control: any other path 404s, so the
+  // trailing-slash parent would land on the error Alert instead of the
+  // Music level (the second primeRows then fails).
+  it('clicking `..` from a two-segment path navigates to the slashless parent', async () => {
+    const albumFolder = browseRow({
+      item_id: 'AL1',
+      name: 'Album',
+      media_type: 'folder',
+      is_folder: true,
+      path: 'local--1://Music/Album',
+      uri: 'local--1://Music/Album',
+    })
+    // The row's own `..` path is fake again — only the computed one counts.
+    const deepLevel = [
+      browseRow({
+        item_id: 'back2',
+        provider: 'filesystem',
+        name: '..',
+        media_type: 'folder',
+        is_folder: true,
+        path: 'WRONG',
+      }),
+      albumFolder,
+    ]
+    const { calls } = stubFetch((url) => {
+      const path = new URL(url, 'http://localhost/').searchParams.get('path')
+      if (path === 'local--1://Music/Album') return { status: 200, body: deepLevel }
+      if (path === 'local--1://Music') return { status: 200, body: MUSIC_LEVEL }
+      return { status: 404, body: { error: { type: 'unknown_path', detail: String(path) } } }
+    })
+    renderView('/providers/local--1?path=local--1%3A%2F%2FMusic%2FAlbum')
+    await primeRows('Album')
+
+    await clickRow('..')
+    expect(locationText()).toBe('/providers/local--1?path=local--1%3A%2F%2FMusic')
+    expect(calls[1]?.url).toBe('/api/providers/local--1/browse?path=local--1%3A%2F%2FMusic')
+    await primeRows("Midnight City — M83 — Hurry Up, We're Dreaming")
+  })
+
   it('media rows never navigate', async () => {
     const { calls } = stubFetch(respondBrowse)
     renderView('/providers/local--1?path=local--1%3A%2F%2FMusic')

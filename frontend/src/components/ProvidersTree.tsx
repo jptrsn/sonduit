@@ -16,6 +16,7 @@ import {
 } from '@mui/material'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, apiFetch } from '../lib/api'
+import { parentBrowsePath } from '../lib/browse'
 import type { ReactNode } from 'react'
 import type { BrowseRow, ProviderInfo } from '../lib/types'
 
@@ -93,6 +94,17 @@ export function ProvidersTree() {
       const rows = await apiFetch<BrowseRow[]>(`/providers/${providerId}/browse${query}`)
       levelCache.current.set(key, rows)
       setLevelVersion((version) => version + 1)
+      // F3 (review round 1, mirrors loadProviders): a successful level fetch
+      // clears the stale Alert left by that same level's failed Retry. A
+      // failure for a different target stays visible.
+      setFailure((prev) =>
+        prev !== null &&
+        prev.retry.kind === 'level' &&
+        prev.retry.providerId === providerId &&
+        prev.retry.path === path
+          ? null
+          : prev,
+      )
     } catch (err) {
       setFailure({
         message: failureMessage(err),
@@ -168,7 +180,7 @@ export function ProvidersTree() {
     const visible = rows.slice(0, CHILD_CAP)
     return (
       <>
-        {visible.map((row) => renderRow(row, depth))}
+        {visible.map((row) => renderRow(row, depth, providerId, path))}
         {rows.length > CHILD_CAP && (
           <Typography
             key={`${levelKey(providerId, path)}\u0000cap-note`}
@@ -183,13 +195,33 @@ export function ProvidersTree() {
     )
   }
 
-  const renderRow = (row: BrowseRow, depth: number): ReactNode => {
-    // The `..` row is a folder pointing at the parent path — handled like
-    // any other folder (navigable, expandable). Media leaves are dimmed,
-    // non-expandable and carry no navigation (assumption, unit spec step 2).
+  const renderRow = (
+    row: BrowseRow,
+    depth: number,
+    containerProviderId: string,
+    containerPath: string | null,
+  ): ReactNode => {
+    // F1 (review round 1) / invariant 27: the `..` row is NOT an ordinary
+    // folder — its own `path`/`provider` are fixture noise (the top-level
+    // `..` carries the fake "root"/"library", and fetching them 502s), so it
+    // gets NO expand control and its label navigates to the COMPUTED parent
+    // of the CONTAINING level (parentBrowsePath of the path renderLevel was
+    // called with), null → no-op at the provider top. Media leaves are
+    // dimmed, non-expandable and carry no navigation (assumption, unit spec
+    // step 2 — see the report's DEVIATIONS for the spec-line-59 rationale).
+    const isDotDot = row.name === '..'
     const isFolder = row.is_folder
+    const expandable = isFolder && !isDotDot
     const nodeKey = `l:${row.provider}\u0000${row.path ?? ''}\u0000${row.item_id}`
-    const isExpanded = isFolder && expanded.has(nodeKey)
+    const isExpanded = expandable && expanded.has(nodeKey)
+    const goUp = () => {
+      const parent = parentBrowsePath(containerProviderId, containerPath)
+      if (parent !== null) {
+        navigate(`/providers/${containerProviderId}?path=${encodeURIComponent(parent)}`)
+      }
+    }
+    const navigateInto = () =>
+      navigate(`/providers/${row.provider}?path=${encodeURIComponent(row.path ?? '')}`)
     return (
       <ListItem
         key={nodeKey}
@@ -199,14 +231,7 @@ export function ProvidersTree() {
         <Box sx={{ display: 'flex', alignItems: 'center' }}>
           <ListItemButton
             disabled={!isFolder}
-            onClick={
-              isFolder
-                ? () =>
-                    navigate(
-                      `/providers/${row.provider}?path=${encodeURIComponent(row.path ?? '')}`,
-                    )
-                : undefined
-            }
+            onClick={isFolder ? (isDotDot ? goUp : navigateInto) : undefined}
             sx={{ py: 0.25, minWidth: 0, flex: 1 }}
           >
             <ListItemText
@@ -214,7 +239,7 @@ export function ProvidersTree() {
               primaryTypographyProps={{ variant: 'body2', noWrap: true }}
             />
           </ListItemButton>
-          {isFolder && (
+          {expandable && (
             <IconButton
               size="small"
               aria-label={`expand ${row.name}`}

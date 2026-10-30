@@ -350,9 +350,12 @@ overscan 10, top/bottom spacer rows summing with visible rows to
 `rows.length` when the last visible index is within 10 of the end. The
 browse level stack lives in the hash route (`#/providers/:providerId` +
 `?path=`); breadcrumb segments and the `..` row's up-navigation are
-COMPUTED from the current path (strip the last `/` segment; no-op at the
-provider top) — the fixture `..` row's own `path` is not trusted (the
-top-level `..` carries a fake `"root"`). Expanding a provider in the drawer
+COMPUTED from the current path — never from the row: the `..` parent comes
+from ONE shared helper, `parentBrowsePath` (`src/lib/browse.ts`), used by
+BOTH `BrowseView` and `ProvidersTree` (strip the last `/` segment; null =
+no-op at the provider top; never a trailing separator beyond `://`, never
+below `{providerId}://`) — the fixture `..` row's own `path`/`provider` are
+not trusted (the top-level `..` carries a fake `"root"`/"library"). Expanding a provider in the drawer
 tree fetches `browse` WITHOUT a `path` query — the MA client fills the
 default `{provider}://` (`app/ma/client.py`, pinned by intent-1 tests), so
 tree and table show the same top level. E2e runs `workers: 1` because the

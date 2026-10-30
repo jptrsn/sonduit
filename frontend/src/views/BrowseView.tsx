@@ -7,6 +7,7 @@ import { Artwork } from '../components/Artwork'
 import { VirtualTable } from '../components/VirtualTable'
 import type { VirtualColumn } from '../components/VirtualTable'
 import { ApiError, apiFetch } from '../lib/api'
+import { parentBrowsePath } from '../lib/browse'
 import { formatDuration } from '../lib/format'
 import type { BrowseRow } from '../lib/types'
 
@@ -16,16 +17,6 @@ interface BrowseError {
   type: string
   detail: string
   retryable: boolean
-}
-
-// The path stack lives in the router (unit-04 D3): `/providers/:providerId`
-// + `?path=…`. Parents are derived by stripping the last '/' segment of the
-// current path — never from the fixture's `..` row (its top-level `path` is a
-// fake "root"), so the up-navigation is computed, not read from the row.
-function parentPath(path: string): string {
-  const trimmed = path.replace(/\/+$/, '')
-  const cut = trimmed.lastIndexOf('/')
-  return cut < 0 ? path : trimmed.slice(0, cut + 1)
 }
 
 // D4 browse adapter name cell: track rows show title — artist — album,
@@ -92,10 +83,6 @@ export function BrowseView() {
     return null
   }
 
-  // Provider top level: either the path-less route, or the explicit
-  // `${providerId}://` level (where the tree lands on provider selection).
-  const isTop = path === '' || path === `${providerId}://`
-
   const navigateTo = (target: string): void => {
     navigate(`/providers/${providerId}?path=${encodeURIComponent(target)}`)
   }
@@ -105,13 +92,14 @@ export function BrowseView() {
       return
     }
     if (row.name === '..') {
-      // Up = current path minus its last '/' segment; the row's own `path`
-      // is not trusted (the fixture's top-level `..` carries "root"). At the
-      // top the `..` row is a no-op.
-      if (isTop) {
-        return
+      // Up = parentBrowsePath of the current path (invariant 27: computed,
+      // never read from the row — the fixture's top-level `..` carries the
+      // fake path "root"). The helper returns null at the provider top, so
+      // `..` there is a no-op, and it never leaves a trailing separator.
+      const parent = parentBrowsePath(providerId, path)
+      if (parent !== null) {
+        navigateTo(parent)
       }
-      navigateTo(parentPath(path))
       return
     }
     if (row.path !== null) {

@@ -165,9 +165,11 @@ export default function App() {
             </Typography>
           )}
           {/* US-02 (D3): the provider search field, visible in every view.
-              The view switch (search results ↔ previous view) is by
-              mounting/unmounting SearchView — clearing the field returns
-              to the route still underneath, without an extra fetch. */}
+              The view switch (search results ↔ previous view) HIDES the
+              routed view behind the results without unmounting it (F4,
+              review round 1) — an unmounted BrowseView would refetch its
+              level when the field clears; hidden-and-mounted returns to it
+              without a fetch. */}
           <Box sx={{ flexGrow: 1 }} />
           <TextField
             size="small"
@@ -233,7 +235,13 @@ export default function App() {
         sx={{ flexGrow: 1, p: 3, width: { md: `calc(100% - ${DRAWER_WIDTH}px)` } }}
       >
         <Toolbar />
-        {searchActive ? <SearchView query={searchText} /> : <Outlet />}
+        {/* F4 (review round 1): the Outlet stays MOUNTED while searching —
+            display:none hides it; unmounting would make clearing the field
+            remount (and refetch) the browse level. */}
+        <Box sx={{ display: searchActive ? 'none' : 'block' }}>
+          <Outlet />
+        </Box>
+        {searchActive && <SearchView query={searchText} />}
       </Box>
     </Box>
   )

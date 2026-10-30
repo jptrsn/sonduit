@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import ProvidersTree from './ProvidersTree'
 import { stubFetch } from '../test/fetch-stub'
 import type { StubResponse } from '../test/fetch-stub'
@@ -92,6 +92,22 @@ function renderTree() {
     <ThemeProvider theme={createTheme()}>
       <MemoryRouter>
         <ProvidersTree />
+      </MemoryRouter>
+    </ThemeProvider>,
+  )
+}
+
+function LocationDisplay() {
+  const location = useLocation()
+  return <div data-testid="location">{location.pathname + location.search}</div>
+}
+
+function renderTreeAt(entry: string) {
+  return render(
+    <ThemeProvider theme={createTheme()}>
+      <MemoryRouter initialEntries={[entry]}>
+        <ProvidersTree />
+        <LocationDisplay />
       </MemoryRouter>
     </ThemeProvider>,
   )
@@ -312,5 +328,77 @@ describe('ProvidersTree — criterion 8: MA-down', () => {
       '/api/providers/local--1/browse',
       '/api/providers/local--1/browse',
     ])
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
+
+  // Review round 1 F3: a level Retry that RECOVERS must clear the Alert (the
+  // shipped bug left the stale error up over the successfully loaded level).
+  // Mirrors the provider-list recovery test above.
+  it('level Retry after MA recovers clears the Alert and renders the level', async () => {
+    const mode = defaultMode({ browseTop: { status: 503, body: ma503 } })
+    const { calls } = makeStub(mode)
+    renderTree()
+    await userEvent.click(await screen.findByRole('button', { name: 'expand Local Files' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('ma_unavailable')
+
+    mode.browseTop = ok([musicRow, noMetadataRow])
+    await userEvent.click(screen.getByRole('button', { name: 'retry providers' }))
+    expect(await screen.findByText('Music')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(browseCalls(calls.map((c) => c.url))).toEqual([
+      '/api/providers/local--1/browse',
+      '/api/providers/local--1/browse',
+    ])
+  })
+})
+
+// Invariant 27 / review round 1 F1: the `..` row is not an ordinary folder.
+// Its own `path`/`provider` are fixture noise (the stub gives them the fake
+// "root"/"wrong" values) — it gets no expand control, and its label
+// navigates to the COMPUTED parent of the containing level.
+describe('ProvidersTree — the `..` row (invariant 27)', () => {
+  it('has no expand control; the label navigates to the computed parent, no-op at the provider top', async () => {
+    const dotDotFakeTop = browseRow({
+      name: '..',
+      is_folder: true,
+      path: 'root',
+      provider: 'library',
+      item_id: 'root',
+    })
+    const dotDotFakeDeep = browseRow({
+      name: '..',
+      is_folder: true,
+      path: 'wrong://nope',
+      provider: 'filesystem',
+      item_id: 'back',
+    })
+    makeStub(
+      defaultMode({
+        browseTop: ok([dotDotFakeTop, musicRow, noMetadataRow]),
+        browseDeep: ok([dotDotFakeDeep, midnightRow]),
+      }),
+    )
+    renderTreeAt('/library')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'expand Local Files' }))
+    expect(await screen.findByText('Music')).toBeInTheDocument()
+
+    // No expand control on `..` (it is not a folder you can open).
+    expect(screen.queryByRole('button', { name: 'expand ..' })).toBeNull()
+
+    // Top level: the `..` label is a no-op (its fake "root" path is ignored).
+    await userEvent.click(screen.getByRole('button', { name: /^\.\.$/ }))
+    expect(screen.getByTestId('location').textContent).toBe('/library')
+
+    // Deeper level: `..` navigates to parentBrowsePath(container path) =
+    // `local--1://` — NOT the row's own "wrong://nope".
+    await userEvent.click(screen.getByRole('button', { name: 'expand Music' }))
+    expect(await screen.findByText('Midnight City')).toBeInTheDocument()
+    const dotDots = screen.getAllByRole('button', { name: /^\.\.$/ })
+    expect(dotDots).toHaveLength(2)
+    await userEvent.click(dotDots[1])
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/providers/local--1?path=local--1%3A%2F%2F',
+    )
   })
 })
