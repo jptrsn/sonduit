@@ -58,6 +58,22 @@ export interface TrackRow {
   last_skipped: string | null
 }
 
+/** Mirror of app/api/playlists.py PlaylistItemOut (GET/POST/PATCH items). */
+export interface PlaylistItemRow extends TrackRow {
+  position: number
+}
+
+/** Mirror of app/api/playlists.py ItemPayload (POST playlist / add-items). */
+export interface ItemPayload {
+  provider: string
+  provider_item_id: string
+  title: string
+  artist?: string | null
+  album?: string | null
+  duration?: number | null
+  artwork_url?: string | null
+}
+
 /** Mirror of app/ma/models.py TrackCandidate. */
 export interface TrackCandidate {
   provider: string
