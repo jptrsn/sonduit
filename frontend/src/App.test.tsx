@@ -126,10 +126,18 @@ describe('app shell (D3 / FR-1.1, criterion 2)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Library' })).toBeInTheDocument()
   })
 
-  it('redirects #/ to #/library and renders the Library placeholder', async () => {
+  it('redirects #/ to #/library and renders the Library view', async () => {
+    stubFetch((url) =>
+      url.startsWith('/api/tracks')
+        ? { status: 200, body: { items: [], total: 0 } }
+        : { status: 200, body: [] },
+    )
     window.location.hash = ''
     renderApp()
-    expect(await screen.findByText(/Library placeholder/)).toBeInTheDocument()
+    // Unit-05 step 2 retired the placeholder: the live Library view shows
+    // its "N of M" header + the dedicated library search field.
+    expect(await screen.findByText(/\d+ of \d+/)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'library search' })).toBeInTheDocument()
     // Hash-routed (D1): the redirect lands in the hash, not the pathname.
     expect(window.location.hash).toBe('#/library')
     expect(window.location.pathname).toBe('/')
@@ -141,7 +149,9 @@ describe('providers tree in the drawer (unit-04, criteria 5/8 + D7)', () => {
     const { calls } = stubFetch((url) =>
       url.includes('/api/providers') && !url.includes('/browse')
         ? { status: 200, body: providersList }
-        : { status: 200, body: [] },
+        : url.startsWith('/api/tracks')
+          ? { status: 200, body: { items: [], total: 0 } }
+          : { status: 200, body: [] },
     )
     window.location.hash = '#/library'
     renderApp()
@@ -193,27 +203,33 @@ describe('app-bar search (unit-04, criteria 11–12 app half)', () => {
     const { calls } = stubFetch((url) => {
       if (url.endsWith('/api/providers')) return { status: 200, body: providersList }
       if (url.includes('/api/search')) return { status: 200, body: SEARCH_ROWS }
+      if (url.startsWith('/api/tracks')) return { status: 200, body: { items: [], total: 0 } }
       return { status: 200, body: [] }
     })
     window.location.hash = '#/library'
     renderApp()
-    await screen.findByText(/Library placeholder/)
+    // Unit-05 step 2 retired the placeholder; the live Library view's
+    // "N of M" header is the mounted-view marker here.
+    await screen.findByText(/\d+ of \d+/)
 
     await userEvent.type(screen.getByRole('textbox', { name: 'search' }), 'Daft')
     // 300 ms debounce (real timers): the results view replaces the Outlet.
     expect(await screen.findByRole('heading', { level: 1, name: 'Search' })).toBeInTheDocument()
-    await makeRowsVisible()
+    // The hidden Library view keeps its own virtualizer mounted (F4), so
+    // wait for the results table to mount too, then prime every scroller.
+    await vi.waitFor(() => expect(screen.getAllByTestId('virtual-scroll')).toHaveLength(2))
+    await makeAllRowsVisible()
     expect(await screen.findByText('Get Lucky')).toBeInTheDocument()
     // Review round 1 F4: the routed view is now HIDDEN, not unmounted, so
-    // the placeholder stays in the DOM — visibility, not presence, is the
+    // the Library header stays in the DOM — visibility, not presence, is the
     // contract (adjusted deliberately with the behaviour change).
-    expect(screen.getByText(/Library placeholder/)).not.toBeVisible()
+    expect(screen.getByText(/\d+ of \d+/)).not.toBeVisible()
 
     const searchCalls = () => calls.filter((call) => call.url.includes('/api/search')).length
     const before = searchCalls()
     await userEvent.click(screen.getByRole('button', { name: 'clear search' }))
     // Clearing returns to the previous view WITHOUT a search fetch.
-    expect(await screen.findByText(/Library placeholder/)).toBeVisible()
+    expect(await screen.findByText(/\d+ of \d+/)).toBeVisible()
     expect(searchCalls()).toBe(before)
   })
 
