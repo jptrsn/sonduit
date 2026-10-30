@@ -1,5 +1,5 @@
 ---
-status: pending
+status: completed
 workflow: default
 depends_on: [unit-04-providers-browse]
 discipline: frontend

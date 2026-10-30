@@ -4,21 +4,22 @@ import type { Page } from '@playwright/test'
 // Unit-05 step 2, criterion 4 (e2e half): the Library view over GET
 // /api/tracks — one POST /playlists with 250 generated items seeds the
 // catalog through the frozen trigger-(a) lazy indexing; fresh navigation to
-// #/library shows 200 rows + "200 of <total>" (250 own + the stable
-// foreign rows — the exact total is DERIVED from GET /api/tracks?limit=1
-// after seeding, so a reused harness server's accumulated stable seeds can
-// never desync a hardcoded number — invariant 28's e2e seeding discipline);
-// scrolling the virtual
-// scroller to the bottom loads the remaining 53 ("253 of 253"); the library
+// #/library shows 200 rows + "200 of <total>" — the total is DERIVED from
+// GET /api/tracks?limit=1 after seeding (250 own + the stable foreign
+// rows: 3 context-menu.spec identities + 2 rating probes, all re-seeded by
+// seedLibrary; nothing hardcoded, so a reused harness server's stable
+// seeds can never desync it — invariant 28's e2e discipline); scrolling
+// the virtual
+// scroller to the bottom loads the rest ("<total> of <total>"); the library
 // search field (300 ms debounce) drives the server-side q (the LIKE
 // semantics — every visible title contains "Track 1", and "Track 1" itself
 // is present). Mirrors app-shell.spec's two-shape pattern (bare + Ingress
 // prefix).
 //
-// Shared harness DB (workers: 1): the seed PERSISTS — provider_item_ids are
-// fixed ("seed-N", plus the 3 context-menu.spec identities) so
+// Shared harness DB (workers: 1): the seed PERSISTS — provider_item_ids
+// are fixed ("seed-N" + the stable foreign identities) so
 // get_or_insert_track makes re-seeding idempotent, and this spec pins no
-// totals outside its own seeded counts + those 3 foreign rows.
+// totals outside what it derives from the server.
 
 interface Shape {
   name: string
@@ -111,7 +112,7 @@ for (const shape of SHAPES) {
         await page.request.get(`${shape.path}api/tracks?limit=1`)
       ).json()) as { total: number }
       const total = listBody.total
-      expect(total).toBeGreaterThanOrEqual(253) // 250 own + 3 foreign re-seeded
+      expect(total).toBeGreaterThanOrEqual(255) // 250 own + 5 foreign re-seeded
 
       // Fresh navigation (full document load) straight at the library route.
       await page.goto(`${shape.path}#/library`)

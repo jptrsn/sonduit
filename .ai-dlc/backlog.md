@@ -2,34 +2,59 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-30, U5 built)
+## Next up (updated 2026-10-30, U5 merged — U6 is the last unit)
 
-Intent 4 `ingress-ui` is **in flight**: U1–U3 merged (PRs #12–#15), U4
-`providers-browse` merged (PR #16, review r1 CHANGES_REQUESTED → fix → r2
-APPROVE), **U5 `library-playlists` BUILT on branch
-`ai-dlc/ingress-ui/unit-05-library-playlists`, awaiting review/PR** —
-all seven gates green (116 frontend unit tests, 28 e2e both shapes,
-backend trio unchanged green; report
-`.agent/reports/unit-05-library-playlists-report.md`). **U6
-`smart-rule-editor` (TDD discipline) is the last unit — pending.**
+Intent 4 `ingress-ui`: U1–U5 **merged** (PRs #12–#17; U5 review round 1
+CHANGES_REQUESTED — 1 Important reuse-server seed drift + 4 Minor — fixed
+in `d8e8c44`, round 2 APPROVE; report
+`.agent/reports/unit-05-library-playlists-report.md`). All seven gates
+green at merge: backend 549 passed/3 skipped + ruff clean; frontend 119
+unit, lint, build, e2e 28 passed on fresh AND reused harness servers.
+**U6 `smart-rule-editor` (`.ai-dlc/ingress-ui/unit-06-smart-rule-editor.md`,
+`workflow: tdd` — failing tests first for the pure rule model/validation/
+422-mapping, table-driven against a verbatim `rule_fields_catalog()`
+fixture) is the remaining unit.**
 
-What the built surface gives U6: the drawer's Smart Playlists section +
+**Resume playbook (fresh session, "continue the pipeline" — the flow the
+user authorized 2026-10-30 for U4–U6, no further confirmations needed):**
+branch `ai-dlc/ingress-ui/unit-06-smart-rule-editor` from `main`; read the
+U6 spec + `intent.md` D1/D4/D5/D11 + `.agent/invariants.md` (esp. 25–28)
+first; delegate build steps **serially** (pipeline invariant 1) to
+fresh-context sub-agents with strict file-ownership lists and frozen
+interface contracts in the brief (no question tool — unattended);
+orchestrator owns contracts, integration fixes, gate re-runs (all seven,
+personally), per-step commits (no sub-agent commits), `gh pr create`, the
+fresh-agent review loop (`agentic-code-review` skill reviewer per round,
+diff via `gh pr diff`, read-only to GitHub, `VERDICT:` line, round cap 3,
+findings fixed by orchestrator + disposition posted via `gh pr comment`),
+CI via `gh pr checks --watch`, merge `gh pr merge --merge`, then the
+unit-frontmatter `pending→completed` sync commit + backlog + ledger
+(`.agent/reports/overnight-ledger-ingress-ui.md`, gitignored, host-
+persistent). Never: new dependencies / `package.json` edits (D9 closed),
+commits outside this flow, work outside the repo dir (use tool `workdir`).
+e2e gotchas that cost real time this unit: Playwright kills its own
+webServer at run end, so a true reuse-server check needs
+`node scripts/start-e2e.mjs` held across runs; all spec seeds use STABLE
+track identities + stamped playlist names (invariant 28); MUI Rating
+clear-clicks need explicit clientX/Y.
+
+What the merged surface gives U6: the drawer's Smart Playlists section +
 its disabled "New" placeholder (the rule-editor modal lands there —
 dispatch `sonduit:playlists-changed` on create/save, invariant 28); the
 playlist route `/playlists/:playlistId` with the read-only smart items
-view (edit affordance lands there); `GET /playlists/rule-fields` frozen
-payload (types.ts `RuleFieldsCatalog`, the D5 single source); the
-grammar-422 `input`-node shape (`api.ts` `ValidationErrors` carries
-`detail[].input` verbatim — D5 addresses nodes by deep equality);
-`SmartRules`/`RuleGroup`/`RuleLeaf` types (frozen D1 grammar); the
-Snackbar/Alert error conventions.
+view + context menu gated via `allowAddTo` (edit affordance lands there);
+`GET /playlists/rule-fields` frozen payload (types.ts `RuleFieldsCatalog`,
+the D5 single source); the grammar-422 `input`-node shape (`api.ts`
+`ValidationErrors` carries `detail[].input` verbatim — D5 addresses nodes
+by deep equality); `SmartRules`/`RuleGroup`/`RuleLeaf` types (frozen D1
+grammar); the Snackbar/Alert error conventions.
 
 Standing: the D7 REST contract + structured error model, the browse/
 search/scope API (U4 tree/table), Ingress duality (invariants 10/14),
 SPA sends no identity headers (25), the e2e harness builds what it
 serves (26), U4 table/route contracts (27), U5 event seams + star
-mapping + paging (28). Container verification remains the standing
-manual (human) item (tests-only device policy).
+mapping + paging + stable seeds (28). Container verification remains the
+standing manual (human) item (tests-only device policy).
 
 ## Prior runs
 

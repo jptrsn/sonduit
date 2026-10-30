@@ -97,8 +97,9 @@ describe('RatingStars — criterion 1: interactive PUT round trip', () => {
 
     // MUI fires onChange(null) when the selected value is clicked again
     // (Rating.js handleClear, wired to the radio input's onClick); the
-    // frozen mapping (invariant 28) is clear = rating 0 — dropping the
-    // `?? 0` would send {"rating":null} and 422 every clear, unnoticed.
+    // frozen mapping (invariant 28) is clear = rating 0 — the regression
+    // this pins is a `stars === null` early-return (or any drop of the
+    // `?? 0`), which silently stops clears from ever reaching the server.
     // handleClear ignores zero-coordinate clicks (the keyboard guard),
     // and jsdom rects are zero-sized so userEvent cannot lift clientX —
     // a real mouse click carries coordinates, fireEvent carries them
