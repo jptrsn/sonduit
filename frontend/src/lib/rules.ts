@@ -13,7 +13,8 @@
 // sort. Editor ids are identity for 422 highlighting and are STRIPPED
 // before serialization.
 
-import type { RuleFieldsCatalog, RuleLogic, RuleSort } from './types'
+import type { RuleFieldsCatalog, RuleLogic, RuleSort, SmartRules } from './types'
+import type { RuleGroup as WireRuleGroup, RuleLeaf as WireRuleLeaf } from './types'
 
 // ------------------------------------------------------------- editor types
 
@@ -154,6 +155,30 @@ export function serialize(tree: RootRules): object {
   if (tree.limit !== null) out['limit'] = tree.limit
   if (tree.sort !== null) out['sort'] = { field: tree.sort.field, direction: tree.sort.direction }
   return out
+}
+
+// ----------------------------------------------------------- deserialize
+
+function deserializeNode(node: WireRuleLeaf | WireRuleGroup): RuleNode {
+  if ('conditions' in node) {
+    return { id: nextId('group'), logic: node.logic, conditions: node.conditions.map(deserializeNode) }
+  }
+  return { id: nextId('leaf'), field: node.field, op: node.op, value: node.value }
+}
+
+/**
+ * The wire D1 object (GET /playlists/{id}'s parsed `rules`) -> the editor
+ * tree with fresh ids (unit-06 step 2: the edit preload). Exact inverse of
+ * serialize for any grammar-valid x: serialize(deserializeRules(x))
+ * deep-equals x (limit/sort absent -> null -> omitted again).
+ */
+export function deserializeRules(rules: SmartRules): RootRules {
+  return {
+    logic: rules.logic,
+    conditions: rules.conditions.map(deserializeNode),
+    limit: rules.limit ?? null,
+    sort: rules.sort ? { field: rules.sort.field, direction: rules.sort.direction } : null,
+  }
 }
 
 // ---------------------------------------------------------- clientValidate

@@ -14,6 +14,7 @@ import {
   createGroup,
   createLeaf,
   depthOf,
+  deserializeRules,
   findNodeByPayload,
   isRuleNodeInput,
   localDateTimeToUtcIso,
@@ -26,6 +27,7 @@ import {
   ROOT_NODE_ID,
 } from './rules'
 import type { LeafRule, RootRules, RuleGroup, RuleNode } from './rules'
+import type { SmartRules } from './types'
 
 const catalog = ruleFieldsFixture
 
@@ -132,6 +134,49 @@ describe('serialize (criterion 1 — the frozen D1 JSON)', () => {
   it('accepts a frozen input tree without mutating it', () => {
     const tree = deepFreeze(criterionTree())
     expect(() => serialize(tree)).not.toThrow()
+  })
+})
+
+// ------------------------------------------- deserializeRules (step-2 addition)
+
+describe('deserializeRules (additive — wire D1 object -> editor tree)', () => {
+  it('serialize(deserializeRules(x)) deep-equals x for a captured nested object incl. limit+sort', () => {
+    // The stored-D1 shape GET /playlists/{id} returns (unit-06 spec: the
+    // parsed D1 object maps 1:1 onto the editor tree).
+    const wire: SmartRules = {
+      logic: 'ALL',
+      conditions: [
+        {
+          logic: 'ANY',
+          conditions: [
+            { field: 'title', op: 'contains', value: 'a' },
+            { field: 'rating', op: '>', value: 50 },
+          ],
+        },
+        { field: 'play_count', op: '>=', value: 3 },
+      ],
+      limit: 10,
+      sort: { field: 'rating', direction: 'desc' },
+    }
+    expect(serialize(deserializeRules(wire))).toEqual(wire)
+  })
+
+  it('assigns fresh ids and null-fills absent limit/sort', () => {
+    const wire: SmartRules = {
+      logic: 'ANY',
+      conditions: [
+        { field: 'provider', op: '=', value: 'local' },
+        { logic: 'ALL', conditions: [{ field: 'duration', op: '<', value: 300 }] },
+      ],
+    }
+    const tree = deserializeRules(wire)
+    expect(tree.limit).toBeNull()
+    expect(tree.sort).toBeNull()
+    const ids = [tree.conditions[0]!.id, (tree.conditions[1] as RuleGroup).conditions[0]!.id]
+    expect(ids[0]).toMatch(/^leaf-/)
+    expect(ids[1]).toMatch(/^leaf-/)
+    expect(ids[0]).not.toBe(ids[1])
+    expect(serialize(tree)).toEqual(wire)
   })
 })
 
