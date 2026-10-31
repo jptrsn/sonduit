@@ -1,21 +1,39 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import PlaylistsDrawer from './PlaylistsDrawer'
+import { resetRuleFieldsCatalog } from '../lib/catalog'
 import { stubFetch } from '../test/fetch-stub'
 import type { FetchCall, StubResponse } from '../test/fetch-stub'
+import { cloneRuleFieldsFixture } from '../test/rule-fields.fixture'
 import { playlistsList } from '../test/fixtures'
-import type { PlaylistOut } from '../lib/types'
+import type { PlaylistOut, SmartRules } from '../lib/types'
 
 // Unit-05 step 3 (criterion 5, vitest half): the drawer's Smart/Static
 // sections — one GET /playlists split by is_smart, name + track_count per
 // entry, create/rename/delete round trips with refetch-after-mutation, the
 // blank-name client gate (NO request), the failed-POST snackbar (no
 // refetch), and the `sonduit:playlists-changed` refresh seam.
+// Unit-06 step 3 (criteria 9-12, vitest half of the wiring): the smart New
+// opens the RuleEditorDialog (create mode — the U5 disabled placeholder is
+// gone), the smart entry's overflow gains 'Edit rules' (smart entries ONLY)
+// which preloads via ONE GET /playlists/{id} and a fetch failure surfaces
+// through the shared Snackbar — with exactly ONE list refetch after the
+// dialog's own save (the dialog is the seam's third publisher; the drawer
+// never double-dispatches).
 
 const NOW = '2026-10-27T14:13:37.261359Z'
+
+// The stored D1 rules on the smart fixture entry (id 7) — the edit preload
+// source, in the frozen grammar's exact shape.
+const SMART_RULES: SmartRules = {
+  logic: 'ALL',
+  conditions: [{ field: 'rating', op: '>=', value: 60 }],
+  limit: 10,
+  sort: { field: 'rating', direction: 'desc' },
+}
 
 // The shared fixture (one static "Road Trip") extended LOCALLY to the two
 // static + one smart shape this file needs — src/test/fixtures.ts is frozen.
@@ -33,6 +51,14 @@ interface StubState {
   create: StubResponse | null // null → 201 with a freshly built PlaylistOut
   rename: StubResponse
   remove: StubResponse
+  // GET /playlists/{id} (the Edit-rules preload): null → built from the
+  // list entry (smart entries carry SMART_RULES), override for failures.
+  detail: StubResponse | null
+  // GET /playlists/rule-fields (the dialog's catalog, module-cached —
+  // resetRuleFieldsCatalog() in beforeEach keeps tests independent).
+  ruleFields: StubResponse
+  // PATCH /playlists/{id} with a {rules} body (the dialog's edit save).
+  patchRules: StubResponse
 }
 
 function makeStub(overrides: Partial<StubState> = {}) {
@@ -41,12 +67,18 @@ function makeStub(overrides: Partial<StubState> = {}) {
     create: null,
     rename: { status: 200, body: {} },
     remove: { status: 204, body: undefined },
+    detail: null,
+    ruleFields: { status: 200, body: cloneRuleFieldsFixture() },
+    patchRules: { status: 200, body: {} },
     ...overrides,
   }
   let nextId = 100
   const { calls } = stubFetch((url, callIndex) => {
     const call = calls[callIndex]
     const method = call?.init.method ?? 'GET'
+    if (url === '/api/playlists/rule-fields' && method === 'GET') {
+      return state.ruleFields
+    }
     if (url === '/api/playlists') {
       if (method === 'POST') {
         if (state.create !== null) {
@@ -72,9 +104,25 @@ function makeStub(overrides: Partial<StubState> = {}) {
     const match = /^\/api\/playlists\/(\d+)$/.exec(url)
     if (match !== null && call !== undefined) {
       const id = Number(match[1])
+      if (method === 'GET') {
+        if (state.detail !== null) {
+          return state.detail
+        }
+        const entry = state.list.find((p) => p.id === id)
+        if (entry === undefined) {
+          return { status: 404, body: { error: { type: 'not_found', detail: url } } }
+        }
+        return {
+          status: 200,
+          body: { ...entry, ...(entry.is_smart ? { rules: SMART_RULES } : {}) },
+        }
+      }
       if (method === 'PATCH') {
-        const body = JSON.parse(String(call.init.body)) as { name: string }
-        state.list = state.list.map((p) => (p.id === id ? { ...p, name: body.name } : p))
+        const body = JSON.parse(String(call.init.body)) as { name?: string; rules?: unknown }
+        if (body.rules !== undefined) {
+          return state.patchRules
+        }
+        state.list = state.list.map((p) => (p.id === id ? { ...p, name: body.name ?? p.name } : p))
         return state.rename
       }
       if (method === 'DELETE') {
@@ -110,6 +158,12 @@ function renderDrawer() {
   )
 }
 
+// The rule-fields catalog is a module singleton (lib/catalog.ts) — reset it
+// per test so each dialog open is observed as its own fetch.
+beforeEach(() => {
+  resetRuleFieldsCatalog()
+})
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -141,8 +195,11 @@ describe('PlaylistsDrawer — sections + entries (one GET, client-side split)', 
     expect(within(staticList).getByText('3 tracks')).toBeInTheDocument()
     expect(within(smartList).getByText('12 tracks')).toBeInTheDocument()
 
-    // D11: smart's New is a disabled placeholder (unit-06).
-    expect(screen.getByRole('button', { name: 'new smart playlist' })).toBeDisabled()
+    // Unit-06 step 3 (the U5 placeholder is gone): smart's New is a live
+    // affordance — enabled, and closed (no dialog until clicked).
+    const smartNew = screen.getByRole('button', { name: 'new smart playlist' })
+    expect(smartNew).toBeEnabled()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('entry click navigates to /playlists/{id}', async () => {
@@ -320,6 +377,131 @@ describe('PlaylistsDrawer — error surfacing', () => {
     expect(alertRoot).not.toBeNull()
     expect(alertRoot).toHaveClass('MuiAlert-standardError')
     expect(getCalls(calls)).toHaveLength(1) // still no refetch
+  })
+})
+
+// Unit-06 step 3 (criteria 9–12 vitest half): the smart wiring — the Smart
+// section's New opens the catalog-driven dialog (create mode); 'Edit rules'
+// is in the overflow menu of SMART entries ONLY; the preload is ONE
+// GET /playlists/{id}; a preload failure is a Snackbar, not a dialog; and
+// after the dialog's own edit-save success the list refetches EXACTLY once
+// (the dialog dispatches PLAYLISTS_CHANGED_EVENT itself — invariant 28's
+// seam, never double-dispatched here).
+describe('PlaylistsDrawer — smart wiring: New / Edit rules (unit-06)', () => {
+  const ruleFieldBox = () => screen.getByRole('combobox', { name: 'rule field' })
+
+  it('smart New opens the rule editor (create mode) — catalog fetched, no list mutation', async () => {
+    const { calls } = makeStub()
+    renderDrawer()
+    await screen.findByText('High Energy')
+
+    await userEvent.click(screen.getByRole('button', { name: 'new smart playlist' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await screen.findByText('New Smart Playlist')).toBeInTheDocument()
+    // Create mode: the name field + the catalog-driven controls.
+    expect(within(dialog).getByRole('textbox', { name: 'playlist name' })).toBeInTheDocument()
+    await waitFor(() => expect(ruleFieldBox()).toBeInTheDocument())
+    const ruleFields = calls.filter((call) => call.url === '/api/playlists/rule-fields')
+    expect(ruleFields).toHaveLength(1)
+    // Opening the editor mutates nothing.
+    expect(postCalls(calls)).toHaveLength(0)
+    expect(methodCalls(calls, 'PATCH')).toHaveLength(0)
+    expect(getCalls(calls)).toHaveLength(1) // no seam dispatch either
+  })
+
+  it("'Edit rules' is on smart entries ONLY (static keeps Rename/Delete)", async () => {
+    makeStub()
+    renderDrawer()
+    await screen.findByText('Road Trip')
+
+    await userEvent.click(screen.getByRole('button', { name: 'playlist actions Road Trip' }))
+    expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Edit rules' })).toBeNull()
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+
+    await userEvent.click(screen.getByRole('button', { name: 'playlist actions High Energy' }))
+    expect(await screen.findByRole('menuitem', { name: 'Edit rules' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
+  })
+
+  it('Edit rules preloads from ONE GET /playlists/{id} — the stored rules in the controls', async () => {
+    const { calls } = makeStub()
+    renderDrawer()
+    await screen.findByText('High Energy')
+
+    await userEvent.click(screen.getByRole('button', { name: 'playlist actions High Energy' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit rules' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(await screen.findByText('Edit Rules')).toBeInTheDocument()
+    const detailCalls = calls.filter(
+      (call) => /^\/api\/playlists\/7$/.test(call.url) && (call.init.method ?? 'GET') === 'GET',
+    )
+    expect(detailCalls).toHaveLength(1) // ONE detail GET for the preload
+
+    // Preloaded leaf + root section, verbatim from SMART_RULES.
+    await waitFor(() => expect(ruleFieldBox()).toBeInTheDocument())
+    expect(within(dialog).getByRole('combobox', { name: 'rule operator' })).toHaveTextContent('>=')
+    expect(within(dialog).getByRole('spinbutton', { name: 'rule value' })).toHaveValue(60)
+    expect(within(dialog).getByRole('spinbutton', { name: 'rule limit' })).toHaveValue(10)
+    expect(
+      within(dialog).getByRole('combobox', { name: 'rule sort field' }),
+    ).toHaveTextContent('rating')
+    expect(
+      within(dialog).getByRole('combobox', { name: 'rule sort direction' }),
+    ).toHaveTextContent('desc')
+    // Edit mode writes nothing until Save.
+    expect(methodCalls(calls, 'PATCH')).toHaveLength(0)
+  })
+
+  it('a failed Edit-rules preload shows the Snackbar and never opens the dialog', async () => {
+    const { calls } = makeStub({
+      detail: {
+        status: 500,
+        body: { error: { type: 'db_error', detail: 'detail exploded' } },
+      },
+    })
+    renderDrawer()
+    await screen.findByText('High Energy')
+
+    await userEvent.click(screen.getByRole('button', { name: 'playlist actions High Energy' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit rules' }))
+
+    const message = await screen.findByText('detail exploded')
+    const alertRoot = message.closest('.MuiAlert-root')
+    expect(alertRoot).not.toBeNull()
+    expect(alertRoot).toHaveClass('MuiAlert-standardError')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(calls.filter((call) => call.url === '/api/playlists/rule-fields')).toHaveLength(0)
+  })
+
+  it('the dialog dispatches the seam itself — the list refetches EXACTLY once after an edit save', async () => {
+    const { calls } = makeStub()
+    renderDrawer()
+    await screen.findByText('High Energy')
+
+    await userEvent.click(screen.getByRole('button', { name: 'playlist actions High Energy' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit rules' }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(ruleFieldBox()).toBeInTheDocument())
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'save rules' }))
+    await waitFor(() => expect(methodCalls(calls, 'PATCH')).toHaveLength(1))
+    const patch = methodCalls(calls, 'PATCH')[0]
+    expect(patch?.url).toBe('/api/playlists/7')
+    // The dialog's own serialize → the frozen D1 body (ids stripped).
+    expect(patch?.init.body).toBe(
+      '{"rules":{"logic":"ALL","conditions":[{"field":"rating","op":">=","value":60}],"limit":10,"sort":{"field":"rating","direction":"desc"}}}',
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull()) // onSaved closed it
+    // The dialog dispatched PLAYLISTS_CHANGED_EVENT; the drawer's listener
+    // refetched — exactly ONE extra list GET (no second dispatch here).
+    await waitFor(() => expect(getCalls(calls)).toHaveLength(2))
+    expect(postCalls(calls)).toHaveLength(0)
   })
 })
 

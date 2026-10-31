@@ -192,7 +192,7 @@ function LocationDisplay() {
 // Direct menu render with a mock anchor, under ThemeProvider + MemoryRouter
 // (the contract's integration surface). The harness owns open-state the way
 // the views do: onClose nulls the anchor, so an item click closes the menu.
-function renderMenu(identity: ItemPayload | null, allowAddTo?: boolean) {
+function renderMenu(identity: ItemPayload | null) {
   const anchor = document.createElement('div')
   document.body.appendChild(anchor)
   function Stateful() {
@@ -202,7 +202,6 @@ function renderMenu(identity: ItemPayload | null, allowAddTo?: boolean) {
         anchor={menuOpen ? anchor : null}
         identity={identity}
         onClose={() => setMenuOpen(false)}
-        {...(allowAddTo === undefined ? {} : { allowAddTo })}
       />
     )
   }
@@ -423,16 +422,6 @@ describe('TrackContextMenu — add to playlist (criterion 8)', () => {
     expect(alertRoot).toHaveClass('MuiAlert-standardError')
     expect(changeEvents).toBe(0)
     expect(itemEvents).toHaveLength(0)
-  })
-
-  it('allowAddTo=false (smart rows are read-only per the unit-05 spec) shows ONLY the new-playlist action', async () => {
-    stubMenu()
-    renderMenu(MIDNIGHT_IDENTITY, false)
-    const menu = await screen.findByRole('menu')
-    expect(
-      within(menu).getByRole('menuitem', { name: 'New playlist with this track' }),
-    ).toBeInTheDocument()
-    expect(within(menu).queryByRole('menuitem', { name: 'Add to playlist…' })).toBeNull()
   })
 })
 

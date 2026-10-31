@@ -124,12 +124,12 @@ for (const shape of SHAPES) {
       await refetchedAfterDelete
       await expect(list.getByText('Road Trip 2', { exact: true })).toHaveCount(0)
 
-      // D11 (this unit's smart half): the smart "New" is the unit-06
-      // placeholder — disabled + tooltip, no dialog, no request.
+      // D11 (this unit's smart half): the smart "New" placeholder was the
+      // unit-05 stand-in for the rule editor — unit-06 step 3 replaced it
+      // (the button now opens the dialog; the editor journey is
+      // smart.spec.ts's subject, not this CRUD spec's).
       const smartNew = region.getByRole('button', { name: 'new smart playlist' })
-      await expect(smartNew).toBeDisabled()
-      await smartNew.hover({ force: true })
-      await expect(page.getByText('Rule editor lands in unit-06')).toBeVisible()
+      await expect(smartNew).toBeEnabled()
     })
   })
 }

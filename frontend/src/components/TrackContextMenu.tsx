@@ -112,9 +112,6 @@ export interface TrackContextMenuProps {
   anchor: HTMLElement | null
   identity: ItemPayload | null
   onClose: () => void
-  // Unit-05 spec: smart rows are read-only — "no 'Add to' beyond the
-  // context menu's new-playlist action". Smart views pass false.
-  allowAddTo?: boolean
 }
 
 // D6's two one-call flows, frozen: (1) instant create = ONE
@@ -133,7 +130,6 @@ export function TrackContextMenu({
   anchor,
   identity,
   onClose,
-  allowAddTo = true,
 }: TrackContextMenuProps) {
   const navigate = useNavigate()
   const open = anchor !== null && identity !== null
@@ -253,17 +249,15 @@ export function TrackContextMenu({
         >
           New playlist with this track
         </MenuItem>
-        {allowAddTo && (
-          <MenuItem
-            onClick={() => {
-              setFlowIdentity(identity)
-              onClose()
-              setAddOpen(true)
-            }}
-          >
-            Add to playlist…
-          </MenuItem>
-        )}
+        <MenuItem
+          onClick={() => {
+            setFlowIdentity(identity)
+            onClose()
+            setAddOpen(true)
+          }}
+        >
+          Add to playlist…
+        </MenuItem>
       </Menu>
 
       <Dialog open={createOpen} onClose={() => setCreateOpen(false)}>
