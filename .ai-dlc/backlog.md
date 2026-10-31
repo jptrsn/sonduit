@@ -2,18 +2,22 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-30, U5 merged — U6 is the last unit)
+## Next up (updated 2026-10-30, U6 BUILT — awaiting review/PR; intent 4's last unit)
 
-Intent 4 `ingress-ui`: U1–U5 **merged** (PRs #12–#17; U5 review round 1
-CHANGES_REQUESTED — 1 Important reuse-server seed drift + 4 Minor — fixed
-in `d8e8c44`, round 2 APPROVE; report
-`.agent/reports/unit-05-library-playlists-report.md`). All seven gates
-green at merge: backend 549 passed/3 skipped + ruff clean; frontend 119
-unit, lint, build, e2e 28 passed on fresh AND reused harness servers.
-**U6 `smart-rule-editor` (`.ai-dlc/ingress-ui/unit-06-smart-rule-editor.md`,
-`workflow: tdd` — failing tests first for the pure rule model/validation/
-422-mapping, table-driven against a verbatim `rule_fields_catalog()`
-fixture) is the remaining unit.**
+Intent 4 `ingress-ui`: U1–U5 **merged** (PRs #12–#17). **U6
+`smart-rule-editor` BUILT on branch
+`ai-dlc/ingress-ui/unit-06-smart-rule-editor` (commits 4046ee4 / 78fe2aa /
+743db5f), awaiting PR + review** — TDD honoured (red runs recorded),
+gates green at build: 218 frontend unit tests, lint/build clean, e2e 32
+passed fresh AND reused-server (both shapes); backend trio unchanged
+(no backend files touched). Report:
+`.agent/reports/unit-06-smart-rule-editor-report.md`. Invariant 29 added
+(U6 contracts incl. the U5 `allowAddTo`-gate reversal — criterion 12
+normative).
+
+Next: the standard loop — PR, fresh-agent review (round cap 3), fixes,
+CI, merge, unit-status sync, backlog → intent 4 COMPLETE (then the intent's
+final verification + any parked-item triage per the pipeline definition).
 
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for U4–U6, no further confirmations needed):**

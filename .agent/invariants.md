@@ -38,6 +38,7 @@ surface it, do not silently pick a side.
 | 26 | The e2e harness builds `frontend/dist` itself (in `scripts/start-e2e.mjs`) and its spec asserts the U2 placeholder is not what is being served | architecture |
 | 27 | U4 frontend contracts: VirtualTable row/window rules, `onApproachBottom` once-per-`rows.length`, the `#/providers/:id?path=` stack + computed-`..` breadcrumb, tree top = path-less browse (backend defaults `{id}://`), e2e `workers: 1` | architecture |
 | 28 | U5 frontend seams: the two `sonduit:*` CustomEvents are the only sanctioned cross-component refresh, stars = `rating/20` ⇄ `round(stars*20)`, Library pages of 200, stable e2e seeds | architecture |
+| 29 | U6 rule editor: smart rows keep both D6 context-menu actions (no kind-gating prop), dialog is the third event publisher, all editor controls render from the live catalog, smart rules span the whole table (e2e zeroes foreign ratings) | architecture |
 
 ## Data layer
 
@@ -397,3 +398,28 @@ the events pin (unit-06's editor will be a third publisher). A divisor
 titles re-grow the catalog on every reuse-server run and desync the exact
 `200 of 253`-style totals that `library.spec.ts` pins (observed when the
 context-menu spec indexed 3 rows before it — see the unit-05 report).
+
+**29. U6 frontend contracts (intent 4, unit-06): a smart playlist's items
+rows keep BOTH D6 context-menu actions ("New playlist with this track" +
+"Add to playlist…") — the smart "read-only" governs ONLY the per-item
+actions menu (no Remove/Move) and the readOnly stars; an `allowAddTo`-style
+prop gating context-menu actions by playlist kind is forbidden (the U5
+gate was reversed by unit-06 criterion 12 — reinstating it silently breaks
+that criterion). `RuleEditorDialog` is the third publisher of
+`sonduit:playlists-changed` (invariant 28) — callers must not
+double-dispatch. Every rule-editor control renders from the live
+`GET /playlists/rule-fields` catalog (D5 single source — no client-side
+field/operator/bound lists). Smart rules evaluate across the WHOLE
+`tracks` table, so e2e specs with rating conditions must deterministically
+zero foreign rated rows on the shared harness DB (stable identities +
+frozen PUT).**
+WHY: criterion 12 is normative — the two flows mutate TARGET playlists,
+never the smart computed membership (U5's spec text governed the item
+menu, not the context menu); the reversal is pinned by the smart.spec
+read-only case (both actions present, `item actions` absent). A second
+dispatch doubles the drawer refetch and masks seam-wiring bugs.
+Hardcoded lists drift from the grammar — criterion 11's e2e compares
+against the live endpoint and fails on drift. Whole-table rules + the
+shared workers:1 DB otherwise let specs pollute each other's memberships
+(observed: library.spec's probe at rating 70 would leak into "Top
+Rated").
