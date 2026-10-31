@@ -416,9 +416,120 @@ SEARCH_SPOTIFY_ONLY: dict[str, Any] = {
 PREVIEW_URL = "/preview?token=eyJ-preview.abc123"
 PREVIEW_URL_ABSOLUTE = "https://p.scdn.co/mp3-preview/abcdef12"
 
+# Fixture players for the queue/player seam (unit 01 criteria 1/7, intent 5
+# D7): raw serialized MA Player dicts (music-assistant-models 1.1.205
+# player.py). The bedroom pair available/powered False pins the
+# disabled-picker case; playback_state mirrors the "playing"/"idle" pair.
+KITCHEN = "kitchen-speaker"
+BEDROOM = "bedroom-speaker"
+MOCK_SESSION_ID = "sess-mock-1"
+
+PLAYERS: list[dict[str, Any]] = [
+    {
+        "player_id": KITCHEN,
+        "provider": "chromecast",
+        "type": "player",
+        "name": "Kitchen Speaker",
+        "available": True,
+        "powered": True,
+        "device_info": {"model": "Chromecast Audio", "vendor": "Google"},
+        "playback_state": "playing",
+    },
+    {
+        "player_id": BEDROOM,
+        "provider": "chromecast",
+        "type": "player",
+        "name": "Bedroom Speaker",
+        "available": False,
+        "powered": False,
+        "device_info": {"model": "Chromecast Audio", "vendor": "Google"},
+        "playback_state": "idle",
+    },
+]
+
+_PLAYERS_BY_ID: dict[str, dict[str, Any]] = {p["player_id"]: p for p in PLAYERS}
+
+# Tracks resolvable by music/item_by_uri and used to stamp queue items:
+# the two full fixtures plus the "No Metadata" f-2 track from the local
+# browse listing (reused, not re-declared — single source of fixture truth).
+_TRACKS_BY_URI: dict[str, dict[str, Any]] = {
+    track["uri"]: track
+    for track in (
+        LOCAL_TRACK,
+        SPOTIFY_TRACK,
+        next(item for item in _BROWSE_LOCAL_TOP if item.get("item_id") == "f-2"),
+    )
+}
+
+
+def _null_response() -> httpx.Response:
+    """MA serializes a None command result as the JSON document ``null``
+    (2.10.6 webserver ``_localized_json_response`` -> ``web.json_response``)
+    — never an empty body."""
+    return httpx.Response(200, content=b"null", headers={"content-type": "application/json"})
+
+
+def _queue_item_from_uri(queue_id: str, position: int, uri: str) -> dict[str, Any]:
+    """One raw QueueItem dict (models 1.1.205 ``queue_item.py``) for a
+    played URI: fixture tracks carry their full item as ``media_item``,
+    unknown URIs a minimal track stub. ``position`` is 1-based (``qi-<n>``
+    ids, 0-based ``index``/``sort_index``). No top-level ``uri`` and no
+    ``streamdetails.path`` — the models 1.1.205 serialization traps."""
+    track = _TRACKS_BY_URI.get(uri)
+    if track is None:
+        media_item: dict[str, Any] = {"uri": uri, "media_type": "track"}
+        name: str = uri
+        duration: Any = None
+        image: Any = None
+    else:
+        media_item = track
+        title = track["name"]
+        artist = "/".join(a["name"] for a in track.get("artists", []) if a.get("name"))
+        name = f"{artist} - {title}" if artist else title
+        duration = track["duration"]
+        images = track.get("metadata", {}).get("images") or []
+        album = track.get("album")
+        if images:
+            image = images[0]
+        elif isinstance(album, dict) and isinstance(album.get("image"), dict):
+            image = album["image"]  # MA's Track.image falls back to album art
+        else:
+            image = None
+    return {
+        "queue_id": queue_id,
+        "queue_item_id": f"qi-{position}",
+        "name": name,
+        "duration": duration,
+        "sort_index": position - 1,
+        "streamdetails": None,
+        "media_item": media_item,
+        "image": image,
+        "index": position - 1,
+        "available": True,
+    }
+
 
 class MockMA:
     """Dispatches MA commands to the fixture data above and records requests.
+
+    Queue/player commands mirror MA 2.10.6 (server
+    ``controllers/player_queues/controller.py`` and
+    ``controllers/players/controller.py`` for the commands and their
+    ``PlayerUnavailableError`` failures,
+    ``controllers/webserver/controller.py`` for the error/serialization
+    mapping; music-assistant-models 1.1.205 ``Player``/``PlayerQueue``/
+    ``QueueItem``). Queue state is keyed by queue_id (== player_id for the
+    fixture players); ``current_item``/``next_item`` are DERIVED at read
+    time from ``items`` + ``current_index`` — reads never mutate state, and
+    there are no timers, randomness, or uuids (unit 01 criterion 7).
+
+    Two deliberate mock simplifications stand in for MA's real behaviour:
+    (1) unknown-queue 400 and item-not-found 404 replace MA's uniform
+    command-error 500 (real MA raises HTTPInternalServerError for every
+    failed command, webserver.py:820-830 — this 404 is the
+    elaboration-locked mock convention the Step 1 contract tests pin, which
+    the client maps to None); (2) queue commands mutate the queue state
+    directly instead of round-tripping a player provider.
 
     ``fail`` simulates MA being down or erroring: "connect" (unreachable),
     "http500", or "http401".
@@ -437,6 +548,9 @@ class MockMA:
         # Instance-level so tests can simulate MA provider churn (unit 04).
         self.providers = list(PROVIDERS) if providers is None else list(providers)
         self.requests: list[tuple[httpx.Request, dict[str, Any]]] = []
+        # Queue state keyed by queue_id == player_id (unit 01 criteria 3-5):
+        # each entry {"state", "current_index", "session_id", "items"}.
+        self.queues: dict[str, dict[str, Any]] = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -470,6 +584,85 @@ class MockMA:
             return httpx.Response(200, json=results)
         if command == "music/tracks/preview":
             return httpx.Response(200, json=self.preview_url)
+        if command == "players/all":
+            return httpx.Response(200, json=list(PLAYERS))
+        if command == "music/item_by_uri":
+            track = _TRACKS_BY_URI.get(args.get("uri") or "")
+            if track is None:
+                return httpx.Response(404, text="item not found")
+            return httpx.Response(200, json=track)
+        if command == "player_queues/play_media":
+            queue_id = args.get("queue_id") or ""
+            if queue_id not in _PLAYERS_BY_ID:
+                # MA-style plain-text failure (play_media raises
+                # PlayerUnavailableError; mock simplification (1), 400 not 500).
+                return httpx.Response(400, text=f"Queue {queue_id} is not available")
+            # The mock is replace-semantics: the "option" arg is accepted and
+            # deliberately ignored (sonduit only ever sends "replace").
+            self.queues[queue_id] = {
+                "state": "playing",
+                "current_index": 0,
+                "session_id": MOCK_SESSION_ID,
+                "items": [
+                    _queue_item_from_uri(queue_id, n, uri)
+                    for n, uri in enumerate(args.get("media") or [], start=1)
+                ],
+            }
+            return _null_response()
+        if command == "player_queues/get_active_queue":
+            player_id = args.get("player_id") or ""
+            player = _PLAYERS_BY_ID.get(player_id)
+            if player is None:
+                # MA types the result PlayerQueue | None: null for an
+                # unregistered player (never a 400 here).
+                return _null_response()
+            st = self.queues.get(player_id)
+            items = st["items"] if st else []
+            index = st["current_index"] if st else None
+            state = st["state"] if st else "idle"
+            # PlayerQueue dict (models 1.1.205 player_queue.py); item
+            # pointers derived at read time, state never mutated on reads.
+            return httpx.Response(
+                200,
+                json={
+                    "queue_id": player_id,
+                    "active": state != "idle",
+                    "display_name": player["name"],
+                    "available": player["available"],
+                    "items": len(items),
+                    "current_index": index,
+                    "state": state,
+                    "elapsed_time": 0.0,
+                    "current_item": items[index] if index is not None else None,
+                    "next_item": items[index + 1]
+                    if index is not None and index + 1 < len(items)
+                    else None,
+                },
+            )
+        if command == "player_queues/items":
+            queue_id = args.get("queue_id") or ""
+            if queue_id not in _PLAYERS_BY_ID:
+                return httpx.Response(400, text=f"Queue {queue_id} is not available")
+            # Fact 6: a queue exists per registered player — a known player
+            # that never played answers an empty listing, not a 400.
+            st = self.queues.get(queue_id)
+            items = st["items"] if st else []
+            limit = args.get("limit") or 0
+            offset = args.get("offset") or 0
+            return httpx.Response(200, json=items[offset : offset + limit])
+        if command in ("players/cmd/play_pause", "players/cmd/next", "players/cmd/previous"):
+            player_id = args.get("player_id") or ""
+            if player_id not in _PLAYERS_BY_ID:
+                return httpx.Response(400, text=f"Player {player_id} is not available")
+            st = self.queues.get(player_id)
+            if st and st["items"]:  # known but idle (no items): no state change
+                if command == "players/cmd/play_pause":
+                    st["state"] = "paused" if st["state"] == "playing" else "playing"
+                elif command == "players/cmd/next":
+                    st["current_index"] = min(st["current_index"] + 1, len(st["items"]) - 1)
+                else:
+                    st["current_index"] = max(st["current_index"] - 1, 0)
+            return _null_response()
         return httpx.Response(400, text=f"unknown command {command}")
 
     def transport(self) -> httpx.MockTransport:

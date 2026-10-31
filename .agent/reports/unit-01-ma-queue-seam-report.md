@@ -221,3 +221,138 @@ Gates (`cd backend`):
   `uv run ruff format --check .` → `68 files already formatted`.
 - `normalize_queue_snapshot(raw, base_url="")` default accepted as-is
   (frozen call form satisfied; client always passes the base URL).
+
+## Step 3 — MockMA state machine + server parity
+
+Implemented the frozen Step 3 mock surface: `KITCHEN`/`BEDROOM`/
+`MOCK_SESSION_ID`/`PLAYERS` constants, `MockMA.queues` state, and the six
+new `handler()` dispatch branches (players/all, music/item_by_uri,
+player_queues/play_media/get_active_queue/items, players/cmd/{action}) per
+the Step 1 acceptance contract. `mock_ma_server.py` needed **no functional
+change** — it already forwards every command verbatim through
+`MockMA.handler` (verified by the smoke test); only a docstring note was
+added. The new ASGI smoke test covers all six commands end-to-end through
+the standalone app and pins server-vs-direct-mock parity (criterion 8) by
+replaying an identical 15-step command sequence against the ASGI app and a
+fresh direct `MockMA`.
+
+### FILES
+
+- `backend/tests/ma_fixtures.py` — **additive only** (git numstat
+  190/-0): `KITCHEN`, `BEDROOM`, `MOCK_SESSION_ID`, `PLAYERS` (raw
+  serialized `Player` dicts, models 1.1.205 `player.py`; kitchen
+  available/powered True + "playing", bedroom both False + "idle"),
+  `_PLAYERS_BY_ID`, `_TRACKS_BY_URI` (LOCAL_TRACK + SPOTIFY_TRACK + the
+  f-2 "No Metadata" track **reused** from `_BROWSE_LOCAL_TOP`, not
+  re-declared), `_null_response()`, `_queue_item_from_uri()`,
+  `MockMA.__init__` + `self.queues`, extended `MockMA` docstring (MA
+  2.10.6 provenance + the two deliberate mock simplifications: 400
+  unknown-queue / 404 item-not-found stand in for MA's uniform 500
+  (webserver.py:820-830); queue commands mutate queue state directly
+  instead of round-tripping a player provider). All pre-existing commands,
+  fixtures, and the constructor signature are byte-identical (0 deleted
+  lines).
+- `backend/tests/mock_ma_server.py` — docstring note only (+5/-0): the
+  queue/player seam dispatches through the existing `MockMA.handler`
+  forwarding verbatim (null JSON bodies and plain-text errors included).
+- `backend/tests/test_mock_ma_server.py` (new) — 5 ASGI smoke tests
+  (`httpx.ASGITransport(app=mock_ma_server.app)`): players/all lists both
+  fixture players; item_by_uri raw-known + 404-unknown text/plain;
+  play_media unknown queue 400 text/plain; full queue flow (play → b"null"
+  → snapshot playing/qi-1/qi-2 → cmd/next b"null" + index 1 → items
+  qi-1..3 + session id on the module singleton → bedroom idle snapshot →
+  unknown player b"null"); parity test (criterion 8) comparing app vs
+  fresh direct `MockMA` status + json/text per step. Module docstring
+  records it as the e2e device for U4/U5 (intent 5 D5/D7).
+- `.agent/reports/unit-01-ma-queue-seam-report.md` (this section).
+
+### OBSERVED — verbatim tails (`cd backend`)
+
+(a) `uv run pytest -q tests/test_ma_queue_client.py` — **13 passed** (the
+5 `test_mockma_*` behavioural tests green; no shim):
+
+```
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+13 passed, 1 warning in 0.02s
+```
+
+(b) `uv run pytest -q tests/test_mock_ma_server.py` — **5 passed**:
+
+```
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+5 passed, 1 warning in 0.04s
+```
+
+(c) `uv run pytest -q` FULL suite — **564 passed, 3 skipped, 0 failed**
+(546 pre-existing + 13 contract + 5 smoke; pre-existing tests UNMODIFIED —
+criterion 9):
+
+```
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+564 passed, 3 skipped, 1 warning in 34.38s
+```
+
+(d) Gates:
+
+```
+$ uv run ruff check .
+All checks passed!
+$ uv run ruff format --check .
+69 files already formatted
+```
+
+### ASSUMPTIONS
+
+- `PLAYERS` device_info (`{"model": "Chromecast Audio", "vendor":
+  "Google"}`) and display names "Kitchen Speaker"/"Bedroom Speaker" are
+  fixture invention — the frozen spec fixes only the required keys; no
+  test asserts device_info.
+- `player_queues/items` for a **known player never played** answers 400
+  (no queue entry) — "unknown queue" is read as "no queue state", the
+  minimal reading; only played queues list items. `get_active_queue`
+  differs by design (known-never-played → idle PlayerQueue dict, per the
+  frozen spec's explicit parenthetical).
+- `players/cmd/*` unknown-player 400 text is `f"Player {player_id} is not
+  available"` (the spec fixed only the play_media/items "Queue ... is not
+  available" text verbatim).
+- The 3-fixture track set for `music/item_by_uri` matches on the `"uri"`
+  field via `_TRACKS_BY_URI`; the f-2 entry is the same dict object as in
+  `_BROWSE_LOCAL_TOP` (single source of fixture truth).
+- Smoke-test state sharing: read-only assertions never depend on prior
+  test order; every play-dependent assertion plays first in the same
+  test, the parity test's app-side trajectory is fully determined by its
+  own sequence (play_media stamps `queues[KITCHEN]` fresh), and the
+  never-played-idle path uses BEDROOM, which no test plays.
+- "561+ passed" gate read as satisfied by 564 (546+13+5).
+
+### DEVIATIONS
+
+- None to file ownership: exactly the three owned test files + this
+  report were touched; `app/`, `test_ma_queue_client.py` (working-tree
+  diff is the orchestrator's own uncommitted `_null_result()` amendment
+  from the Step 2 verification, left untouched), and `test_ma_client.py`
+  are unchanged by this step (pre-existing MA client suite re-run green:
+  17 passed).
+- `mock_ma_server.py` required no code change (brief anticipated this:
+  "verify, don't rewrite") — the dispatch was already handler-forwarding;
+  smoke test proves it.
+
+### NOT VERIFIED (later steps / manual)
+
+- Container checks: N/A, no Dockerfile/compose change — manual (human),
+  tests-only device policy.
+
+### Orchestrator amendments + verification (contract/integration owner)
+
+- **Fact-6 fidelity fix**: `player_queues/items` for a known-but-never-played
+  registered player returned 400 ("no queue state"); per fact 6 a queue
+  exists per registered player, so it now answers the empty listing
+  (`items[offset:offset+limit]` over `[]`). Unknown player still 400.
+- The Step 2 working-tree amendment (`_null_result()` handlers in
+  `test_ma_queue_client.py`, mirroring MA's `web.json_response(None)` →
+  `"null"` document) is committed with this step.
+- Orchestrator re-ran every gate personally: `pytest -q
+  tests/test_ma_queue_client.py tests/test_mock_ma_server.py` → `18 passed`;
+  `pytest -q` → `564 passed, 3 skipped` (pre-existing 546 unmodified —
+  criterion 9); `ruff check .` → `All checks passed!`; `ruff format --check
+  .` → `69 files already formatted`.

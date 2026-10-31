@@ -64,6 +64,13 @@ def _client(handler: Callable[[httpx.Request], httpx.Response]) -> MusicAssistan
     )
 
 
+def _null_result() -> httpx.Response:
+    """MA serializes a None command result as the JSON document ``null``
+    (2.10.6 webserver ``_localized_json_response`` -> ``web.json_response``)
+    — never an empty body."""
+    return httpx.Response(200, content=b"null", headers={"content-type": "application/json"})
+
+
 def _queue_item(
     queue_id: str, queue_item_id: str, uri: str, title: str, artist: str | None
 ) -> dict[str, Any]:
@@ -143,7 +150,7 @@ async def test_queue_play_media_single_call_exact_payload() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
-        return httpx.Response(200, json=None)
+        return _null_result()
 
     uris = [f"{LOCAL}://track/f-1", f"{SPOTIFY}://track/T1", f"{LOCAL}://track/f-2"]
     client = _client(handler)
@@ -216,7 +223,7 @@ async def test_get_active_queue_returns_snapshot_or_none() -> None:
     assert isinstance(snap.next_item, QueueItemInfo)
     assert snap.next_item.title == "Get Lucky"
 
-    none_client = _client(lambda request: httpx.Response(200, json=None))
+    none_client = _client(lambda request: _null_result())
     try:
         assert await none_client.get_active_queue(BEDROOM) is None
     finally:
@@ -230,7 +237,7 @@ async def test_player_cmd_posts_players_cmd_action() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
-        return httpx.Response(200, json=None)
+        return _null_result()
 
     client = _client(handler)
     try:
