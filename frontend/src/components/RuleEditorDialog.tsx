@@ -30,6 +30,7 @@ import {
   createLeaf,
   deserializeRules,
   findNodeByPayload,
+  hasNonFiniteNumbers,
   isRuleNodeInput,
   localDateTimeToUtcIso,
   removeCondition,
@@ -370,7 +371,14 @@ export function RuleEditorDialog(props: RuleEditorDialogProps): JSX.Element {
         for (const entry of err.detail) {
           if (isRuleNodeInput(entry.input)) {
             const nodeId = findNodeByPayload(tree, entry.input)
-            if (nodeId !== null && errors[nodeId] === undefined) errors[nodeId] = entry.msg
+            if (nodeId !== null && errors[nodeId] === undefined) {
+              errors[nodeId] = entry.msg
+            } else {
+              // Node-shaped but unmatched (e.g. the root-shaped
+              // limit-requires-sort input — the root has no id): its msg
+              // must still reach the user.
+              others.push(entry.msg)
+            }
           } else {
             others.push(entry.msg)
           }
@@ -535,7 +543,7 @@ export function RuleEditorDialog(props: RuleEditorDialogProps): JSX.Element {
           </Button>
           <IconButton
             size="small"
-            aria-label="remove condition"
+            aria-label="remove group"
             onClick={() => removeNode(group.id)}
           >
             <DeleteOutlineIcon fontSize="small" />
@@ -696,7 +704,13 @@ export function RuleEditorDialog(props: RuleEditorDialogProps): JSX.Element {
           <Button
             variant="contained"
             aria-label="save rules"
-            disabled={catalog === null || loadError !== null || saving || (mode === 'create' && !nameValid)}
+            disabled={
+              catalog === null ||
+              loadError !== null ||
+              saving ||
+              hasNonFiniteNumbers(tree) ||
+              (mode === 'create' && !nameValid)
+            }
             onClick={() => void handleSave()}
           >
             Save

@@ -16,6 +16,7 @@ import {
   depthOf,
   deserializeRules,
   findNodeByPayload,
+  hasNonFiniteNumbers,
   isRuleNodeInput,
   localDateTimeToUtcIso,
   removeCondition,
@@ -281,6 +282,35 @@ describe('clientValidate (criterion 2 — mirror of the frozen bounds)', () => {
       })
       expect(clientValidate(tree, catalog)).toEqual([])
     }
+  })
+
+  it('names a non-finite leaf value explicitly (count Infinity — JSON would carry it as null)', () => {
+    const issues = clientValidate(root([leaf('inf-count', 'play_count', '>', Infinity)]), catalog)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]!.nodeId).toBe('inf-count')
+    expect(issues[0]!.message).toMatch(/got Infinity/)
+  })
+
+  it('hasNonFiniteNumbers flags what serialize CANNOT carry (the Save gate)', () => {
+    expect(
+      hasNonFiniteNumbers(root([leaf('l1', 'rating', '>', 1)], { limit: 10 })),
+    ).toBe(false)
+    expect(
+      hasNonFiniteNumbers(
+        root([leaf('l1', 'rating', '>', 1)], {
+          limit: Infinity,
+          sort: { field: 'rating', direction: 'asc' },
+        }),
+      ),
+    ).toBe(true)
+    expect(hasNonFiniteNumbers(root([leaf('l1', 'play_count', '>', -Infinity)]))).toBe(true)
+    // Text kinds store strings — an Infinity never appears there; a deep
+    // numeric leaf is found through nesting.
+    expect(
+      hasNonFiniteNumbers(
+        root([group('g1', 'ANY', [leaf('deep', 'duration', '>=', Infinity)])]),
+      ),
+    ).toBe(true)
   })
 
   it("reports limit set without sort with a message naming 'sort' (the D3 rule)", () => {

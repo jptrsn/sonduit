@@ -390,9 +390,45 @@ describe('RuleEditorDialog — 422 by input node (criterion 8)', () => {
     expect(within(screen.getByRole('dialog')).queryAllByRole('alert')).toHaveLength(0)
     await waitFor(() => expect(patchCalls(calls)).toHaveLength(1))
   })
-})
+  it('a node-shaped input matching NO editor node (root-shaped limit error) still reaches the Snackbar', async () => {
+    // The live limit-requires-sort 422 carries the ROOT object as `input`
+    // (logic+conditions → isRuleNodeInput true) but the root has no id →
+    // findNodeByPayload null. Silently swallowing it was review round 1's
+    // finding: the msg must reach the user like any non-node entry.
+    const { calls } = makeStub({
+      patch: {
+        status: 422,
+        body: {
+          detail: [
+            {
+              type: 'value_error',
+              loc: [],
+              msg: 'Value error, limit requires sort',
+              input: {
+                logic: 'ALL',
+                conditions: [{ field: 'rating', op: '>=', value: 60 }],
+                limit: 10,
+              },
+            },
+          ],
+        },
+      },
+    })
+    const initialRules: SmartRules = {
+      logic: 'ALL',
+      conditions: [{ field: 'rating', op: '>=', value: 60 }],
+      limit: 10,
+    }
+    await openEditor({ mode: 'edit', playlistId: 7, initialRules })
 
-// ----------------------------------------------------------- criterion 8: save
+    await userEvent.click(screen.getByRole('button', { name: 'save rules' }))
+
+    const message = await screen.findByText('Value error, limit requires sort')
+    expect(message.closest('.MuiAlert-root')).toHaveClass('MuiAlert-standardError')
+    expect(within(screen.getByRole('dialog')).queryAllByRole('alert')).toHaveLength(0)
+    await waitFor(() => expect(patchCalls(calls)).toHaveLength(1))
+  })
+})
 
 describe('RuleEditorDialog — save (criterion 8)', () => {
   it('create: one POST {name, is_smart, rules}, then the event dispatch + onSaved(9)', async () => {
@@ -422,6 +458,40 @@ describe('RuleEditorDialog — save (criterion 8)', () => {
     } finally {
       window.removeEventListener(PLAYLISTS_CHANGED_EVENT, listener)
     }
+  })
+
+  it('a non-finite limit in the tree disables Save — JSON would carry Infinity as null and the backend would silently drop the limit', async () => {
+    // Review round 1 F2. NOTE: the number input itself cannot CARRY
+    // '1e999' — per the HTML spec a valid floating-point number must be
+    // finite, so jsdom and browsers sanitize it to '' (verified:
+    // jsdom input.value='1e999' → ''). The guard is defense-in-depth for
+    // any path that sets tree.limit to a non-finite number — the
+    // preload/decode path is the observable one (a stored/decoded rules
+    // object must never be Save-able in a state whose JSON request body
+    // would SILENTLY DELETE the limit).
+    const { calls } = makeStub()
+    const poisoned = {
+      logic: 'ALL',
+      conditions: [{ field: 'rating', op: '>=', value: 60 }],
+      limit: Infinity,
+      sort: { field: 'rating', direction: 'desc' },
+    } as unknown as SmartRules
+    await openEditor({ mode: 'edit', playlistId: 7, initialRules: poisoned })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'save rules' })).toBeDisabled())
+    expect(screen.getByText(/limit must be between/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'save rules' })).catch(() => undefined)
+    expect(patchCalls(calls)).toHaveLength(0)
+  })
+
+  it('the group delete button is "remove group" — distinct from the leaf "remove condition"', async () => {
+    makeStub()
+    await openEditor({ mode: 'create' })
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: 'remove condition' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'remove group' })).toBeNull()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'add group' }))
+    expect(within(dialog).getByRole('button', { name: 'remove group' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'remove condition' })).toBeInTheDocument()
   })
 
   it('edit: one PATCH {"rules": ...} only, then the event dispatch + onSaved(playlistId)', async () => {

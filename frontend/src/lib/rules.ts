@@ -193,6 +193,26 @@ function countLeaves(nodes: readonly RuleNode[]): number {
  * too-deep node, the overloaded group, the bad leaf; whole-rule bounds
  * (root children, total leaves, limit/sort) name ROOT_NODE_ID.
  */
+/** True when the tree holds a numeric value JSON cannot carry (Infinity/
+ * -Infinity — reachable via <input type="number"> "1e999"): serialize would
+ * emit `null` and the backend would read the field as ABSENT — a silent
+ * mutation of what the user typed. The dialog disables Save while this
+ * holds; clientValidate names the offender for the inline issue. */
+export function hasNonFiniteNumbers(tree: RootRules): boolean {
+  if (tree.limit !== null && !Number.isFinite(tree.limit)) {
+    return true
+  }
+  return anyNonFinite(tree.conditions)
+}
+
+function anyNonFinite(nodes: readonly RuleNode[]): boolean {
+  return nodes.some((node) =>
+    'conditions' in node
+      ? anyNonFinite(node.conditions)
+      : typeof node.value === 'number' && !Number.isFinite(node.value),
+  )
+}
+
 export function clientValidate(tree: RootRules, catalog: RuleFieldsCatalog): RuleIssue[] {
   const issues: RuleIssue[] = []
   const b = catalog.bounds
@@ -316,6 +336,17 @@ function checkInt(
 ): void {
   // Mirrors the backend _bounded_int: StrictInt (bool and non-integer
   // rejected — Number.isInteger covers the integer-valued float case).
+  // Non-finite numbers are named explicitly: JSON.stringify(Infinity) is
+  // "null", so an Infinity that reached serialize would silently DELETE
+  // the value from the request — clientValidate must flag it and the
+  // dialog gates Save on hasNonFiniteNumbers.
+  if (typeof node.value === 'number' && !Number.isFinite(node.value)) {
+    issues.push({
+      nodeId: node.id,
+      message: `value must be an int, got ${String(node.value)}`,
+    })
+    return
+  }
   if (typeof node.value !== 'number' || !Number.isInteger(node.value)) {
     issues.push({
       nodeId: node.id,
