@@ -2,22 +2,26 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-30, U6 BUILT — awaiting review/PR; intent 4's last unit)
+## Next up (updated 2026-10-30, U6 MERGED — intent 4 COMPLETE)
 
-Intent 4 `ingress-ui`: U1–U5 **merged** (PRs #12–#17). **U6
-`smart-rule-editor` BUILT on branch
-`ai-dlc/ingress-ui/unit-06-smart-rule-editor` (commits 4046ee4 / 78fe2aa /
-743db5f), awaiting PR + review** — TDD honoured (red runs recorded),
-gates green at build: 218 frontend unit tests, lint/build clean, e2e 32
-passed fresh AND reused-server (both shapes); backend trio unchanged
-(no backend files touched). Report:
-`.agent/reports/unit-06-smart-rule-editor-report.md`. Invariant 29 added
-(U6 contracts incl. the U5 `allowAddTo`-gate reversal — criterion 12
-normative).
+Intent 4 `ingress-ui` is **done**: U1–U6 merged as PRs #12–#18
+(U6 `smart-rule-editor`: TDD honoured — red runs recorded; round-1 review
+APPROVE + 3 minor findings fixed in `591660b`; report
+`.agent/reports/unit-06-smart-rule-editor-report.md`). Final gates at
+merge: backend 549/546-state trio clean; frontend 223 unit, lint, build,
+e2e 32 passed fresh AND reused-server (both shapes). The three-pane SPA —
+Library, Providers tree/table, Search, drawer (playlists + smart rule
+editor), rule-driven smart playlists, D6 context menus — is shipped on
+`main`. Container verification (docker build / compose up) remains the
+standing manual (human) item; the U3-stage Dockerfile check has never
+been run.
 
-Next: the standard loop — PR, fresh-agent review (round cap 3), fixes,
-CI, merge, unit-status sync, backlog → intent 4 COMPLETE (then the intent's
-final verification + any parked-item triage per the pipeline definition).
+**Nothing left is buildable unattended: intents 5 (`playback-plan-api`),
+6, 7 are `queued` with NO elaborated specs under `.ai-dlc/` — the next
+phase is ELABORATION (human-led design decisions + intent/unit files),
+not construction.** The per-unit build loop (delegated serial steps,
+orchestrator gates/commits/PR/review/merge, backlog resume playbook)
+re-instantiates per intent once its spec exists.
 
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for U4–U6, no further confirmations needed):**
