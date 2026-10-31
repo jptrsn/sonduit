@@ -19,12 +19,12 @@ import {
   MenuItem,
   Snackbar,
   TextField,
-  Tooltip,
   Typography,
 } from '@mui/material'
 import { useNavigate } from 'react-router-dom'
+import { RuleEditorDialog } from './RuleEditorDialog'
 import { ApiError, ValidationErrors, apiFetch } from '../lib/api'
-import type { PlaylistOut } from '../lib/types'
+import type { PlaylistDetailOut, PlaylistOut, SmartRules } from '../lib/types'
 
 // Frozen cross-component refresh seam (unit-05 step 3): every successful
 // playlist mutation dispatches this event; the drawer (and, from step 5,
@@ -75,11 +75,16 @@ function selectedPlaylistId(hash: string): number | null {
 // GET /playlists, split client-side by is_smart into Static/Smart sections;
 // entries show name + track_count and navigate to /playlists/{id}; the
 // per-section "New" affordance is static's name dialog (POST {name,
-// is_smart: false}) — smart's is the unit-06 placeholder (disabled +
-// tooltip, no dialog, no request); the per-entry overflow menu is
-// Rename (PATCH {name}) / Delete (confirm, DELETE). Every successful
+// is_smart: false}) — smart's opens the unit-06 RuleEditorDialog in create
+// mode (the U5 disabled placeholder is replaced); the per-entry overflow menu
+// is Rename (PATCH {name}) / Delete (confirm, DELETE) plus **Edit rules** on
+// SMART entries only — one GET /playlists/{id} preloads the dialog (its
+// parsed D1 `rules` map 1:1 onto the editor tree), a failed fetch surfaces
+// through the same Snackbar path as every other failure. Every successful
 // mutation refetches the list through the PLAYLISTS_CHANGED_EVENT seam —
-// track_count is refetch truth, never local bookkeeping.
+// track_count is refetch truth, never local bookkeeping. The dialog is the
+// third publisher of that seam (it dispatches on its own create/save), so the
+// drawer's onSaved only closes it — no second dispatch, no second refetch.
 export function PlaylistsDrawer() {
   const navigate = useNavigate()
   const [playlists, setPlaylists] = useState<PlaylistOut[] | null>(null)
@@ -91,6 +96,15 @@ export function PlaylistsDrawer() {
   const [deleteTarget, setDeleteTarget] = useState<PlaylistOut | null>(null)
   const [menu, setMenu] = useState<{ playlist: PlaylistOut; anchor: HTMLElement } | null>(null)
   const [hash, setHash] = useState(() => window.location.hash)
+  // Unit-06 step 3: the mounted RuleEditorDialog's local state — null =
+  // closed. Create: the Smart-section New (mode 'create', name ''). Edit:
+  // the smart entry's overflow 'Edit rules', after ONE
+  // GET /playlists/{id} supplies `initialRules` (the parsed D1 object).
+  const [ruleEditor, setRuleEditor] = useState<{
+    mode: 'create' | 'edit'
+    playlistId?: number
+    initialRules?: SmartRules | null
+  } | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -182,6 +196,22 @@ export function PlaylistsDrawer() {
     }
   }
 
+  // 'Edit rules' (smart entries only): ONE GET /playlists/{id} supplies the
+  // stored D1 rules for the dialog preload; a failure never opens the dialog
+  // and surfaces through the shared Snackbar path (the load convention).
+  const openEditRules = async (playlist: PlaylistOut): Promise<void> => {
+    try {
+      const detail = await apiFetch<PlaylistDetailOut>(`/playlists/${playlist.id}`)
+      setRuleEditor({
+        mode: 'edit',
+        playlistId: playlist.id,
+        initialRules: detail.rules ?? null,
+      })
+    } catch (err) {
+      setSnackbar(failureMessage(err))
+    }
+  }
+
   const renderEntry = (playlist: PlaylistOut) => (
     <ListItem
       key={playlist.id}
@@ -245,16 +275,16 @@ export function PlaylistsDrawer() {
         <Typography variant="subtitle2" component="h2" sx={{ pl: 1 }}>
           Smart Playlists
         </Typography>
-        {/* D11/D3 (unit-05 step 3): the rule editor is unit-06 — placeholder
-            only: disabled, no dialog, no request. The span keeps the Tooltip
-            hoverable over a disabled button. */}
-        <Tooltip title="Rule editor lands in unit-06">
-          <span>
-            <IconButton size="small" aria-label="new smart playlist" disabled>
-              <AddIcon fontSize="small" />
-            </IconButton>
-          </span>
-        </Tooltip>
+        {/* D11/D3 (unit-05 step 3) → unit-06 step 3: the Smart-section "New"
+            opens the catalog-driven RuleEditorDialog in create mode (name
+            '', no playlistId) — the U5 disabled placeholder is replaced. */}
+        <IconButton
+          size="small"
+          aria-label="new smart playlist"
+          onClick={() => setRuleEditor({ mode: 'create', initialRules: null })}
+        >
+          <AddIcon fontSize="small" />
+        </IconButton>
       </Box>
       <List dense disablePadding aria-label="smart playlists">
         {smartEntries.map(renderEntry)}
@@ -276,6 +306,21 @@ export function PlaylistsDrawer() {
         >
           Rename
         </MenuItem>
+        {/* Unit-06 step 3: smart-only — static playlists carry no rules to
+            edit (the backend's D7 PATCH rejects them), so the item renders
+            exclusively for is_smart entries. */}
+        {menu?.playlist.is_smart === true && (
+          <MenuItem
+            onClick={() => {
+              if (menu !== null) {
+                void openEditRules(menu.playlist)
+              }
+              setMenu(null)
+            }}
+          >
+            Edit rules
+          </MenuItem>
+        )}
         <MenuItem
           onClick={() => {
             if (menu !== null) {
@@ -346,6 +391,20 @@ export function PlaylistsDrawer() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* Unit-06 step 3: the catalog-driven editor (create + edit, one mount
+          per drawer copy). The dialog dispatches PLAYLISTS_CHANGED_EVENT on
+          its own create/save success — this listener refetches — so onSaved
+          only closes it (no second dispatch, no double refetch). */}
+      <RuleEditorDialog
+        open={ruleEditor !== null}
+        mode={ruleEditor?.mode ?? 'create'}
+        playlistId={ruleEditor?.playlistId}
+        initialRules={ruleEditor?.initialRules}
+        initialName=""
+        onClose={() => setRuleEditor(null)}
+        onSaved={() => setRuleEditor(null)}
+      />
 
       <Snackbar
         open={snackbar !== null}

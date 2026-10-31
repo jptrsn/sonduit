@@ -126,8 +126,9 @@ describe('app shell (D3 / FR-1.1, criterion 2)', () => {
     expect(within(nav).queryByRole('link', { name: 'Static Playlists' })).toBeNull()
 
     // D3: the two playlist sections live in the PlaylistsDrawer — headings
-    // + the per-section "New" affordances (smart's is the unit-06
-    // placeholder: disabled).
+    // + the per-section "New" affordances (unit-06 step 3: smart's New is
+    // live — it opens the RuleEditorDialog; the U5 disabled placeholder is
+    // replaced).
     const playlists = await screen.findByRole('region', { name: 'Playlists' })
     expect(
       within(playlists).getByRole('heading', { name: 'Static Playlists' }),
@@ -140,7 +141,7 @@ describe('app shell (D3 / FR-1.1, criterion 2)', () => {
     ).toBeEnabled()
     expect(
       within(playlists).getByRole('button', { name: 'new smart playlist' }),
-    ).toBeDisabled()
+    ).toBeEnabled()
 
     // D3: the drawer's Providers section IS the tree (US-02).
     expect(await screen.findByRole('heading', { name: 'Providers' })).toBeInTheDocument()

@@ -53,13 +53,14 @@ for (const shape of SHAPES) {
       await expect(nav.getByRole('link', { name: 'Static Playlists' })).toHaveCount(0)
 
       // D3 (unit-05 step 3): the playlist sections are the PlaylistsDrawer
-      // — Static/Smart headings + the two "New" affordances (smart's is a
-      // disabled unit-06 placeholder).
+      // — Static/Smart headings + the two "New" affordances (unit-06 step 3
+      // replaced smart's disabled placeholder — it now opens the rule
+      // editor; the journey itself is smart.spec.ts).
       const playlists = page.getByRole('region', { name: 'Playlists' })
       await expect(playlists.getByRole('heading', { name: 'Static Playlists' })).toBeVisible()
       await expect(playlists.getByRole('heading', { name: 'Smart Playlists' })).toBeVisible()
       await expect(playlists.getByRole('button', { name: 'new static playlist' })).toBeVisible()
-      await expect(playlists.getByRole('button', { name: 'new smart playlist' })).toBeDisabled()
+      await expect(playlists.getByRole('button', { name: 'new smart playlist' })).toBeEnabled()
 
       // Central pane: the live Library view (unit-05 step 2 retired the
       // placeholder) — "N of M" header + the dedicated library search
