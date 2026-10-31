@@ -478,3 +478,20 @@ GATES re-run tails (after fixes, backend/): `565 passed, 3 skipped, 1
 warning in 34.36s`; `All checks passed!`; `69 files already formatted`.
 OBSERVED additions: empty-media play → snapshot null pointers, queue_items
 [] (new regression test green).
+
+## Review round 2
+
+Reviewer (fresh subagent): all four round-1 findings verified RESOLVED
+(each re-grounded against upstream 2.10.6/models-1.1.205 source); gates
+independently green. VERDICT: APPROVE.
+
+- FINDING M1 (minor — F2 behaviour lacked an independent pin; parity
+  compares app-vs-same-handler so a re-added 400 would pass both sides):
+  fixed (follow-up commit) — `queue_items("attic-speaker") == []` asserted
+  in the F1 regression test.
+- FINDING M2 (minor — leftover "vendor" in the inline players/all payload
+  of test_ma_queue_client.py): fixed (follow-up commit) — "manufacturer".
+- GATES re-run tails: contract file `14 passed`; full `565 passed,
+  3 skipped`; `All checks passed!`; `69 files already formatted`.
+- OBSERVED additions: unknown-queue-id queue_items answers [] through the
+  client (new pin green).

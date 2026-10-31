@@ -112,7 +112,7 @@ async def test_list_players_posts_players_all_and_types_result() -> None:
                     "name": "Kitchen Speaker",
                     "available": True,
                     "powered": True,
-                    "device_info": {"model": "HomePod mini", "vendor": "Apple"},
+                    "device_info": {"model": "HomePod mini", "manufacturer": "Apple"},
                     "playback_state": "playing",
                 },
                 {
@@ -419,6 +419,10 @@ async def test_mockma_empty_media_never_crashes_the_snapshot(ma) -> None:
     assert snap.current_item is None
     assert snap.next_item is None
     assert await client.queue_items(KITCHEN, 500) == []
+    # MA answers [] for an unknown queue id too (queues_controller items():
+    # queue_data.get(queue_id) is None -> []) — pin the status+body so the
+    # mock cannot drift back to a 400 (parity compares app-vs-same-handler).
+    assert await client.queue_items("attic-speaker", 500) == []
 
 
 async def test_mockma_get_item_by_uri(ma) -> None:
