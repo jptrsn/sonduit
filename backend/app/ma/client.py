@@ -14,13 +14,21 @@ full-track stream URLs are queue-session URLs minted at playback start
 
 import uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 from . import normalize
 from .config import MAConfig
-from .models import BrowseItem, ProviderInfo, SearchResult, StreamUrl
+from .models import (
+    BrowseItem,
+    PlayerInfo,
+    ProviderInfo,
+    QueueItemInfo,
+    QueueSnapshot,
+    SearchResult,
+    StreamUrl,
+)
 
 
 class MAError(Exception):
@@ -155,3 +163,83 @@ class MusicAssistantClient:
         when only a local file path is available.
         """
         return normalize.artwork_url(dict(item), self._config.base_url)
+
+    async def list_players(self) -> list[PlayerInfo]:
+        """All MA players (``players/all`` command, unit 01 criterion 1).
+
+        MA 2.10.6 ``controllers/players/controller.py``; the playback-plan
+        picker (intent 5) lists these and disables unavailable ones
+        (invariant 18: command API only).
+        """
+        raw = await self._command("players/all", {})
+        return [normalize.normalize_player(item) for item in raw]
+
+    async def get_item_by_uri(self, uri: str) -> dict | None:
+        """Raw MA media item for an MA URI (``music/item_by_uri`` command).
+
+        Returns MA's JSON dict **unchanged** (U2's enrichment normalizes).
+        MA answers HTTP 404 plain text when no item matches the URI — that
+        alone maps to None (unit 01 criterion 6); every other error,
+        including auth failures, re-raises.
+        """
+        try:
+            return await self._command("music/item_by_uri", {"uri": uri})
+        except MAAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    async def queue_play_media(
+        self, queue_id: str, media_uris: list[str], option: str = "replace"
+    ) -> None:
+        """Start/replace queue playback in one call (``player_queues/play_media``).
+
+        Args exactly ``{"queue_id", "media", "option"}`` (MA 2.10.6
+        ``controllers/player_queues/controller.py``; intent 5 facts 2-3).
+        The full-track queue-session URL is minted here (invariant 18,
+        blocker B2) — this is the only way to start full playback. MA
+        returns a null result (``web.json_response(None)``), which the
+        method discards.
+        """
+        await self._command(
+            "player_queues/play_media",
+            {"queue_id": queue_id, "media": list(media_uris), "option": option},
+        )
+
+    async def get_active_queue(self, player_id: str) -> QueueSnapshot | None:
+        """The player's active queue (``player_queues/get_active_queue``).
+
+        MA types the result ``PlayerQueue | None`` and answers the JSON
+        document ``null`` for a player with no queue (2.10.6 webserver
+        ``_localized_json_response``) — null becomes None, otherwise the
+        dict is normalized to a ``QueueSnapshot``.
+        """
+        raw = await self._command("player_queues/get_active_queue", {"player_id": player_id})
+        if raw is None:
+            return None
+        return normalize.normalize_queue_snapshot(raw, self._config.base_url)
+
+    async def queue_items(self, queue_id: str, limit: int = 500) -> list[QueueItemInfo]:
+        """Queue contents (``player_queues/items`` command, unit 01 criterion 5).
+
+        Args ``{"queue_id", "limit", "offset": 0}``; MA 2.10.6 rejects
+        ``limit`` > 500 (intent 5 fact 11) so it is clamped here.
+        """
+        raw = await self._command(
+            "player_queues/items",
+            {"queue_id": queue_id, "limit": min(max(limit, 0), 500), "offset": 0},
+        )
+        return [normalize.normalize_queue_item(item, self._config.base_url) for item in raw]
+
+    async def player_cmd(
+        self, player_id: str, action: Literal["play_pause", "next", "previous"]
+    ) -> None:
+        """Transport controls (``players/cmd/{action}`` commands, unit 01
+        criterion 4).
+
+        The ``Literal`` whitelist **is** the contract (intent 5 D6) — only
+        these three actions exist on this seam; MA 2.10.6 args are
+        ``{"player_id"}``. MA returns a null result (see
+        ``queue_play_media``), which the method discards.
+        """
+        await self._command(f"players/cmd/{action}", {"player_id": player_id})

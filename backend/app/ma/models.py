@@ -99,3 +99,50 @@ class StreamUrl(BaseModel):
     stream_url: str
     uri: str
     quality: str | None = None
+
+
+class PlayerInfo(BaseModel):
+    """A normalized MA player (unit 01, criteria 1; MA 2.10.6 ``Player``).
+
+    ``player_id`` doubles as the queue id for queue commands (MA keys
+    ``player_queues/*`` by player_id). ``powered`` is None when MA omits
+    it (player type without a power attribute).
+    """
+
+    player_id: str
+    name: str
+    available: bool
+    powered: bool | None = None
+
+
+class QueueItemInfo(BaseModel):
+    """One item of an MA queue (unit 01, criteria 3/5; models 1.1.205
+    ``QueueItem``).
+
+    ``uri`` comes from the nested ``media_item`` — ``QueueItem`` itself
+    serializes no top-level uri (it is a property over ``media_item.uri``).
+    """
+
+    queue_item_id: str
+    uri: str
+    title: str | None
+    artist: str | None
+    artwork_url: str | None
+    duration: int | None
+
+
+class QueueSnapshot(BaseModel):
+    """MA's active-queue state for a player (unit 01, criterion 3; models
+    1.1.205 ``PlayerQueue`` from ``player_queues/get_active_queue``).
+
+    ``state`` is MA's raw ``PlaybackState`` string (no enum mapping —
+    MockMA and MA share the values); ``current_item``/``next_item`` are
+    MA's own pointers into the queue.
+    """
+
+    queue_id: str
+    state: str
+    current_index: int | None
+    current_item: QueueItemInfo | None
+    next_item: QueueItemInfo | None
+    elapsed_time: float | None

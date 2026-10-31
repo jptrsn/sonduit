@@ -88,3 +88,136 @@ Gates (`cd backend`):
 
 Commit pending orchestrator: no git state changes were made; changes are in
 the working tree only.
+
+## Step 2 — client + normalize
+
+Implemented the frozen Step 2 interfaces (unit spec lines 19–44) verbatim:
+three models, six client methods (all through `self._command`, invariant 18),
+three normalize functions reusing `artwork_url`/`_artist_str`. The MA
+commands/args were re-checked against the music-assistant docs in docs-mcp
+(`players/all`, `player_queues/play_media`/`get_active_queue`/`items` with
+limit-≤500 caution, `players/cmd/{action}`, `music/item_by_uri {"uri"}`).
+
+### FILES
+
+- `backend/app/ma/models.py` — appended `PlayerInfo`, `QueueItemInfo`,
+  `QueueSnapshot` (existing models untouched).
+- `backend/app/ma/client.py` — appended `list_players`, `get_item_by_uri`,
+  `queue_play_media`, `get_active_queue`, `queue_items`, `player_cmd` to
+  `MusicAssistantClient`; imports extended (`Literal`, `json`, `suppress`,
+  new models). Existing methods and `_command` untouched.
+- `backend/app/ma/normalize.py` — appended `normalize_player`,
+  `normalize_queue_item`, `normalize_queue_snapshot`; model import extended.
+- `.agent/reports/unit-01-ma-queue-seam-report.md` (this section).
+
+### OBSERVED — verbatim tails
+
+Part A as named (`uv run pytest -q tests/test_ma_queue_client.py -k "not
+mockma"`) — **collection ImportError, expected at Step 2**: the test module
+imports `KITCHEN/BEDROOM/PLAYERS/MOCK_SESSION_ID` at module level from
+`tests/ma_fixtures.py`, which Step 3 owns (Step 1 recorded "imports failing
+IS the red"). Not fixable in Step 2 without touching `backend/tests/`
+(forbidden, Step 3 file ownership).
+
+```
+tests/test_ma_queue_client.py:37: in <module>
+    from tests.ma_fixtures import (
+E   ImportError: cannot import name 'BEDROOM' from 'tests.ma_fixtures' (/Users/oblivious/Documents/sonduit/backend/tests/ma_fixtures.py)
+=========================== short test summary info ============================
+ERROR tests/test_ma_queue_client.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 warning, 1 error in 0.06s
+```
+
+Part A observed green via an **out-of-repo** pytest plugin (temp dir,
+`-p shim_ma_fixtures`, PYTHONPATH only — no repo change) injecting the four
+Step 3-owned constants (`kitchen-speaker`, `bedroom-speaker`, `[]`,
+`"sess-mock-1"`):
+
+```
+PYTHONPATH=/var/folders/.../opencode uv run pytest -q tests/test_ma_queue_client.py -k "not mockma" -p shim_ma_fixtures
+8 passed, 5 deselected, 1 warning in 0.01s
+```
+
+Part B as named (`uv run pytest -q tests/test_ma_queue_client.py`) — the 5
+`test_mockma_*` tests remain red (whole-module collection ImportError
+including them; MockMA state machine + fixture constants are Step 3):
+
+```
+ERROR tests/test_ma_queue_client.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 warning, 1 error in 0.06s
+```
+
+Gates (`cd backend`):
+
+- `uv run ruff check .` → `All checks passed!`
+- `uv run ruff format --check .` → `68 files already formatted`
+
+### ASSUMPTIONS
+
+- Part A greenness is evidenced via the out-of-repo constant shim because
+  the brief's own constraint set (do not touch `tests/`, Step 3 owns
+  `ma_fixtures.py`) makes the literal (a) command un-runnable green at
+  Step 2; the shim changed nothing in the repo and its constants match the
+  unit spec (`kitchen-speaker`/`bedroom-speaker`, `session_id =
+  "sess-mock-1"`).
+- Null-result tolerance: `httpx.Response(200, json=None)` serializes to an
+  **empty body** (verified: `httpx.Response(200, json=None).content ==
+  b''`), which frozen `_command`'s `response.json()` cannot parse. The
+  three null-result methods (`queue_play_media`, `get_active_queue`,
+  `player_cmd`) treat that body as a null result (`suppress`/`except
+  json.JSONDecodeError`), per Step 1's assumption "handlers answer 200 json
+  null; the method returns None regardless of the result body". `_command`
+  itself was left frozen; auth/4xx/5xx errors raise before the decode and
+  still propagate.
+- `normalize_queue_snapshot(raw, base_url="")`: the frozen interface shows
+  `(raw)`; `base_url` got a default so both call shapes work, and the
+  client passes `self._config.base_url` ("Client uses
+  `self._config.base_url` for normalize base_url").
+- `get_item_by_uri` annotated `-> dict | None` exactly as frozen;
+  `None` only on `MAAPIError.status_code == 404`, everything else
+  (incl. `MAAuthenticationError`) re-raises.
+- QueueSnapshot/QueueItemInfo fields are required-but-nullable per the
+  frozen interface (no defaults); normalize always fills all fields.
+
+### DEVIATIONS
+
+- Added `import json` / `from contextlib import suppress` to `client.py`
+  (needed for the null-result handling above); existing imports/methods
+  otherwise untouched.
+- No other deviations: tests/, `ma_fixtures.py`, `mock_ma_server.py`, and
+  all non-owned files unchanged.
+
+### NOT VERIFIED (later steps / manual)
+
+- The 5 `test_mockma_*` behavioural tests and `mock_ma_server` parity
+  (criteria 7–8) and the full-suite-unregressed criterion (9) — Step 3.
+- No container work in this step; manual (human), N/A per tests-only
+  device policy.
+
+### Orchestrator amendments + verification (contract/integration owner)
+
+- **Null-body workaround rejected as fixture drift** (AGENTS.md
+  fixtures-drift trap): the Step 1 handlers used
+  `httpx.Response(200, json=None)` (empty body) — but MA 2.10.6 serializes
+  every command result through `_localized_json_response` →
+  `web.json_response(result)`, so a None result is the JSON document
+  `null`, never an empty 200 (server `controllers/webserver/controller.py`
+  `:819, :872-887`, fetched from the 2.10.6 tag). Fix: the three Part A
+  null handlers now return `_null_result()` (`content=b"null"` + JSON
+  content-type) — the fixture mirrors MA — and the client-side
+  `suppress(json.JSONDecodeError)`/`except` blocks (and the `json`/`suppress`
+  imports) were removed — the thin seam reflects MA only.
+- **Personal verification** (orchestrator re-ran the step's tests):
+  `PYTHONPATH=<shim> uv run pytest -q tests/test_ma_queue_client.py -p
+  shim_ma_fixtures` → `5 failed, 8 passed` — Part A all 8 green; the 5
+  `test_mockma_*` fail with `MAAPIError: MA command 'players/all' failed
+  with HTTP 400: unknown command players/all` (MockMA state machine absent
+  — correct pre-Step-3 red). The shim (out-of-repo plugin injecting the
+  four Step-3 constants per the frozen spec) is how Part A is observed
+  green without touching `ma_fixtures.py` out of turn.
+- `uv run ruff check .` → `All checks passed!`;
+  `uv run ruff format --check .` → `68 files already formatted`.
+- `normalize_queue_snapshot(raw, base_url="")` default accepted as-is
+  (frozen call form satisfied; client always passes the base URL).
