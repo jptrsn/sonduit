@@ -5,6 +5,11 @@ Test-only, run as ``python -m tests.mock_ma_server --port N`` from
 MA 2.10.x (invariant 18) against the *existing* fixture data in
 ``tests.ma_fixtures`` — the dispatch is the same ``MockMA.handler`` the
 pytest suite drives, so the e2e exercises identical fixture behaviour.
+The unit-01 queue/player seam (``players/all``, ``music/item_by_uri``,
+``player_queues/play_media``/``get_active_queue``/``items``,
+``players/cmd/{action}``) needs no extra code here: the state machine and
+the null/JSON-vs-plain-text error mapping all live in ``MockMA.handler``
+and this module forwards both verbatim.
 
 No app runtime imports: this is a second process next to the real uvicorn
 app, and it must not be able to touch app code paths. ``tests/`` stays a

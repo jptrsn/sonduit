@@ -11,7 +11,15 @@ contract, the fixtures are a snapshot of it.
 
 from typing import Any
 
-from .models import BrowseItem, ProviderInfo, SearchResult, TrackCandidate
+from .models import (
+    BrowseItem,
+    PlayerInfo,
+    ProviderInfo,
+    QueueItemInfo,
+    QueueSnapshot,
+    SearchResult,
+    TrackCandidate,
+)
 
 # MA's ExternalID values we care about (music-assistant-models ExternalID).
 MB_RECORDING = "musicbrainz_recordingid"
@@ -200,3 +208,83 @@ def normalize_search_results(results: dict[str, Any], base_url: str) -> list[Sea
                 )
             )
     return flat
+
+
+def normalize_player(raw: dict[str, Any]) -> PlayerInfo:
+    """MA Player -> sonduit PlayerInfo (unit 01 criterion 1, MA 2.10.6
+    ``controllers/players/controller.py`` ``players/all``).
+
+    ``powered`` is only meaningful when MA sends a bool (some player types
+    omit it entirely); anything else normalizes to None.
+    """
+    return PlayerInfo(
+        player_id=raw.get("player_id") or "",
+        name=raw.get("name") or "",
+        available=bool(raw.get("available", False)),
+        powered=raw["powered"] if isinstance(raw.get("powered"), bool) else None,
+    )
+
+
+def normalize_queue_item(raw: dict[str, Any], base_url: str) -> QueueItemInfo:
+    """MA QueueItem -> sonduit QueueItemInfo (unit 01 criteria 3/5, models
+    1.1.205 ``queue_item.py``).
+
+    ``QueueItem`` serializes NO top-level ``uri`` — it is a property over
+    ``media_item.uri`` — so uri/title come from the nested ``media_item``
+    when present, falling back to the queue item's own keys; artwork
+    resolves through ``artwork_url`` via the injected ``image`` field.
+    """
+    queue_item_id = raw.get("queue_item_id") or ""
+    media_item = raw.get("media_item")
+    media_item = media_item if isinstance(media_item, dict) else None
+    uri: str | None = None
+    if media_item is not None:
+        media_uri = media_item.get("uri")
+        if isinstance(media_uri, str) and media_uri:
+            uri = media_uri
+    if uri is None:
+        top_uri = raw.get("uri")
+        if isinstance(top_uri, str):
+            uri = top_uri
+    title: str | None = None
+    if media_item is not None:
+        media_name = media_item.get("name")
+        if isinstance(media_name, str) and media_name:
+            title = media_name
+    if title is None:
+        raw_name = raw.get("name")
+        if isinstance(raw_name, str) and raw_name:
+            title = raw_name
+    return QueueItemInfo(
+        queue_item_id=queue_item_id,
+        uri=uri if uri is not None else queue_item_id,
+        title=title,
+        artist=_artist_str(media_item) if media_item is not None else None,
+        artwork_url=artwork_url(raw, base_url),
+        duration=raw.get("duration"),
+    )
+
+
+def normalize_queue_snapshot(raw: dict[str, Any], base_url: str = "") -> QueueSnapshot:
+    """MA PlayerQueue -> sonduit QueueSnapshot (unit 01 criterion 3, models
+    1.1.205 ``player_queue.py``, ``player_queues/get_active_queue`` result).
+
+    ``state`` is passed through as MA's raw ``PlaybackState`` string; the
+    item pointers normalize only when MA actually included a dict.
+    """
+    return QueueSnapshot(
+        queue_id=raw.get("queue_id") or "",
+        state=raw.get("state") or "idle",
+        current_index=raw.get("current_index"),
+        current_item=(
+            normalize_queue_item(raw["current_item"], base_url)
+            if isinstance(raw.get("current_item"), dict)
+            else None
+        ),
+        next_item=(
+            normalize_queue_item(raw["next_item"], base_url)
+            if isinstance(raw.get("next_item"), dict)
+            else None
+        ),
+        elapsed_time=raw.get("elapsed_time"),
+    )
