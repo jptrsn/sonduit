@@ -450,3 +450,31 @@ $ uv run ruff format --check .
   `pytest -q` → `564 passed, 3 skipped` (pre-existing 546 unmodified —
   criterion 9); `ruff check .` → `All checks passed!`; `ruff format --check
   .` → `69 files already formatted`.
+
+## Review round 1
+
+Reviewer (fresh subagent, agentic-code-review): CHANGES_REQUESTED — 1 major,
+2 minor, 1 nit; gates independently green.
+
+- FINDING F1 (major, fact — get_active_queue IndexError on empty media):
+  fixed (this commit). Bounds-checked `current_item`/`next_item` (MA's
+  PlayerQueue pointers are Optional, models 1.1.205); regression test
+  `test_mockma_empty_media_never_crashes_the_snapshot` (the U2
+  play-on-empty-playlist trajectory).
+- FINDING F2 (minor, fact — items answered 400 for unknown queue ids where
+  MA returns []): fixed (this commit). Verified against source first
+  (queues_controller items(): `queue_data.get(queue_id) is None -> return
+  []`). Mock now mirrors MA (200 []) for unknown ids; MockMA docstring
+  restates the simplification umbrella (play_media 400 / item_by_uri 404 /
+  players/cmd 400 stand in for MA's uniform 500).
+- FINDING F3 (minor, fact — device_info "vendor" not in DeviceInfo;
+  active semantics): fixed (this commit). "manufacturer" (models 1.1.205
+  player.py:57); `active` = started session (playing|paused) with the
+  pq-controller active_source-semantics comment.
+- FINDING F4 (nit, docstring — "rejects limit > 500"): fixed (this commit).
+  MA does not reject (plain slice, pq:283-287); docs caution per fact 11.
+
+GATES re-run tails (after fixes, backend/): `565 passed, 3 skipped, 1
+warning in 34.36s`; `All checks passed!`; `69 files already formatted`.
+OBSERVED additions: empty-media play → snapshot null pointers, queue_items
+[] (new regression test green).

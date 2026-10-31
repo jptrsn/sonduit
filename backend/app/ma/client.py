@@ -222,8 +222,8 @@ class MusicAssistantClient:
     async def queue_items(self, queue_id: str, limit: int = 500) -> list[QueueItemInfo]:
         """Queue contents (``player_queues/items`` command, unit 01 criterion 5).
 
-        Args ``{"queue_id", "limit", "offset": 0}``; MA 2.10.6 rejects
-        ``limit`` > 500 (intent 5 fact 11) so it is clamped here.
+        Args ``{"queue_id", "limit", "offset": 0}``; MA's docs caution
+        against ``limit`` > 500 (intent 5 fact 11) so it is clamped here.
         """
         raw = await self._command(
             "player_queues/items",

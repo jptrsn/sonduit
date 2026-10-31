@@ -432,7 +432,7 @@ PLAYERS: list[dict[str, Any]] = [
         "name": "Kitchen Speaker",
         "available": True,
         "powered": True,
-        "device_info": {"model": "Chromecast Audio", "vendor": "Google"},
+        "device_info": {"model": "Chromecast Audio", "manufacturer": "Google"},
         "playback_state": "playing",
     },
     {
@@ -442,7 +442,7 @@ PLAYERS: list[dict[str, Any]] = [
         "name": "Bedroom Speaker",
         "available": False,
         "powered": False,
-        "device_info": {"model": "Chromecast Audio", "vendor": "Google"},
+        "device_info": {"model": "Chromecast Audio", "manufacturer": "Google"},
         "playback_state": "idle",
     },
 ]
@@ -524,12 +524,18 @@ class MockMA:
     there are no timers, randomness, or uuids (unit 01 criterion 7).
 
     Two deliberate mock simplifications stand in for MA's real behaviour:
-    (1) unknown-queue 400 and item-not-found 404 replace MA's uniform
+    (1) unknown-queue ``play_media`` 400, unknown-URI ``music/item_by_uri``
+    404, and unknown-player ``players/cmd/*`` 400 replace MA's uniform
     command-error 500 (real MA raises HTTPInternalServerError for every
-    failed command, webserver.py:820-830 — this 404 is the
+    failed command, webserver.py:820-830 — these statuses are the
     elaboration-locked mock convention the Step 1 contract tests pin, which
-    the client maps to None); (2) queue commands mutate the queue state
-    directly instead of round-tripping a player provider.
+    the client maps to None/MAAPIError); (2) queue commands mutate the
+    queue state directly instead of round-tripping a player provider.
+    ``player_queues/items`` and ``get_active_queue`` mirror MA's real
+    non-error answers for unknown ids (``[]`` and the JSON null document —
+    pq controller items()/get_active_queue), and queue item pointers are
+    null — never an IndexError — for an empty queue (models 1.1.205
+    PlayerQueue.current_item/next_item are Optional).
 
     ``fail`` simulates MA being down or erroring: "connect" (unreachable),
     "http500", or "http401".
@@ -621,30 +627,37 @@ class MockMA:
             index = st["current_index"] if st else None
             state = st["state"] if st else "idle"
             # PlayerQueue dict (models 1.1.205 player_queue.py); item
-            # pointers derived at read time, state never mutated on reads.
+            # pointers derived at read time (bounds-checked — an empty
+            # queue has null pointers, never an IndexError: the models'
+            # current_item/next_item are Optional), state never mutated
+            # on reads. "active" approximates MA's active_source-based
+            # semantics (pq controller: a started-and-paused queue stays
+            # active; the mock has no active_source concept).
+            active = st is not None and state in ("playing", "paused")
             return httpx.Response(
                 200,
                 json={
                     "queue_id": player_id,
-                    "active": state != "idle",
+                    "active": active,
                     "display_name": player["name"],
                     "available": player["available"],
                     "items": len(items),
                     "current_index": index,
                     "state": state,
                     "elapsed_time": 0.0,
-                    "current_item": items[index] if index is not None else None,
+                    "current_item": items[index]
+                    if index is not None and 0 <= index < len(items)
+                    else None,
                     "next_item": items[index + 1]
-                    if index is not None and index + 1 < len(items)
+                    if index is not None and 0 <= index + 1 < len(items)
                     else None,
                 },
             )
         if command == "player_queues/items":
+            # MA answers [] for an unknown queue id (pq controller
+            # items(): queue_data.get(queue_id) is None -> []) — never a
+            # 400 here.
             queue_id = args.get("queue_id") or ""
-            if queue_id not in _PLAYERS_BY_ID:
-                return httpx.Response(400, text=f"Queue {queue_id} is not available")
-            # Fact 6: a queue exists per registered player — a known player
-            # that never played answers an empty listing, not a 400.
             st = self.queues.get(queue_id)
             items = st["items"] if st else []
             limit = args.get("limit") or 0

@@ -407,6 +407,20 @@ async def test_mockma_queue_items_ids_uris_and_session(ma) -> None:
     assert mock.queues[KITCHEN]["session_id"] == MOCK_SESSION_ID
 
 
+async def test_mockma_empty_media_never_crashes_the_snapshot(ma) -> None:
+    """Review PR 19 round 1, F1: play_media with an empty media list (U2's
+    play on an empty playlist) must not turn the shared mock into an
+    IndexError — MA's PlayerQueue.current_item/next_item are Optional
+    (models 1.1.205), so the pointers are null for an empty queue."""
+    _, client = ma
+    await client.queue_play_media(KITCHEN, [])
+    snap = await client.get_active_queue(KITCHEN)
+    assert snap is not None
+    assert snap.current_item is None
+    assert snap.next_item is None
+    assert await client.queue_items(KITCHEN, 500) == []
+
+
 async def test_mockma_get_item_by_uri(ma) -> None:
     """Criterion 6: get_item_by_uri returns MA's raw item for a fixture URI
     and None on MA's not-found error."""
