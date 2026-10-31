@@ -12,9 +12,12 @@ merge: backend 549/546-state trio clean; frontend 223 unit, lint, build,
 e2e 32 passed fresh AND reused-server (both shapes). The three-pane SPA —
 Library, Providers tree/table, Search, drawer (playlists + smart rule
 editor), rule-driven smart playlists, D6 context menus — is shipped on
-`main`. Container verification (docker build / compose up) remains the
-standing manual (human) item; the U3-stage Dockerfile check has never
-been run.
+`main`. **The intent-4 manual (human) item is DONE: the U3
+`node:24-slim AS frontend` container stage was verified 2026-10-30
+(attended) — native+amd64 builds, compose healthy, SPA/API/catalog/
+prefixed shapes served, non-root volume writes; addendum in
+`.agent/reports/container-verification-report.md`.** Container checks of
+FUTURE units stay manual (human) per the tests-only device policy.
 
 **Nothing left is buildable unattended: intents 5 (`playback-plan-api`),
 6, 7 are `queued` with NO elaborated specs under `.ai-dlc/` — the next

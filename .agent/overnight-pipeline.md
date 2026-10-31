@@ -348,7 +348,9 @@ subagent's summary.
 Ledger entry `PIPELINE COMPLETE` (or `PIPELINE STOPPED — <reason>`)
 containing: every PR with its number, state and head SHA; what was merged;
 what is left for the human — this run: the U3 Dockerfile node-stage
-container build (manual (human) work, in that unit's NOT VERIFIED);
+container build (manual (human) work, in that unit's NOT VERIFIED)
+— COMPLETED 2026-10-30 attended, addendum in
+`.agent/reports/container-verification-report.md`;
 everything else tests-only; every ASSUMPTIONS and BLOCKED entry from the
 ledger; device state: n/a (tests-only, no container).
 The session's last message mirrors this summary.
