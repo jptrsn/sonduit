@@ -203,3 +203,69 @@ State left behind
   - Images: `ghcr.io/jptrsn/sonduit:1.0.0` (arm64,
     `sha256:6c7136bb...`), `ghcr.io/jptrsn/sonduit:1.0.0-amd64-test`
     (amd64, local only — never pushed).
+
+---
+
+# Addendum — U3 frontend-stage container check (2026-10-30, attended)
+
+CONTAINER VERIFICATION (intent 4 U3 stage): COMPLETE — no defects
+
+Scope: the standing manual item left by unit-03 (`node:24-slim AS
+frontend` stage + `/app/frontend/dist` copy — the unit-03 report's
+NOT-VERIFIED block, never exercised under the tests-only policy). Host:
+Docker Desktop v29.7.2, aarch64 (Apple Silicon). No live MA (defaults),
+no Supervisor. Branch/main at `9a4d1e3`.
+
+OBSERVED — actions and results
+  - `docker build -t ghcr.io/jptrsn/sonduit:1.0.0 -f app/Dockerfile .` →
+    frontend stage ran `npm ci` (committed lockfile, linux tree) +
+    `npm run build` (vite `✓ built in 1.57s`, dist/index.html 0.48 kB +
+    assets/index-BJXjNXHs.js 701.63 kB — matches the host build's
+    chunk-size advisory); `COPY --from=frontend /build/dist
+    /app/frontend/dist` layer applied; image
+    `sha256:23bf624c...`.
+  - `docker build --platform linux/amd64 ...` → image `ARCH=amd64`
+    (both-architectures criterion; check tag removed afterwards).
+  - `docker inspect` (native) → `USER=sonduit`,
+    `CMD=[uv run --frozen --no-sync python -m app.ha_options]`
+    (invariant 20's form), `EXPOSE=8099/tcp`, HEALTHCHECK urlopen
+    `/api/health` — byte-matches the Dockerfile pins.
+  - In-image: `/app/frontend/dist` = `index.html` (476 B) + `assets/`
+    (one 701,625 B js) — the resolve_static_dir target path populated.
+  - `docker compose up -d` → `health=healthy`, `state=running`; startup
+    log: uvicorn on :8099, and the MA-absent
+    `provider scope reconcile failed at startup: timed out` WARNING —
+    graceful degradation as designed (no MA on the host), no crash.
+  - Endpoints (curl against :8099): `/api/health` 200 (HEALTHCHECK
+    passing); `/` → the REAL SPA index (Sonduit title + vite asset ref —
+    not the U2 placeholder); `/assets/index-BJXjNXHs.js` 200 /
+    701,625 B AND contains `save rules` → the packaged bundle is current
+    main (U6's rule editor) served through the container;
+    `/api/playlists` → `[]`; `/api/tracks?limit=1` → `{"items":[],
+    "total":0}` (fresh volume); `/api/playlists/rule-fields` → 11 fields,
+    `max_depth 5` (the U6 catalog endpoint in the packaged app);
+    prefixed `/api/sonduit/api/health` with `X-Ingress-Path` → 200.
+  - Non-root writes under a real mount: POST `/api/playlists` → 201
+    (SQLite WAL write on the `sonduit_sonduit-data` volume), DELETE →
+    204, list back `[]`; `docker exec ... id` → `uid=1000(sonduit)`.
+
+NOT VERIFIED
+  - Live Supervisor options.json / HA Ingress proxy (unchanged from the
+    original report's scope note — header simulation only).
+
+DEVIATIONS
+  - None.
+
+State left behind
+  - Torn down with `docker compose down -v` (volume removed — the
+    2026-10-13 report's dev-DB volume was already gone; fresh DB used
+    here and discarded). Image `ghcr.io/jptrsn/sonduit:1.0.0` (arm64,
+    sha256:23bf624c...) kept locally, never pushed; amd64 check tag
+    removed. Port 8099 released.
+
+GATES
+  - The seven repo gates were green at 9a4d1e3 (unit 223 / lint / build /
+    e2e 32 both shapes; backend trio clean — final U6 merge state).
+
+UNKNOWN
+  - none.
