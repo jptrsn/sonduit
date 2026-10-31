@@ -1,5 +1,99 @@
 # Phase report — unit-01-ma-queue-seam
 
+UNIT 01 (ma-queue-seam): COMPLETE
+
+## GO/NO-GO CHECK
+
+- What it was: the queue/player seam is *observable* — the six frozen client
+  methods ride the verified MA 2.10.6 command surface, and the D7 lifecycle
+  ("play → snapshot → next → play_pause" with state mutation seen through
+  the client) runs against the behavioural MockMA; the standalone e2e server
+  answers the same handler.
+- Did you run it: YES
+- What you observed: `tests/test_ma_queue_client.py` 13/13 green (transport
+  payload equality + state-machine lifecycle with clamping), and
+  `tests/test_mock_ma_server.py` 5/5 green including per-command
+  app-vs-direct-mock parity. Full suite `564 passed, 3 skipped` with the
+  pre-existing 546 unmodified (criterion 9). Red-first discipline: the
+  contract landed RED (Step 1 ImportError observed) before any
+  implementation existed.
+
+## OBSERVED — actions taken and results seen (consolidated; step sections hold the tails)
+
+- Step 1 red run (personally re-run): `pytest tests/test_ma_queue_client.py`
+  → collection `ImportError: cannot import name 'PlayerInfo'` — the TDD red
+  recorded before implementation.
+- Step 2 (shim-observed): 8 Part A transport tests green pre-fixture —
+  exact `command`/`args` equality for all six commands (`players/all`
+  `{}`; `player_queues/play_media` `{"queue_id","media":[...],"option"}`;
+  `items` `{"queue_id","limit","offset":0}` with client-side clamp at 500;
+  `players/cmd/{action}` `{"player_id"}`; `music/item_by_uri` `{"uri"}`;
+  `get_active_queue` `{"player_id"}`), `MAAPIError(400)` on unknown-queue
+  400, `None` on 404, `MAAPIError` on 500, and the `Literal` whitelist
+  asserted type-level via `typing.get_args` (criterion 4).
+- Step 3 (personally re-run): full lifecycle through `MockMA().client()` —
+  play 3 URIs → snapshot `state "playing"`, `current_index 0`, titles joined
+  from the track fixtures ("Midnight City"/M83, "Get Lucky"/Daft Punk);
+  `next` clamps at last item with `next_item None`; `previous` clamps at 0;
+  `play_pause` toggles playing↔paused; `qi-1..3` ids in RECEIVED order
+  (permuted URIs pin it); fixed `session_id`; unknown player →
+  `get_active_queue` JSON null → `None`; unknown queue → 400 plain text;
+  never-played known player → idle snapshot with null pointers;
+  `music/item_by_uri` raw fixture dict vs 404→None (criteria 1–8).
+- ASGI smoke (criterion 8): the standalone `mock_ma_server.app` answers all
+  six new commands identically (status + body) to a fresh direct `MockMA`
+  across a 15-command trajectory.
+- Regression (criterion 9): `test_ma_client.py` re-run 17 passed; full suite
+  564/3-skip with pre-existing files untouched.
+
+## NOT VERIFIED — implemented but not exercised, and why
+
+- Container checks: none expected (no Dockerfile/compose change) — manual
+  (human) per the tests-only device policy; N/A recorded.
+- Real-MA behaviour of the new commands is grounded in the 2.10.6 SOURCE
+  (files/lines cited throughout) and the docs-mcp `/api` page, not a live
+  instance — by repo policy (mocked MA is the observation device; live MA is
+  read-only manual work).
+- U4/U5 e2e actually consuming the standalone server's new commands: this
+  unit's smoke test proves parity; the Playwright journeys are U4/U5 scope.
+
+## DEVIATIONS — anything not done as the unit specified
+
+- Spec text vs source (recorded, not "fixed"): D7/unit-spec say MockMA
+  answers 400 "like MA" for unknown queue and U2's step-2 says "MA 404";
+  MA 2.10.6 actually answers **500 "Internal server error"** (fixed body)
+  for every non-`InvalidDataError` command failure (source-fetched
+  `controllers/webserver/controller.py:820-830`). The mock implements the
+  frozen spec statuses (400/404) — the client maps every ≥400 to
+  `MAAPIError`, so no sonduit behaviour depends on the difference, and the
+  statuses the tests pin are what U2's `candidate_not_found` path is built
+  against. Future readers: do not "align" the mock to 500.
+- Step 2 evidence used an out-of-repo shim (injecting the four Step-3
+  constants) to observe Part A green without touching `ma_fixtures.py`
+  out of turn; re-run by the orchestrator. No repo artifact from it.
+- Build-step commits were made by the orchestrator (no sub-agent commits)
+  per the backlog Resume playbook; the two Step-2 orchestrator amendments
+  (null-document handlers, thin client) are documented in the Step 2/3
+  sections.
+- Process note: two sub-agent attempts died (SSE timeout) writing the
+  446-line test file in one generation; the retry briefed for ≤120-line
+  incremental writes succeeded (flash-builder lesson recorded in the
+  ledger).
+
+## GATES (orchestrator's own final verbatim runs, from `backend/`)
+
+```
+uv run pytest -q:            564 passed, 3 skipped, 1 warning in 34.39s
+uv run ruff check .:         All checks passed!
+uv run ruff format --check .: 69 files already formatted
+```
+
+## UNKNOWN — behaviour you could not explain
+
+- none
+
+---
+
 ## Step 1 — red contract tests
 
 TDD red step: the contract tests for the frozen unit-01 interfaces are in
