@@ -1,5 +1,90 @@
 # Phase report — unit-03-provider-priority
 
+UNIT 03 (provider-priority): COMPLETE
+
+## GO/NO-GO CHECK
+
+- What it was: the D4 table with **exactly one consumer** must be
+  observable — set a priority, and a plan for an un-indexed candidate
+  visibly re-pins to the user's preferred in-scope sibling, while every
+  other plan form stays byte-identical.
+- Did you run it: YES
+- What you observed: with priority `{local--1: 0, spotify--s: 1}` and a
+  local sibling row sharing the candidate's recording id,
+  `build_plan(provider="spotify--s", item_id="T1")` returns the item with
+  `provider == "local--1"`, `provider_item_id == "loc-1"`, recomposed
+  `local--1://track/loc-1` uri, row-supplied title (observed
+  `"Get Lucky (24/96)"` — the LOCAL row's, not the Spotify raw's), `track`
+  still null; the mock log stays `["music/item_by_uri"]` (one call, no
+  re-rank MA traffic). All six no-rerank cases observed separately;
+  playlist/track_id plans byte-identical with and without priority rows.
+  Failed PUTs leave the old list intact (observed via follow-up GETs);
+  the exclude-branch defect reproduces (`OperationalError near "("`) with
+  the fix reverted and passes with it.
+
+## Completion-criteria mapping (unit spec order)
+
+1. v3 migration (fresh + idempotent re-run, one v3 row) —
+   `test_repo_priorities` (mirrors test_db_migrate style).
+2. PUT→200 + GET ordered `(priority, provider_id)` + UTC `updated_at`;
+   second PUT replaces (no merge) — `test_priorities_api` + repo tests.
+3. 422s with no DB write: duplicate id; unknown id → 422
+   `unknown_provider` (specific-class handler); `-1`/`1.5`/`"0"`/`true`
+   (StrictInt) — `test_priorities_api` (parametrized, each followed by a
+   GET proving the old list).
+4. Per-user isolation (A vs B; no header → default user) — api tests.
+5. D4 re-rank pins the in-scope preferred sibling (`provider`, `uri`,
+   metadata from the row; `track` null) — `test_playback_plan`.
+6. No-rerank cases (a)–(f), each observed: no priority rows; prefers
+   candidate; no sibling; out-of-scope sibling (invariant 19);
+   `track_id` pin honored; playlist plans byte-identical — api+plan tests.
+7. Dedup key: mb wins across differing titles; case/whitespace fallback
+   within `DURATION_BUCKET_SECONDS`; +6 s / differing artist /
+   NULL-vs-non-NULL rejected; NULL/NULL matches — `test_playback_plan`.
+8. Duality GET/PUT bare vs `X-Ingress-Path` — `test_priorities_api`.
+9. Gates — below.
+
+## NOT VERIFIED
+
+- Container checks: none applicable (no Dockerfile/compose change) —
+  manual (human), tests-only policy.
+- Real-MA behaviour: none touched (re-rank is DB-side only; the single
+  `music/item_by_uri` contract was U1/U2 scope and is regression-pinned).
+- SPA consumption (U4/U5).
+
+## DEVIATIONS
+
+- Orchestrator-found defect (fixed in Step 2, negative control recorded):
+  `find_sibling_tracks` exclude branch emitted invalid SQL (missing
+  `AND`); latent at Step 1 (no callers; Step 1's only sibling test used a
+  pseudo-row). Now pinned by a real-row test that fails when reverted.
+- Criterion 5's illustrative provider ids (`filesystem--1`, `spotify--2`,
+  `sp-1`) are unreachable through the frozen MockMA (its item store
+  answers fixture URIs); the test uses the same-shape candidate
+  (`spotify--s`/`T1`, recording id derived from the fixture's own
+  `external_ids`) with a `local--1` sibling — the criterion's assertions
+  are unchanged.
+- Candidate-side mb anchor is `musicbrainz_recordingid` (via
+  `normalize.MB_RECORDING`), not `musicbrainz_trackid` — matches
+  sonduit's existing `tracks.mb_track_id` convention (normalize.py:25-35).
+- Dedup-key + exclude-branch tests live in `test_playback_plan.py` (this
+  step's explicit instruction) rather than the repo file that labeled
+  them "Step 2's".
+
+## GATES (orchestrator's own final verbatim runs, from `backend/`)
+
+```
+uv run pytest -q:             660 passed, 3 skipped, 1 warning in 36.03s
+uv run ruff check .:          All checks passed!
+uv run ruff format --check .: 78 files already formatted
+```
+
+## UNKNOWN
+
+- none
+
+---
+
 ## Step 1 — schema v3 + repo + routes
 
 Scope: schema v3 (`user_provider_priority` + index), `app/db/priorities.py`
