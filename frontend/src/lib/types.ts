@@ -64,7 +64,10 @@ export interface PlaylistItemRow extends TrackRow {
   position: number
 }
 
-/** Mirror of app/api/playlists.py ItemPayload (POST playlist / add-items). */
+/** Mirror of app/api/playlists.py ItemPayload (POST playlist / add-items).
+ * `track_id` is U4-only: the track-row payload adapters carry it so the
+ * context menu can build a {track_id} playback selector; the two frozen D6
+ * POST bodies STRIP it (the wire shape stays the seven fields verbatim). */
 export interface ItemPayload {
   provider: string
   provider_item_id: string
@@ -73,6 +76,7 @@ export interface ItemPayload {
   album?: string | null
   duration?: number | null
   artwork_url?: string | null
+  track_id?: number
 }
 
 /** Mirror of app/ma/models.py TrackCandidate. */

@@ -119,3 +119,127 @@ All checks passed!
 - none.
 
 commit pending orchestrator
+
+## Step 2 — dialog + menu/header wiring
+
+### Files
+
+- `frontend/src/lib/types.ts` — `ItemPayload` gains OPTIONAL `track_id?:
+  number` (only change).
+- `frontend/src/components/PlayerPickerDialog.tsx` (new) +
+  `PlayerPickerDialog.test.tsx` (new) — fetch-on-open (once per open),
+  loading/empty/error states per the RuleEditorDialog convention,
+  `available: false` rows disabled + "unavailable" caption, in-flight
+  disable + ref guard (exactly one POST), success → close + own Snackbar+Alert
+  (`Playing on “<name>”`), play/list failures → `detail` surfaced, dialog
+  stays open for retry, Cancel.
+- `frontend/src/components/TrackContextMenu.tsx` + `.test.tsx` — THIRD
+  MenuItem "Play on…" AFTER the two frozen D6 actions (handlers/text
+  untouched); selector snapshot on click (flowIdentity pattern);
+  `payloadFromTrackRow` now sets `track_id: row.id`
+  (`payloadFromBrowseRow` unchanged); local `toWireItem` strips `track_id`
+  before POST in BOTH `submitCreate` and `confirmAdd` (frozen 7-field wire
+  shape).
+- `frontend/src/views/PlaylistView.tsx` + `.test.tsx` — header "Play on…"
+  Button (static AND smart, in the title row) → picker with
+  `{ playlist_id: detail.id }`.
+
+No view changes beyond PlaylistView; Browse/Search/Library pass identity via
+the exported helpers and needed no edits.
+
+### OBSERVED
+
+`cd frontend && npm run test:unit`:
+```
+ Test Files  19 passed (19)
+      Tests  258 passed (258)
+   Start at  15:58:16
+   Duration  6.24s (transform 693ms, setup 1.41s, collect 8.86s, tests 20.03s, environment 5.09s, prepare 882ms)
+```
+(baseline 233 + 25 new: PlayerPickerDialog 14, TrackContextMenu 7,
+PlaylistView 4)
+
+`cd frontend && npm run lint`:
+```
+> sonduit-frontend@1.0.0 lint
+> eslint .
+
+LINT_EXIT=0
+```
+
+`cd frontend && npm run build`:
+```
+dist/assets/index-CFeYl2Jn.js  704.13 kB │ gzip: 216.09 kB
+(!) Some chunks are larger than 500 kB after minification. Consider:
+✓ built in 1.34s
+```
+(chunk-size warning pre-existing; the build was re-run after the final
+edit)
+
+`cd frontend && npm run test:e2e`:
+```
+  32 passed (44.7s)
+```
+(no new specs; baseline journeys — incl. "read-only row menu keeps BOTH D6
+actions" — green with the third menu item added)
+
+`cd backend && uv run pytest -q`:
+```
+660 passed, 3 skipped, 1 warning in 35.67s
+```
+
+`cd backend && uv run ruff check .`:
+```
+All checks passed!
+```
+
+`cd backend && uv run ruff format --check .`:
+```
+78 files already formatted
+```
+
+### ASSUMPTIONS
+
+- "assert disabled attribute" pinned as `aria-disabled="true"` +
+  `Mui-disabled`: MUI's div-based ButtonBase renders no native `disabled`
+  on a `div` — that is what "disabled" renders as for a ListItemButton.
+- MUI ButtonBase blocks activation only via pointer-events (its click
+  handler does NOT self-guard under synthetic events — observed: a
+  `fireEvent.click` on the disabled row reached the handler), so
+  PlayerPickerDialog additionally enforces `!player.available` inside
+  `select()`; the unpressable test uses `fireEvent.click` to pin the
+  component's own guard.
+- List-load-failure retry affordance = close + reopen (each open re-fetches)
+  — documented in the component; play-failure retry releases in-flight so
+  the rows are pressable again (asserted).
+- Playlist header selector uses `detail.id` (the viewed playlist's id).
+- PlayerPickerDialog keeps its Snackbar mounted even when `selector === null`
+  — the success close nulls open AND selector together (the TrackContextMenu
+  pattern), and the report must outlive the dialog (observed: an early
+  `return null` on null selector swallowed the success Snackbar).
+- Double-click pin = two synchronous same-tick `fireEvent.click`s; the
+  exactly-one-POST guard is a ref (render-timing independent).
+- The smart-item-row "Play on…" case lives in `PlaylistView.test.tsx` (where
+  smart rows are exercised), as the criteria allow.
+- Fixture players (`kitchen-speaker`/`bedroom-speaker`) defined locally in
+  each test file (fixtures.ts is not in this step's ownership list).
+
+### DEVIATIONS
+
+- FINDING — two existing assertions changed, both contract-mandated
+  extensions (no weakening; both make the tests stricter):
+  1. `TrackContextMenu.test.tsx` payload-adapter test: the
+     `payloadFromTrackRow` expectation now includes `track_id: 11` (the
+     contract mandates the adapter sets it; the old 7-field `toEqual` fails
+     with the field present — observed failing before the extension).
+  2. `expectBothActions` (used by the BrowseView/LibraryView parity tests)
+     extended from two menuitem assertions to THREE + an exact-count
+     assertion — criterion 1 requires exactly three actions on every row
+     kind. Two stale title/comment strings ("two-item menu" / "same two
+     items") now read "three-item" — wording only.
+- All other existing menu/playlist tests pass unchanged; the two D6 flows'
+  exact-body assertions re-run green verbatim (the `toWireItem` strip keeps
+  the frozen 7-field wire shape even from a track_id-bearing payload —
+  newly pinned in both flows).
+
+commit pending orchestrator

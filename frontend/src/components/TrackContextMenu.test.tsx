@@ -16,7 +16,7 @@ import { LibraryView } from '../views/LibraryView'
 import { stubFetch } from '../test/fetch-stub'
 import type { FetchCall, StubResponse } from '../test/fetch-stub'
 import { fireResize, stubViewportRect } from '../test/virtual'
-import { playlist404, kind400 } from '../test/fixtures'
+import { playlist404, kind400, ma502 } from '../test/fixtures'
 import type { BrowseRow, ItemPayload, PlaylistItemRow, PlaylistOut, TrackRow } from '../lib/types'
 
 // Unit-05 step 5, criteria 7–10 (vitest half): the D6 context menu — the
@@ -154,10 +154,26 @@ interface MenuStubOptions {
   add?: StubResponse
 }
 
+// The U4 picker fixtures (mirror of app/api/playback.py PlayerOut; the same
+// two fixture players the picker spec uses — Kitchen enabled, Bedroom
+// disabled).
+const PICKER_PLAYERS = [
+  { player_id: 'kitchen-speaker', name: 'Kitchen', available: true, powered: true },
+  { player_id: 'bedroom-speaker', name: 'Bedroom', available: false, powered: false },
+]
+const PLAY_BODY = {
+  selector: 'playlist',
+  playlist: null,
+  generated_at: NOW,
+  items: [],
+  queue: { queue_id: 'q-1', state: 'playing', current_index: 0 },
+}
+
 // Fake server over the frozen playlist surface: GET /playlists (the add
 // dialog's list), POST /playlists (instant create, 201), POST
 // /playlists/{id}/items (add-to, 200 = full updated membership) — plus the
-// browse/tracks level data for the two view probes.
+// browse/tracks level data for the two view probes and (U4) GET /players +
+// POST /playback-plan/play for the "Play on…" picker probes.
 function stubMenu(opts: MenuStubOptions = {}) {
   const playlists = opts.playlists ?? [playlistOut(3, 'Road Trip', false), playlistOut(4, 'Brainy', true)]
   const created: StubResponse = opts.create ?? { status: 201, body: playlistOut(7, 'From Browse', false) }
@@ -169,6 +185,12 @@ function stubMenu(opts: MenuStubOptions = {}) {
     }
     if (/^\/api\/playlists\/\d+\/items$/.test(url) && method === 'POST') {
       return added
+    }
+    if (url === '/api/players' && method === 'GET') {
+      return { status: 200, body: PICKER_PLAYERS }
+    }
+    if (url === '/api/playback-plan/play' && method === 'POST') {
+      return { status: 200, body: PLAY_BODY }
     }
     if (url.startsWith('/api/providers/')) {
       return { status: 200, body: MUSIC_LEVEL }
@@ -252,7 +274,11 @@ describe('TrackContextMenu — payload adapters (D6 identity)', () => {
     expect(payloadFromBrowseRow(musicFolder)).toBeNull()
     expect(payloadFromBrowseRow(browseRow({ item_id: 'x', name: 'T', media_type: 'track' }))).toBeNull()
     const row = libraryRow(11, 'Library Probe')
+    // U4: the track-row payload now also carries the row's tracks-table id
+    // ({track_id} selector for "Play on…"); the D6 POST bodies strip it
+    // (pinned by the wire-shape cases below).
     expect(payloadFromTrackRow(row)).toEqual({
+      track_id: 11,
       provider: PROVIDER,
       provider_item_id: 'seed-11',
       title: 'Library Probe',
@@ -425,6 +451,140 @@ describe('TrackContextMenu — add to playlist (criterion 8)', () => {
   })
 })
 
+describe('TrackContextMenu — "Play on…" picker (unit-04 criteria 1/2/4)', () => {
+  // A track-row identity: the payloadFromTrackRow shape, track_id included.
+  const trackIdentity = payloadFromTrackRow(libraryRow(11, 'Library Probe'))
+
+  const playPosts = (postTo: (url: string) => FetchCall[]) => postTo('/api/playback-plan/play')
+
+  async function openPicker(via: string): Promise<HTMLElement> {
+    await userEvent.click(await screen.findByRole('menuitem', { name: via }))
+    return screen.findByRole('dialog')
+  }
+
+  async function pickKitchen(dialog: HTMLElement): Promise<void> {
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Kitchen' }))
+  }
+
+  it('the menu carries exactly THREE items — both D6 originals verbatim + "Play on…" (invariant 29)', async () => {
+    stubMenu()
+    renderMenu(trackIdentity)
+    const menu = await screen.findByRole('menu')
+    const items = within(menu).getAllByRole('menuitem')
+    expect(items).toHaveLength(3)
+    expect(items.map((item) => item.textContent)).toEqual([
+      'New playlist with this track',
+      'Add to playlist…',
+      'Play on…',
+    ])
+  })
+
+  it('"Play on…" with a track_id-bearing identity → dialog opens → Kitchen → ONE POST {player_id, track_id}', async () => {
+    const { postTo } = stubMenu()
+    renderMenu(trackIdentity)
+    const dialog = await openPicker('Play on…')
+    expect(within(dialog).getByText('Bedroom')).toBeInTheDocument()
+    await pickKitchen(dialog)
+    await waitFor(() => expect(playPosts(postTo)).toHaveLength(1))
+    expect(JSON.parse(String(playPosts(postTo)[0]?.init.body))).toEqual({
+      player_id: 'kitchen-speaker',
+      track_id: 11,
+    })
+    // The picker's own success Snackbar reports and the dialog closes.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveClass('MuiAlert-standardSuccess')
+    expect(alert).toHaveTextContent('Playing on “Kitchen”')
+  })
+
+  it('"Play on…" with a browse-style identity (no track_id) → POST {player_id, provider, item_id}', async () => {
+    const { postTo } = stubMenu()
+    renderMenu(MIDNIGHT_IDENTITY)
+    const dialog = await openPicker('Play on…')
+    await pickKitchen(dialog)
+    await waitFor(() => expect(playPosts(postTo)).toHaveLength(1))
+    expect(JSON.parse(String(playPosts(postTo)[0]?.init.body))).toEqual({
+      player_id: 'kitchen-speaker',
+      provider: PROVIDER,
+      item_id: 'f-1',
+    })
+  })
+
+  it('the snapshot survives the menu closing: identity nulled at close, playOn still uses the clicked row', async () => {
+    // renderMenu's onClose nulls the anchor the moment the menu closes (the
+    // views' pattern) — the picker must still carry the clicked row.
+    const { postTo } = stubMenu()
+    renderMenu(trackIdentity)
+    const dialog = await openPicker('Play on…')
+    await pickKitchen(dialog)
+    await waitFor(() => expect(playPosts(postTo)).toHaveLength(1))
+    expect(JSON.parse(String(playPosts(postTo)[0]?.init.body))).toEqual({
+      player_id: 'kitchen-speaker',
+      track_id: 11,
+    })
+  })
+
+  it('the two D6 flows POST the frozen 7-field wire body even from a track_id-bearing payload (strip)', async () => {
+    const { postTo } = stubMenu()
+    renderMenu(trackIdentity)
+    const dialog = await openPicker('New playlist with this track')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'playlist name' }), 'Strip me')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(postTo('/api/playlists')).toHaveLength(1))
+    const body = JSON.parse(String(postTo('/api/playlists')[0]?.init.body)) as {
+      items: Record<string, unknown>[]
+    }
+    // Verbatim seven fields — and track_id is ABSENT from the wire body.
+    expect(body.items[0]).toEqual({
+      provider: PROVIDER,
+      provider_item_id: 'seed-11',
+      title: 'Library Probe',
+      artist: null,
+      album: null,
+      duration: 245,
+      artwork_url: null,
+    })
+    expect(body.items[0]).not.toHaveProperty('track_id')
+  })
+
+  it('add-to flow POSTs the frozen wire body from a track_id-bearing payload (strip)', async () => {
+    const { postTo } = stubMenu()
+    renderMenu(trackIdentity)
+    await openPicker('Add to playlist…')
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(await within(dialog).findByRole('radio', { name: 'Road Trip' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(postTo('/api/playlists/3/items')).toHaveLength(1))
+    const body = JSON.parse(String(postTo('/api/playlists/3/items')[0]?.init.body)) as {
+      items: Record<string, unknown>[]
+    }
+    expect(body.items[0]).not.toHaveProperty('track_id')
+    expect(Object.keys(body.items[0] ?? {}).sort()).toEqual(
+      ['album', 'artist', 'artwork_url', 'duration', 'provider', 'provider_item_id', 'title'],
+    )
+  })
+
+  it('a play failure (502 ma_error) surfaces the detail while the menu-triggered dialog stays open', async () => {
+    const { calls } = stubFetch((url, callIndex) => {
+      const method = calls[callIndex]?.init.method ?? 'GET'
+      if (url === '/api/players') {
+        return { status: 200, body: PICKER_PLAYERS }
+      }
+      if (url === '/api/playback-plan/play' && method === 'POST') {
+        return { status: 502, body: ma502 }
+      }
+      return { status: 404, body: { error: { type: 'not_found', detail: url } } }
+    })
+    void calls
+    renderMenu(trackIdentity)
+    const dialog = await openPicker('Play on…')
+    await pickKitchen(dialog)
+    const message = await screen.findByText(ma502.error.detail)
+    expect(message.closest('.MuiAlert-root')).toHaveClass('MuiAlert-standardError')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+})
+
 describe('TrackContextMenu — trigger parity via the real views (criterion 10)', () => {
   async function primeTable(expected: string): Promise<void> {
     const scroller = await screen.findByTestId('virtual-scroll')
@@ -433,13 +593,18 @@ describe('TrackContextMenu — trigger parity via the real views (criterion 10)'
     await screen.findByText(expected)
   }
 
+  // U4 (criterion 1, invariant 29): exactly THREE MenuItems — the two D6
+  // originals verbatim plus "Play on…" — on every row kind.
   async function expectBothActions(): Promise<void> {
     const menu = await screen.findByRole('menu')
+    const items = within(menu).getAllByRole('menuitem')
+    expect(items).toHaveLength(3)
     expect(within(menu).getByRole('menuitem', { name: 'New playlist with this track' })).toBeInTheDocument()
     expect(within(menu).getByRole('menuitem', { name: 'Add to playlist…' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Play on…' })).toBeInTheDocument()
   }
 
-  it('BrowseView: the "row actions" IconButton and the row right-click open the SAME two-item menu (track rows only)', async () => {
+  it('BrowseView: the "row actions" IconButton and the row right-click open the SAME three-item menu (track rows only)', async () => {
     stubMenu()
     render(
       <MemoryRouter initialEntries={['/providers/local--1?path=local--1%3A%2F%2FMusic']}>
@@ -458,7 +623,7 @@ describe('TrackContextMenu — trigger parity via the real views (criterion 10)'
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
 
-    // Right-click the track row → the same menu (same two items).
+    // Right-click the track row → the same menu (same three items).
     fireEvent.contextMenu(
       screen.getByText("Midnight City — M83 — Hurry Up, We're Dreaming").closest('tr') as HTMLElement,
     )
