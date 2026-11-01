@@ -13,6 +13,7 @@ import {
   Typography,
 } from '@mui/material'
 import { ApiError, ValidationErrors, listPlayers, playOn } from '../lib/api'
+import { setPlayerId } from '../lib/playbackSession'
 import type { PlayerInfo, PlaybackSelector } from '../lib/types'
 
 // Unit-04 step 2 (criteria 2/4): the "Play on…" player picker (leaf dialog —
@@ -105,6 +106,9 @@ export function PlayerPickerDialog({ open, onClose, selector }: PlayerPickerDial
     setPlayingId(player.player_id)
     try {
       await playOn(active, player.player_id)
+      // U5 unit-05 step 2 seam: the ONE sanctioned coupling (invariant 28 —
+      // a module singleton write, NOT a sonduit:* event) to the NowPlayingBar.
+      setPlayerId(player.player_id)
       setSnackbar({ severity: 'success', message: `Playing on “${player.name}”` })
       onClose()
     } catch (err) {

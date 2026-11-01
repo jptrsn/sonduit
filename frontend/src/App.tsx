@@ -31,7 +31,9 @@ import {
 } from 'react-router-dom'
 import PlaylistsDrawer from './components/PlaylistsDrawer'
 import ProvidersTree from './components/ProvidersTree'
+import NowPlayingBar from './components/NowPlayingBar'
 import { apiFetch } from './lib/api'
+import { getPlayerId, subscribePlayerId } from './lib/playbackSession'
 import type { ProviderInfo } from './lib/types'
 import SearchView from './views/SearchView'
 
@@ -98,6 +100,12 @@ export default function App() {
   const matches = useMatches()
   const handle = matches[matches.length - 1]?.handle as { title?: string } | undefined
   const title = handle?.title ?? 'Sonduit'
+
+  // U5 unit-05 step 2: the last-started player arrives through the
+  // playbackSession singleton (the ONE sanctioned picker→bar coupling,
+  // invariant 28 — a module subscribe, NOT a sonduit:* event).
+  const [sessionId, setSessionId] = useState<string | null>(() => getPlayerId())
+  useEffect(() => subscribePlayerId(setSessionId), [])
 
   const searchActive = searchText.trim().length > 0
   const browseMatch = matchPath('/providers/:providerId', location.pathname)
@@ -233,7 +241,16 @@ export default function App() {
       </Box>
       <Box
         component="main"
-        sx={{ flexGrow: 1, p: 3, width: { md: `calc(100% - ${DRAWER_WIDTH}px)` } }}
+        sx={{
+          flexGrow: 1,
+          p: 3,
+          // The fixed NowPlayingBar sits over the viewport bottom; pad the
+          // scroll content while a session exists so bottom rows stay
+          // clickable (the bar itself is position:fixed and cannot pad
+          // itself into the flow).
+          pb: sessionId !== null ? 12 : 3,
+          width: { md: `calc(100% - ${DRAWER_WIDTH}px)` },
+        }}
       >
         <Toolbar />
         {/* F4 (review round 1): the Outlet stays MOUNTED while searching —
@@ -244,6 +261,9 @@ export default function App() {
         </Box>
         {searchActive && <SearchView query={searchText} />}
       </Box>
+      {/* U5: fixed-bottom now-playing bar (positions itself; renders
+          nothing without a session/queue — the bar never lies). */}
+      <NowPlayingBar playerId={sessionId} />
     </Box>
   )
 }
