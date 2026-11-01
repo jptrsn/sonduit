@@ -184,6 +184,45 @@ export interface PlaybackQueueSnapshot {
   current_index: number | null
 }
 
+/** GET /players/{player_id}/queue `current_item` (mirror of
+ * app/api/playback.py QueueCurrentItem — the D6 5-field subset of
+ * app/ma/models.py QueueItemInfo; `duration` is NOT on the wire). */
+export interface QueueCurrentItem {
+  queue_item_id: string
+  uri: string
+  title: string | null
+  artist: string | null
+  artwork_url: string | null
+}
+
+/** GET /players/{player_id}/queue `next_item` (mirror of
+ * app/api/playback.py QueueNextItem — the D6 3-field subset: `artist` and
+ * `artwork_url` are NOT on the wire for next_item;
+ * backend/tests/test_playback_api.py pins the exact key set). */
+export interface QueueNextItem {
+  queue_item_id: string
+  uri: string
+  title: string | null
+}
+
+/** GET /players/{player_id}/queue response and POST
+ * /players/{player_id}/cmd/{action} response (mirror of
+ * app/api/playback.py QueueOut, the frozen U2 6-key snapshot; `state` is
+ * MA's raw PlaybackState string — no enum mapping). */
+export interface QueueSnapshotMirror {
+  queue_id: string
+  state: string
+  current_index: number | null
+  current_item: QueueCurrentItem | null
+  next_item: QueueNextItem | null
+  elapsed_time: number | null
+}
+
+/** The whitelisted command path segment of POST /players/{player_id}/cmd/
+ * {action} (mirror of app/api/playback.py PlayerCmd — a `Literal` path
+ * parameter; seek/volume/anything else never reaches the route). */
+export type PlayerCommand = 'play_pause' | 'next' | 'previous'
+
 /** POST /playback-plan/play `playlist` field (PlaylistMetaOut). */
 export interface PlaylistMetaOut {
   id: number
