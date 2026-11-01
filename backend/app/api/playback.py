@@ -22,7 +22,10 @@ with `action` as a `Literal` path parameter — the
 a passthrough-command route is forbidden. MA errors ride the existing
 register_ma_error_handlers (502/503). User resolution honours
 X-Remote-User-Id (invariant 7); the Ingress prefix is applied by the app
-middleware (invariant 14).
+middleware (invariant 14). `GET/PUT /me/provider-priority` (unit-03 D4)
+serve the per-user provider priority list: PUT is a full replace whose
+validations (duplicates, unknown provider, StrictInt >= 0) all answer 422
+before any DB write.
 """
 
 from typing import Any, Literal
@@ -30,12 +33,13 @@ from typing import Any, Literal
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StrictInt
 
 from app.api.tracks import TrackNotFound
-from app.db import REMOTE_USER_HEADER, resolve_user_id
+from app.db import REMOTE_USER_HEADER, list_priority, replace_priority, resolve_user_id
 from app.playback import PlayerNotFound, build_plan, player_cmd, queue_snapshot, start_playback
 from app.playback.plan import CandidateNotFound
+from app.providers import scope
 
 router = APIRouter()
 
@@ -162,6 +166,42 @@ class PlayerOut(BaseModel):
 PlayerCmd = Literal["play_pause", "next", "previous"]
 
 
+class PriorityItemIn(BaseModel):
+    """One PUT item: StrictInt rejects `1.5`, `"0"`, `true`; `ge=0` rejects `-1`."""
+
+    provider_id: str
+    priority: StrictInt = Field(ge=0)
+
+
+class PriorityReplaceBody(BaseModel):
+    """PUT /me/provider-priority body: the full replacement list (D4).
+
+    Empty `items` is valid and clears the user's list.
+    """
+
+    items: list[PriorityItemIn]
+
+
+class PriorityItemOut(BaseModel):
+    provider_id: str
+    priority: int
+    updated_at: str
+
+
+class PriorityListOut(BaseModel):
+    """GET/PUT response body (D4, verbatim): `{"items": [...]}`."""
+
+    items: list[PriorityItemOut]
+
+
+class UnknownProvider(LookupError):
+    """A PUT priority item names a provider with no provider_config row."""
+
+    def __init__(self, provider_id: str) -> None:
+        super().__init__(f"provider {provider_id!r} has no provider_config row")
+        self.provider_id = provider_id
+
+
 # ----------------------------------------------------------------- helpers
 
 
@@ -208,6 +248,27 @@ def _check_selector(
                 }
             ]
         )
+
+
+def _check_priority_duplicates(items: list[PriorityItemIn]) -> None:
+    """Duplicate provider_id in a PUT body -> the standard 422 (unit 03).
+
+    Router-local conversion to RequestValidationError (invariant 23 — no
+    base-class handler); the check runs before any DB write.
+    """
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        if item.provider_id in seen:
+            raise RequestValidationError(
+                [
+                    {
+                        "loc": ("body", "items", index, "provider_id"),
+                        "msg": f"duplicate provider_id {item.provider_id!r}",
+                        "type": "value_error",
+                    }
+                ]
+            )
+        seen.add(item.provider_id)
 
 
 # -------------------------------------------------------------------- route
@@ -317,6 +378,39 @@ async def post_player_cmd(request: Request, player_id: str, action: PlayerCmd) -
     return QueueOut(**await player_cmd(request.app.state.ma, player_id, action))
 
 
+@router.get("/me/provider-priority", response_model=PriorityListOut)
+async def get_provider_priority(request: Request) -> PriorityListOut:
+    """The user's provider preference order (D4), `(priority, provider_id)`.
+
+    Per-user via X-Remote-User-Id (invariants 6/7); no rows is a valid
+    empty list (users with no priority rows are unaffected by the re-rank).
+    """
+    rows = await list_priority(_db(request), _user(request))
+    return PriorityListOut(items=[PriorityItemOut(**row) for row in rows])
+
+
+@router.put("/me/provider-priority", response_model=PriorityListOut)
+async def put_provider_priority(request: Request, body: PriorityReplaceBody) -> PriorityListOut:
+    """Full replace of the user's provider priority list (D4).
+
+    Validations run before any DB write — a 422 never leaves a partial
+    replace: duplicate `provider_id` is the standard 422 (router-local,
+    invariant 23); an id with no `provider_config` row raises
+    `UnknownProvider` (structured 422 `unknown_provider`, checked against
+    `scope.list_config`). StrictInt/ge=0 shape errors are FastAPI's
+    standard 422 before the body runs.
+    """
+    _check_priority_duplicates(body.items)
+    known = {row["provider_id"] for row in await scope.list_config(_db(request))}
+    for item in body.items:
+        if item.provider_id not in known:
+            raise UnknownProvider(item.provider_id)
+    rows = await replace_priority(
+        _db(request), _user(request), [item.model_dump() for item in body.items]
+    )
+    return PriorityListOut(items=[PriorityItemOut(**row) for row in rows])
+
+
 # --------------------------------------------------------- error handlers
 
 
@@ -330,6 +424,9 @@ def register_playback_error_handlers(application) -> None:
     playlist/track_id 404s ride the existing global handlers
     (PlaylistNotFound, TrackNotFound); MA failures ride
     register_ma_error_handlers (502/503 — no new handler, fact 12).
+    `UnknownProvider` (PUT /me/provider-priority, unit 03 D4) answers the
+    structured **422** `unknown_provider` — the body is well-formed, the
+    named provider simply is not configured on this install.
     """
 
     @application.exception_handler(CandidateNotFound)
@@ -342,4 +439,11 @@ def register_playback_error_handlers(application) -> None:
     async def player_not_found(request: Request, exc: PlayerNotFound) -> JSONResponse:
         return JSONResponse(
             status_code=404, content={"error": {"type": "player_not_found", "detail": str(exc)}}
+        )
+
+    @application.exception_handler(UnknownProvider)
+    async def unknown_provider(request: Request, exc: UnknownProvider) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"type": "unknown_provider", "detail": str(exc)}},
         )

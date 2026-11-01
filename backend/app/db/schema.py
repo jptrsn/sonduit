@@ -4,13 +4,16 @@
 - playlists gain user_id; per-user ratings live in user_ratings, not on
   tracks (section 6.1 / invariant 6).
 - provider_config stores the per-install provider scope (unit 04, US-01).
+- user_provider_priority stores per-user provider preference order
+  (playback-plan unit 03, intent D4); its one consumer is the un-indexed
+  single-track re-rank.
 - schema_version records which schema version a file has been migrated to.
 
 Every statement is idempotent (IF NOT EXISTS); migrate() may run on every
 startup.
 """
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 STATEMENTS: tuple[str, ...] = (
     """
@@ -83,6 +86,20 @@ STATEMENTS: tuple[str, ...] = (
         updated_at DATETIME NOT NULL
     )
     """,
+    # Playback-plan unit 03 (D4): per-user provider preference order.
+    # Lower priority number = preferred; ties broken by provider_id asc.
+    # updated_at is UTC ISO-8601 TEXT stamped by app.db.now_utc() (invariant 16).
+    """
+    CREATE TABLE IF NOT EXISTS user_provider_priority (
+        user_id TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        priority INTEGER NOT NULL CHECK (priority >= 0),
+        updated_at DATETIME NOT NULL,
+        PRIMARY KEY (user_id, provider_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_user_provider_priority_user "
+    "ON user_provider_priority(user_id, priority)",
     """
     CREATE TABLE IF NOT EXISTS schema_version (
         version INTEGER PRIMARY KEY,

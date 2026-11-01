@@ -17,6 +17,12 @@ from .playlists import (
     update_rules,
     validate_rules,
 )
+from .priorities import (
+    DURATION_BUCKET_SECONDS,
+    find_sibling_tracks,
+    list_priority,
+    replace_priority,
+)
 from .repositories import (
     TRACK_FIELDS,
     get_or_insert_track,
@@ -31,6 +37,7 @@ from .users import DEFAULT_USER_ID, REMOTE_USER_HEADER, resolve_user_id
 
 __all__ = [
     "BUSY_TIMEOUT_MS",
+    "DURATION_BUCKET_SECONDS",
     "Database",
     "DEFAULT_USER_ID",
     "PlaylistItemNotFound",
@@ -42,17 +49,20 @@ __all__ = [
     "add_items",
     "create_playlist",
     "delete_playlist",
+    "find_sibling_tracks",
     "get_items",
     "get_or_insert_track",
     "get_playlist",
     "get_track_by_id",
     "get_user_rating",
     "list_playlists",
+    "list_priority",
     "list_tracks",
     "move_item",
     "now_utc",
     "remove_item",
     "rename_playlist",
+    "replace_priority",
     "resolve_db_path",
     "resolve_user_id",
     "set_user_rating",
