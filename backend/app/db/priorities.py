@@ -85,6 +85,13 @@ async def find_sibling_tracks(db: Database, row: dict) -> list[dict]:
     One statement: the mb-branch OR the metadata-branch share one WHERE;
     ``IS`` gives the NULL-safe per-column equality the key requires
     (NULL matches only NULL).
+
+    Note on the frozen key: ``lower(trim(...))`` inherits SQLite's
+    ASCII-only ``lower()`` — non-ASCII case variants (e.g. accented
+    titles) never match the fallback branch (observed ``lower('ÉCHO')``
+    → ``'Écho'``). This is inherent to the frozen key: do NOT "improve"
+    the SQL off-spec (e.g. a Python-side casefold), which would deviate
+    from the unit spec's frozen text.
     """
     params = _sibling_params(row)
     exclude = "t.id != :exclude AND " if "id" in row else ""

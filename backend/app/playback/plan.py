@@ -202,7 +202,12 @@ async def _pick_sibling(
     by `provider_id` ascending (`find_sibling_tracks` returns provider asc,
     so the strict `<` keeps the first seen), and the sibling wins only if
     strictly lower than the candidate's own priority (unranked candidate =
-    infinity; equal numbers keep the candidate).
+    infinity; equal numbers keep the candidate). The candidate–sibling tie
+    is an incumbent-keeps decision: the candidate is what the user clicked,
+    and re-pinning on a tie would silently override that click (intent.md
+    D4's elaboration note: "no explicit user pin is ever silently
+    overridden") — the `priority >= own` skip encodes it, so do not "fix"
+    ties toward provider_id-asc.
     """
     best: tuple[int, dict] | None = None
     scope_cache: dict[str, bool] = {}

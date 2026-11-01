@@ -291,6 +291,20 @@ observed: reverting the AND makes exactly this test fail
   (The dedup-key unit cases and the exclude-branch test live in
   `test_playback_plan.py` per this step's explicit ownership/test
   instructions, though `test_repo_priorities.py` notes behaviour cases are
-  "Step 2's" — ownership instruction wins; noted rather than moved.)
+   "Step 2's" — ownership instruction wins; noted rather than moved.)
 
 commit pending orchestrator
+
+## Review round 1 — dispositions
+
+Reviewer round-1 VERDICT: **APPROVE** (no blockers, no majors). B1/B2 not
+re-reported.
+
+| Finding | Severity | Disposition | Action |
+|---|---|---|---|
+| 1 | minor | ACCEPT-DOCUMENT | Incumbent-keeps tie rule documented in the `_pick_sibling` docstring (`backend/app/playback/plan.py`): a candidate–sibling priority tie is an incumbent-keeps decision — the candidate is what the user clicked, and re-pinning on a tie would silently override the click (intent.md D4's elaboration note "no explicit user pin is ever silently overridden"); the `priority >= own` skip encodes it. Pinned by `test_rerank_candidate_preferred_or_tied_keeps_candidate`. The unit spec and intent.md were deliberately NOT edited — they are human-owned contract inputs; the rule is pinned here instead. No code/test change. |
+| 2 | nit | ACCEPT-DOCUMENT | ASCII-only `lower(trim(...))` limitation documented in the `find_sibling_tracks` docstring (`backend/app/db/priorities.py`): the frozen key inherits SQLite's ASCII-only `lower()`, so non-ASCII case variants (e.g. accented titles) never match the fallback branch (observed `lower('ÉCHO')` → `'Écho'`); inherent to the frozen key — SQL deliberately left on-spec (no Python-side casefold, which would deviate from the unit spec's frozen text). No code/test change. |
+
+GATES re-run tails (sub-agent): `uv run pytest -q` → `660 passed, 3
+skipped, 1 warning in 35.94s`; `uv run ruff check .` → `All checks
+passed!`; `uv run ruff format --check .` → `78 files already formatted`.
