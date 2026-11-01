@@ -1,5 +1,89 @@
 # Phase report — unit-05-now-playing-bar
 
+UNIT 05 (now-playing-bar): COMPLETE
+
+## GO/NO-GO CHECK
+
+- What it was: D5's observation device on the REAL stack — after a
+  launch, the bar must SHOW what the mock is playing and the three
+  whitelisted controls must move the MOCK's state, observed through
+  sonduit (not bar text), with polling on sonduit only.
+- Did you run it: YES — `frontend/e2e/now-playing.spec.ts` (2 journeys ×
+  both Ingress shapes), uvicorn + mock MA, `workers: 1`.
+- What you observed: launch on Kitchen → bar appears with mock-stamped
+  "Midnight City"/"M83" (never the seeded titles for items 2/3 — proof
+  the stamp is the mock's) + the mount poll GET observed on the wire →
+  Next (synced on a poll tick first) → bar "Get Lucky"/"Daft Punk" AND
+  queue GET shows `current_index 1`, `current_item qi-2` on
+  `spotify--s://track/T1` (the D1(a)/D7 claim) → Play/Pause → icon flips
+  `Pause→Play` AND mock `state "paused"` → RELOAD → bar ABSENT while the
+  mock still plays (the chosen honest pin: module singleton, no
+  persistence; the bar's earlier visibility is the harness-can-see
+  control) → relaunch → bar back on track 1 (`playing`, index 0 —
+  replace semantics).
+
+## Completion-criteria mapping
+
+1. Polling (fake timers): one per 5000 ms while visible (4999/+1
+   boundary), none hidden, immediate on mount and hidden→visible return,
+   no overlapping in-flight, unmount clears, `POLL_INTERVAL_MS === 5000`
+   imported — `useQueuePoll.test.ts` (9 tests).
+2. Bar renders title/artist + Artwork (null → its own fallback), IDLE/
+   null item → absent, playing→Pause / paused→Play — `NowPlayingBar.test.tsx`.
+3. Controls POST only the three `/cmd/*` URLs (spy: URL set ⊆ whitelist,
+   each hit), render from the POST RESPONSE (different-title response
+   demonstrably replaces), error → inline Alert + Retry, controls
+   disabled — same file.
+4. e2e both shapes — `now-playing.spec.ts` (OBSERVED above).
+5. invariant-25 matrix extended for `getQueue`/`playerCmd` × three
+   pathnames (encoded playerId captured) — `api.test.ts`.
+6. No `sonduit:*` in bar/hook — REAL assertion: `?raw` source read in
+   the vitest file (no `sonduit:`/`dispatchEvent`/`window` listener/
+   `CustomEvent` in code); `playbackSession` uses module callbacks only
+   (invariant 28 — the spec-sanctioned ONE coupling).
+7. Seven gates — below.
+
+## NOT VERIFIED
+
+- Container checks: none applicable (harness uvicorn) — manual (human),
+  tests-only policy.
+- Real MA transport semantics (mock is the sanctioned device; U1
+  verified its shapes against MA source; `next`-at-end clamping is
+  mock-defined).
+
+## DEVIATIONS
+
+- `next_item` mirrors the BACKEND's 3-field `QueueNextItem` (finding
+  recorded in Step 1: the unit file's frozen paragraph reads looser;
+  backend truth + its pinning test win; spec not edited).
+- Session singleton is a module store with internal subscriber callbacks
+  (NOT a window CustomEvent channel) — the ONE coupling the unit spec
+  sanctions; no persistence (the reload pin).
+- Last-good poll snapshot kept while an error is active (error =
+  staleness marker); with an error and no snapshot the bar shows Alert +
+  Retry + disabled controls (the disabled controls must exist to be
+  disabled; no playback claim is made — never-lies preserved).
+- Main content gets bottom padding while a session exists (fixed bar
+  cannot hide rows); preventive, no pre-existing e2e changed.
+
+## GATES (orchestrator's own final verbatim runs)
+
+```
+frontend: npm run test:unit   301 passed (301) [22 files]
+          npm run lint        exit 0 (clean)
+          npm run build       ✓ built in 1.35s (chunk advisory pre-existing)
+          npm run test:e2e    38 passed (1.2m) — 36 baseline + 2 new
+backend:  uv run pytest -q    660 passed, 3 skipped, 1 warning in 36.50s
+          uv run ruff check . All checks passed!
+          ruff format --check 78 files already formatted
+```
+
+## UNKNOWN
+
+- none
+
+---
+
 ## Step 1 — api + poll hook
 
 Build Step 1 of 3: api client (`getQueue`/`playerCmd`) + invariant-25
@@ -304,3 +388,180 @@ All checks passed!
   green; no e2e assertion needed extension (the bar overlay did not break
   any pre-existing journey — the padding was preventive, per the brief).
   No git state changes; **commit pending orchestrator**.
+
+---
+
+## Step 3 — e2e journey
+
+Build Step 3 of 3: `e2e/now-playing.spec.ts` — the criterion-4 journey on
+the real stack (uvicorn + standalone mock MA via `tests/mock_ma_server.py`,
+which forwards the SAME `MockMA.handler` the pytest suite drives), both
+Ingress shapes (bare + prefixed SHAPES matrix), `workers: 1`, stable track
+seeds (invariant 28). No unit-test or component changes; Steps 1–2 files
+untouched.
+
+### Files
+
+- `frontend/e2e/now-playing.spec.ts` — new, 2 tests (one per shape), full
+  journey each: seed 3-item static playlist (stamped name, STABLE fixture
+  identities `local--1/f-1`, `spotify--s/T1`, `local--1/f-2`) → drawer →
+  header "Play on…" → picker matrix (Kitchen enabled / Bedroom
+  aria-disabled + "unavailable") → Kitchen → exactly ONE frozen play POST →
+  Snackbar → bar (`data-testid="now-playing-bar"`) shows the mock-stamped
+  "Midnight City"/"M83" + `svg title`s `['Previous','Pause','Next']` + the
+  mount-poll queue GET observed on the wire (`waitForResponse`) → Next (sync
+  on a poll tick, `/cmd/next` POST observed, bar shows "Get Lucky"/"Daft
+  Punk") → same-context queue GET proves the MOCK moved: `current_index 1`,
+  `current_item {qi-2, spotify--s://track/T1, "Get Lucky", "Daft Punk"}`
+  (state still "playing") → Play/Pause (sync, `/cmd/play_pause` POST
+  observed, icon flips to `['Previous','Play','Next']`) → queue GET shows
+  mock `state "paused"`, `current_index 1` → RELOAD → bar ABSENT
+  (`toHaveCount(0)`) while the mock still holds the paused track-2 queue →
+  relaunch via "Play on…" → bar returns on "Midnight City" with Pause icon →
+  queue GET: `state "playing"`, `current_index 0` (play_media replace).
+- `.agent/reports/unit-05-now-playing-bar-report.md` — this section.
+
+### OBSERVED (seven gates, tails verbatim)
+
+1. `cd frontend && npm run test:unit` (301 baseline, unchanged — no unit
+   files touched):
+
+```
+ Test Files  22 passed (22)
+      Tests  301 passed (301)
+   Start at  18:29:40
+   Duration  8.91s (transform 953ms, setup 1.98s, collect 12.71s, tests 35.61s, environment 7.02s, prepare 1.15s)
+```
+
+2. `cd frontend && npm run lint`:
+
+```
+> sonduit-frontend@1.0.0 lint
+> eslint .
+```
+
+3. `cd frontend && npm run build`:
+
+```
+dist/index.html                  0.48 kB │ gzip:   0.33 kB
+dist/assets/index-E_Ll6Bfw.js  707.96 kB │ gzip: 217.04 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 1.56s
+```
+
+(chunk-size warning pre-existing; bundle hash byte-identical to Step 2's —
+spec files are not part of the build.)
+
+4. `cd frontend && npm run test:e2e` (36 baseline + 2 new = 38; filtered
+   first run this increment: `2 passed (28.5s)`, both shapes):
+
+```
+  ✓  37 [chromium] › e2e/smart.spec.ts:187:5 › Ingress shape: prefixed — smart playlists › create via the dialog (ONE POST, D1 body) → track_count 1 → items = Smart A → rate C 80 → A,C sorted desc → rate A 10 → only C → Edit rules preloaded → PATCH value 20 → C,B → read-only row menu keeps BOTH D6 actions (5.6s)
+  ✓  38 [chromium] › e2e/smart.spec.ts:381:5 › Ingress shape: prefixed — smart playlists › the field Select equals the live rule-fields catalog (11 fields, last_skipped in, mb_track_id out; limit min/max = live bounds) (522ms)
+
+  38 passed (1.3m)
+```
+
+   The two new tests (verbatim names, identical per shape):
+
+```
+  ✓  1 [chromium] › e2e/now-playing.spec.ts:173:5 › Ingress shape: bare — now playing › launch → bar shows fixture track 1 (queue poll on the wire) → Next → mock state moves (queue GET) → Play/Pause flips mock state → reload → bar ABSENT → relaunch → bar returns on track 1 (11.3s)
+  ✓  2 [chromium] › e2e/now-playing.spec.ts:173:5 › Ingress shape: prefixed — now playing › launch → bar shows fixture track 1 (queue poll on the wire) → Next → mock state moves (queue GET) → Play/Pause flips mock state → reload → bar ABSENT → relaunch → bar returns on track 1 (11.1s)
+```
+
+5. `cd backend && uv run pytest -q`:
+
+```
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+660 passed, 3 skipped, 1 warning in 36.55s
+```
+
+6. `cd backend && uv run ruff check .`:
+
+```
+All checks passed!
+```
+
+7. `cd backend && uv run ruff format --check .`:
+
+```
+78 files already formatted
+```
+
+### ASSUMPTIONS
+
+- **Reload pin (spec-text-mandated honest choice, as ruled in Step 2):**
+  after a full document reload the bar is **ABSENT** — `playbackSession.ts`
+  is a module singleton with NO persistence, so the session dies with the
+  page even though the mock queue still holds the paused track-2 queue
+  (relaunching via "Play on…" brings the bar back; its appearance IS the
+  re-derivation through the picker's success seam). The spec text states
+  this chosen behaviour explicitly (header + the RELOAD PIN block comment +
+  the test name). The two-claim rule is covered inside the same test: the
+  same testid was asserted visible moments earlier.
+- **All THREE seeded items are mock-resolvable with real fixture titles**
+  — `ma_fixtures._TRACKS_BY_URI` holds THREE tracks (`LOCAL_TRACK` f-1,
+  `SPOTIFY_TRACK` T1, the browse-listing f-2 "No Metadata"), and the e2e
+  mock server forwards the same `MockMA.handler`. So the step brief's
+  fallback (stamped-URI items asserted by URI for 2/3) was NOT needed: all
+  three queue stamps carry fixture titles and every bar/state assertion uses
+  titles ("Midnight City"/"M83", "Get Lucky"/"Daft Punk"). f-2 is seeded
+  (3-item criterion) but never becomes `current_item` (single Next from
+  index 0 lands on index 1), so its title is not asserted anywhere.
+- **Mock behaviour records (per the brief's ask):** `play_pause` from
+  state `"playing"` → `"paused"` (handler toggles
+  `paused if playing else playing`; verified: queue GET returned
+  `"paused"` after the bar's pause click from a playing queue). `next`
+  clamps `current_index = min(idx+1, len-1)` (observed 0→1).
+  `play_media` (replace, the only option sonduit sends) resets to
+  `state "playing"`, `current_index 0` (observed on relaunch from
+  paused/1).
+- **Determinism — the poll-sync discipline (no arbitrary timeouts):** each
+  control click is preceded by `syncWithPoll` (await ONE poll-GET
+  `waitForResponse`; ticks fire every `POLL_INTERVAL_MS = 5000`, so the wait
+  is ≤1 tick). This closes the Step-2 report's accepted benign-ordering
+  window: the command POST starts ~ms after a poll RESOLVED, so no poll is
+  in flight to transiently overwrite the command-response snapshot. `page.
+  request` readbacks never interleave with a pending page-level matcher
+  (every readback runs after its awaits), so syncs match browser polls only.
+  Total added runtime ≈ 22 s for the two tests (dominated by two ≤5 s syncs
+  each).
+- The polling-on-the-wire claim is `playOnKitchen`'s queue-GET
+  `waitForResponse` registered BEFORE the Kitchen click — resolved by the
+  bar's immediate mount poll (the first queue GET after the play success).
+- Icon flip asserted via the svg `<title>` texts (the NowPlayingBar
+  titleAccess, pinned the same way in the vitest file):
+  `['Previous','Pause','Next']` ⇄ `['Previous','Play','Next']` — Artwork
+  contributes no svg (Box placeholder / img), so the selector is the three
+  controls only.
+- Seeded titles for items 2/3 ("NP Item Two/Three") are deliberately
+  distinct from the fixture titles, so a bar match on "Get Lucky" can only
+  come from the mock stamp, never from the seeded catalog row.
+- The prefixed shape rides `X-Ingress-Path` via `test.use` (the
+  playback-launch matrix verbatim); queue/play readbacks use
+  `${shape.path}api/...` through `page.request` (same-context, identity
+  headers never set — invariant 25).
+- Helpers (`openFromDrawer`, `playOnKitchen`, `gotoApp`, matchers) are
+  duplicated into this spec file rather than shared (file-ownership:
+  additions only inside MY spec file — the "minimal e2e-helper addition
+  inside YOUR spec file is fine" allowance).
+
+### NOT VERIFIED
+
+- Manual container checks (docker build / compose) remain human work —
+  unchanged policy. Nothing in this step's criteria is container-only: the
+  criterion-4 journey was OBSERVED on the real stack (uvicorn + standalone
+  mock MA process).
+
+### DEVIATIONS
+
+- None from the file-ownership list (`git status`: exactly
+  `frontend/e2e/now-playing.spec.ts` + this report; no unit-test or
+  component file touched). No pre-existing e2e spec needed any change: the
+  full suite is 38/38 with the bar mounted (no bottom-row overlay
+  interference found — no FINDING to raise). No git state changes; **commit
+  pending orchestrator**.
