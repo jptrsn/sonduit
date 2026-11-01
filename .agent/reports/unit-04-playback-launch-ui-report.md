@@ -28,8 +28,12 @@ UNIT 04 (playback-launch-ui): COMPLETE
 1. Three actions (two D6 originals verbatim + "Play on…") on Library,
    Browse-track, Search-track, static AND smart item rows —
    `TrackContextMenu.test.tsx` (menuitem count exactly three; frozen
-   labels asserted) + `PlaylistView.test.tsx` (smart rows) + e2e (menu
-   items visible).
+   labels; search-derived identity via `payloadFromSearchRow`) +
+   `SearchView.test.tsx` (track rows get the menu; non-track results get
+   NO menu; POST body `{player_id, provider, item_id}`) +
+   `PlaylistView.test.tsx` (smart rows) + e2e (menu items visible).
+   SearchView was menu-less pre-PR (intent-4 gap) — wired here under the
+   criterion-over-scope-list ruling, see round-1 dispositions.
 2. Picker: GET /players once per open (reopen → second GET); Bedroom
    disabled/unpressable (aria-disabled pinned + `select()` re-enforces
    `available` — synthetic clicks bypass ButtonBase's pointer-events
@@ -70,6 +74,12 @@ UNIT 04 (playback-launch-ui): COMPLETE
 - `PlayerPickerDialog` holds its own Snackbar (mounted even when
   selector null) so the success report outlives the close — the
   TrackContextMenu pattern.
+- **SearchView wiring (round-1 F1):** `frontend/src/views/SearchView.tsx`
+  + `SearchView.test.tsx` were not in the step-2 file list; criterion 1
+  names Search-track rows and the menu/picker already served that
+  selector form, so the criterion wins over the scope list (same ruling
+  pattern as U2's read-only additions). Pre-PR SearchView had no context
+  menu at all (intent-4 U6 shipped it menu-less).
 
 ## GATES (orchestrator's own final verbatim runs)
 
