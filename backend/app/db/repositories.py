@@ -92,6 +92,18 @@ async def get_track(db: Database, provider: str, provider_item_id: str) -> dict 
     return rows[0] if rows else None
 
 
+async def get_track_by_id(db: Database, track_id: int) -> dict | None:
+    """Read-only lookup by primary key id (unit-02 criterion 4: the
+    ``track_id`` selector pins exactly that indexed row).
+
+    ``get_track`` is keyed by (provider, provider_item_id) and no by-id read
+    primitive existed; invariant 5 keeps the SQL here. No writes —
+    invariant 2's write-path set is untouched.
+    """
+    rows = await db.query(f"SELECT {_TRACK_COLUMNS} FROM tracks WHERE id = ?", (track_id,))
+    return rows[0] if rows else None
+
+
 async def _require_track(db: Database, track_id: int) -> None:
     exists = await db.scalar("SELECT 1 FROM tracks WHERE id = ?", (track_id,))
     if exists is None:
@@ -197,6 +209,7 @@ __all__ = [
     "TRACK_FIELDS",
     "get_or_insert_track",
     "get_track",
+    "get_track_by_id",
     "get_user_rating",
     "list_tracks",
     "set_user_rating",

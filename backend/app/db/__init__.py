@@ -20,6 +20,7 @@ from .playlists import (
 from .repositories import (
     TRACK_FIELDS,
     get_or_insert_track,
+    get_track_by_id,
     get_user_rating,
     list_tracks,
     set_user_rating,
@@ -44,6 +45,7 @@ __all__ = [
     "get_items",
     "get_or_insert_track",
     "get_playlist",
+    "get_track_by_id",
     "get_user_rating",
     "list_playlists",
     "list_tracks",
