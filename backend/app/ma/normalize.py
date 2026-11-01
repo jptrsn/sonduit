@@ -125,6 +125,12 @@ def _artist_str(item: dict[str, Any]) -> str | None:
     return "/".join(names) if names else None
 
 
+def artist_str(item: dict[str, Any]) -> str | None:
+    """Public join of artists[].name (unit-02 review F5: cross-module use
+    of the private helper was a nit — this is the supported entry)."""
+    return _artist_str(item)
+
+
 def normalize_provider(raw: dict[str, Any]) -> ProviderInfo:
     """MA ProviderInstance -> sonduit ProviderInfo (instance_id -> provider_id)."""
     return ProviderInfo(

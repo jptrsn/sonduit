@@ -557,3 +557,20 @@ DEVIATIONS:
   criteria 1–5 unchanged (58 green across the two playback files, 623 full).
 
 commit pending orchestrator
+
+## Review round 1 — dispositions
+
+| Finding | Sev | Disposition | Disposition notes |
+|---|---|---|---|
+| F1 | minor (fact) | ACCEPT | 3 citation sites fixed to invariant 8 (no artwork invariant exists; 16 is the DATETIME rule) |
+| F2 | minor | ACCEPT | two route-level play tests added (track_id, provider+item_id) |
+| F3 | minor | ACCEPT-DOCUMENT | ordering assumption documented in `start_playback` docstring; arg set is test-frozen (fact 3) so sending `shuffle: false` is a SPEC change, recorded for the human, not silently edited |
+| F4 | nit | ACCEPT | `loc_prefix` query/body |
+| F5 | nit | ACCEPT | public `normalize.artist_str` added (additive app/ma change per the same ruling pattern as `base_url`) |
+| F6 | nit | DECLINED-WITH-REASON | unit spec mandates reusing the existing `TrackNotFound` exception; reviewer called leaving it defensible |
+
+GATES re-run tails (sub-agent): `uv run pytest -q tests/test_playback_plan.py
+tests/test_playback_api.py tests/test_ma_queue_client.py` → `74 passed, 1
+warning in 0.82s`; `uv run pytest -q` → `625 passed, 3 skipped, 1 warning in
+35.57s`; `uv run ruff check .` → `All checks passed!`; `uv run ruff format
+--check .` → `75 files already formatted`.

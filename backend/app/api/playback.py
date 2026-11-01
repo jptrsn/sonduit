@@ -174,14 +174,23 @@ def _db(request: Request):
 
 
 def _check_selector(
-    *, playlist_id: int | None, track_id: int | None, provider: str | None, item_id: str | None
+    *,
+    playlist_id: int | None,
+    track_id: int | None,
+    provider: str | None,
+    item_id: str | None,
+    loc_prefix: str = "query",
 ) -> None:
-    """D2 selector XOR: exactly one form, else the standard 422."""
+    """D2 selector XOR: exactly one form, else the standard 422.
+
+    `loc_prefix` labels the offending field's location: "query" for the GET
+    route, "body" where the POST play route reuses this check on body fields.
+    """
     if (provider is None) != (item_id is None):
         raise RequestValidationError(
             [
                 {
-                    "loc": ("query", "provider"),
+                    "loc": (loc_prefix, "provider"),
                     "msg": "provider and item_id must be provided together",
                     "type": "value_error",
                 }
@@ -192,7 +201,7 @@ def _check_selector(
         raise RequestValidationError(
             [
                 {
-                    "loc": ("query",),
+                    "loc": (loc_prefix,),
                     "msg": "exactly one selector is required: playlist_id, track_id,"
                     " or provider+item_id",
                     "type": "value_error",
@@ -260,6 +269,7 @@ async def post_playback_plan_play(request: Request, body: PlayRequest) -> PlayPl
         track_id=body.track_id,
         provider=body.provider,
         item_id=body.item_id,
+        loc_prefix="body",
     )
     plan, queue = await start_playback(
         _db(request), request.app.state.ma, _user(request), _body_selector(body), body.player_id

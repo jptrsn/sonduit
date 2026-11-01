@@ -105,7 +105,8 @@ def _item_from_raw(raw: dict, provider: str, item_id: str, base_url: str) -> dic
     duration, artwork_url}`, `track: null`). Every field is defensive
     against MA's loose shape (empty-name items included): a missing or
     wrongly-typed value reads as null, never a 500. Artwork resolves
-    through the shared `normalize.artwork_url` (invariant 16).
+    through the shared `normalize.artwork_url` resolver (invariant 8 keeps
+    MA normalization in the seam).
     """
     name = raw.get("name")
     title = name if isinstance(name, str) and name else None
@@ -124,7 +125,7 @@ def _item_from_raw(raw: dict, provider: str, item_id: str, base_url: str) -> dic
         "artwork_url": normalize.artwork_url(raw, base_url),
         "next_hint": None,  # single item == last entry (D3)
         "title": title,
-        "artist": normalize._artist_str(raw),
+        "artist": normalize.artist_str(raw),
         "album": album_out,
         "uri": compose_uri(provider, item_id),
         "queue_item_id": None,

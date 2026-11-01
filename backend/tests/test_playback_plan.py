@@ -255,7 +255,7 @@ async def test_unindexed_selector_projects_with_exactly_one_ma_call(db):
     assert item["album"] == "Random Access Memories"
     assert item["duration"] == 369
     # Fixture reality: the track has no images of its own, so the resolver
-    # (normalize.artwork_url, invariant 16) falls back to the album image's
+    # (normalize.artwork_url — the shared resolver, invariant 8) falls back to the album image's
     # injected imageproxy id.
     assert item["artwork_url"] == f"{BASE}/imageproxy/{PROXY_ALBUM}"
     # Exactly one music/item_by_uri and nothing else on this path.

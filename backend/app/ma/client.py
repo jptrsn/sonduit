@@ -73,7 +73,8 @@ class MusicAssistantClient:
 
     @property
     def base_url(self) -> str:
-        """The configured MA base URL (artwork resolution — invariant 16)."""
+        """The configured MA base URL (for the shared normalize.artwork_url
+        resolver — invariant 8)."""
         return self._config.base_url
 
     async def _command(self, command: str, args: dict[str, Any]) -> Any:

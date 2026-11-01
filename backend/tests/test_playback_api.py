@@ -342,6 +342,68 @@ def test_play_playlist_single_play_media_call_and_enriched_readback(ma_client):
     assert body["queue"] == {"queue_id": KITCHEN, "state": "playing", "current_index": 0}
 
 
+def test_play_track_id_pin_single_play_media_call_and_enriched_readback(ma_client):
+    """Criterion 6 (unit-02), track_id form: exactly one `play_media` carrying
+    the pinned track's URI, `option: "replace"`, and no `music/item_by_uri`
+    (the indexed pin needs no enrichment); one enriched item (qi-1, next_hint
+    null — single item == last entry) over a playing queue."""
+    client, mock = ma_client
+    pid = _seed_playlist(client)
+    track_id = _track_ids(client, pid)[1]
+    response = client.post(
+        "/api/playback-plan/play", json={"player_id": KITCHEN, "track_id": track_id}
+    )
+    assert response.status_code == 200
+    body = response.json()
+
+    assert _args_for(mock, "player_queues/play_media") == [
+        {"queue_id": KITCHEN, "media": ["local://track/k1"], "option": "replace"}
+    ]  # EXACTLY one, the pinned URI verbatim (D6)
+    assert _commands(mock) == [
+        "players/all",
+        "player_queues/play_media",
+        "player_queues/get_active_queue",
+        "player_queues/items",
+    ]  # the pre-check + play + readback, no item_by_uri (invariant 18)
+    assert body["selector"] == "track_id"
+    (item,) = body["items"]  # exactly one item
+    assert item["provider_item_id"] == "k1"
+    assert item["queue_item_id"] == "qi-1"
+    assert item["next_hint"] is None  # single item == last entry (D3)
+    assert body["queue"] == {"queue_id": KITCHEN, "state": "playing", "current_index": 0}
+
+
+def test_play_unindexed_provider_item_id_single_play_media_call(ma_client):
+    """Criterion 6 (unit-02), un-indexed form: exactly one `play_media` with
+    the composed URI plus the one `music/item_by_uri` enrichment call (the
+    plan builder's, D2/D6); the item is un-indexed (`track` null) yet still
+    queue-enriched to qi-1 with `next_hint` null."""
+    client, mock = ma_client
+    response = client.post(
+        "/api/playback-plan/play",
+        json={"player_id": KITCHEN, "provider": SPOTIFY, "item_id": "T1"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+
+    assert _args_for(mock, "player_queues/play_media") == [
+        {"queue_id": KITCHEN, "media": [f"{SPOTIFY}://track/T1"], "option": "replace"}
+    ]  # EXACTLY one, composed URI verbatim (D2/D6)
+    assert _commands(mock) == [
+        "players/all",
+        "music/item_by_uri",
+        "player_queues/play_media",
+        "player_queues/get_active_queue",
+        "player_queues/items",
+    ]  # the enrichment is the builder's single call, nothing else
+    assert body["selector"] == "provider_item_id"
+    (item,) = body["items"]
+    assert item["track"] is None  # un-indexed candidate (D6)
+    assert item["queue_item_id"] == "qi-1"
+    assert item["next_hint"] is None  # single item == last entry (D3)
+    assert body["queue"] == {"queue_id": KITCHEN, "state": "playing", "current_index": 0}
+
+
 def test_play_body_selector_xor_422s(ma_client):
     """D6: the play body carries the same selector XOR (422 before any MA call)."""
     client, mock = ma_client
