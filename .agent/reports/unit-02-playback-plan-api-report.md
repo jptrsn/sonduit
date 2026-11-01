@@ -180,3 +180,138 @@ DEVIATIONS:
   dependencies; no new MA-error handler (fact 12).
 
 commit pending orchestrator
+
+## Step 3 — POST /playback-plan/play + readback
+
+Files created/modified (exactly the ownership list):
+
+- `backend/app/playback/session.py` (new) — `PlayerNotFound(LookupError)`
+  (existence-only pre-check, detail `f"player {player_id} not found"`; no
+  availability 422 — U1: availability is UI-only); `start_playback(db, ma,
+  user_id, selector, player_id)` (docstring: the internal seam intent 7 must
+  reuse) — selector key-set validation (exactly one of `{playlist_id}` /
+  `{track_id}` / `{provider, item_id}`, else `ValueError`, before any MA
+  call), player pre-check via `list_players`, the SAME `build_plan` (None →
+  the existing `TrackNotFound`, before any queue command), exactly ONE
+  `queue_play_media(player_id, uris, "replace")` (option fixed, no option
+  param — D6), readback `get_active_queue` + `queue_items(player_id, 500)`,
+  in-place enrichment (item `queue_item_id`; `next_hint.queue_item_id` from
+  the *next* raw item, D3; past-the-cap → None), returns
+  `(plan, {queue_id, state, current_index})`; snap None (defensive) → idle
+  dict, items unenriched; `queue_snapshot(ma, player_id)` — pre-checked,
+  D6-subset dict (current_item 5 fields, next_item 3, elapsed_time), None →
+  idle/null shape. Zero writes (invariant 2).
+- `backend/app/playback/__init__.py` — exports `PlayerNotFound`,
+  `queue_snapshot`, `start_playback` alongside `Plan`/`build_plan`.
+- `backend/app/api/playback.py` — S1 type fix `PlanItem.queue_item_id:
+  str | None` (MA queue ids are strings, "qi-1..n"); `PlayRequest`
+  (player_id + selector XOR fields, validated by the shared
+  `_check_selector` → standard 422); play-side response models
+  (`PlayNextHint`/`PlayPlanItem` subclassed so the GET route's plan-only
+  `next_hint` keeps its exact 3-key shape), `QueueStateOut`, `PlayPlanOut`,
+  `QueueCurrentItem`/`QueueNextItem`/`QueueOut` (D6 subsets); routes `POST
+  /playback-plan/play` (delegates to `start_playback`) and `GET
+  /players/{player_id}/queue` (delegates to `queue_snapshot`);
+  `register_playback_error_handlers` gains the **specific** `PlayerNotFound`
+  class → 404 `{"error": {"type": "player_not_found", "detail": ...}}`
+  (invariant 23). MA errors ride the existing 502/503 handlers — nothing
+  added (fact 12). `GET /players` and the cmd route left to step 4.
+- `backend/tests/test_playback_api.py` — 9 new tests (below).
+- `backend/tests/test_playback_plan.py` — 2 session-level tests.
+
+OBSERVED — actions taken and results seen:
+
+- `uv run pytest -q tests/test_playback_plan.py tests/test_playback_api.py`
+  → `40 passed` (29 from steps 1–2 + 11 new). Specific behaviours seen:
+  - Criterion 6 `test_play_playlist_single_play_media_call_and_enriched_readback`:
+    play of a seeded 3-item static playlist on KITCHEN → 200; the mock log
+    contains EXACTLY ONE `player_queues/play_media` with args
+    `{"queue_id": KITCHEN, "media": ["local://track/k0", "local://track/k1",
+    "local://track/k2"], "option": "replace"}` (exact dict equality);
+    response items carry `["qi-1", "qi-2", "qi-3"]`; item 1's
+    `next_hint.queue_item_id == "qi-2"`, item 2's `"qi-3"`, last item's
+    `next_hint is None`; `queue == {"queue_id": KITCHEN, "state": "playing",
+    "current_index": 0}`.
+  - Criterion 3 `test_queue_get_never_played_then_after_play`: queue GET
+    before any play → `state "idle"`, `current_index None`,
+    `current_item/next_item None` (exact 6-key set); after play → `state
+    "playing"`, `current_item.queue_item_id == "qi-1"`, uri
+    `local://track/k0`, current_item exactly the 5 D6 fields, next_item the
+    3, `next_item.queue_item_id == "qi-2"`.
+  - `test_play_unknown_player_404_player_not_found` /
+    `test_queue_get_unknown_player_404_player_not_found`: both routes →
+    404 exact body `{"error": {"type": "player_not_found", "detail":
+    "player ghost-speaker not found"}}`; play also pins zero
+    `play_media` calls (pre-check precedes the queue command). The queue-GET
+    case is load-bearing: MockMA answers JSON null for an unregistered
+    player, so only the pre-check turns it into the 404.
+  - `test_play_unknown_track_404_with_zero_play_media`: unknown track_id →
+    404 `track_not_found` (detail `track 999999 not found`) AND
+    `play_media` log empty (plan built before the queue call).
+  - `test_play_501_items_readback_clamped_at_500` (fact 11): 501 items in
+    ONE `POST /playlists/{id}/items`; play → 200; every
+    `player_queues/items` arg has `limit == 500`; play_media media list has
+    501 URIs; response 501 items, first 500 = `qi-1..qi-500`, item 501's
+    `queue_item_id is None`.
+  - `test_play_empty_playlist_200_empty_items`: 0-item playlist → 200,
+    `items == []`, queue `playing/0`, play_media args exactly
+    `{"queue_id": KITCHEN, "media": [], "option": "replace"}` (mock
+    null-result path, no exception).
+  - `test_queue_get_ma_500_answers_502_ma_error`: `mock.fail="http500"` →
+    queue GET 502 `ma_error` via the existing handler (fact 12).
+  - `test_play_body_selector_xor_422s`: no-selector / two-forms / half-pair
+    bodies → 422 with `mock.requests == []`.
+  - Session-level: `test_start_playback_rejects_invalid_selector_shapes`
+    (ValueError for `{}`, two forms, half pair — zero MA calls);
+    `test_start_playback_writes_nothing` (tracks/playlist_items/
+    user_ratings byte-identical across a play — invariant 2, D8.7).
+- Full suite: `uv run pytest -q` → `605 passed, 3 skipped, 1 warning in
+  35.19s` (was 594 + 3 skipped; +11 here).
+- `uv run ruff check .` → `All checks passed!`
+- `uv run ruff format --check .` → `75 files already formatted`
+
+NOT VERIFIED:
+
+- Container checks (docker build / compose up): none required (no
+  Dockerfile change) — manual (human) per the tests-only device policy.
+- Live-MA queue behaviour: the readback shapes are asserted against MockMA
+  (D7), whose queue serialization was verified against MA 2.10.6 in unit 01
+  (docstring citations in `tests/ma_fixtures.py`).
+
+ASSUMPTIONS:
+
+- Selector validation is key-set equality against the three forms
+  (`{"playlist_id"}` / `{"track_id"}` / `{"provider", "item_id"}`), checked
+  FIRST — before the player pre-check — so a malformed dict from intent 7
+  fails fast with zero MA calls (the brief's flow numbers the pre-check (1)
+  as the first MA-touching step; both orders satisfy the criteria, this is
+  the minimal-MA reading).
+- `start_playback` calls both readback commands (get_active_queue then
+  queue_items) as the contract flow states, but skips enrichment on the
+  defensive snap-None path (items keep null ids — contract step (6)).
+- `next_hint["queue_item_id"]` is set to the *next* raw item's id when it
+  exists, else `None` (the 500-cap boundary case at plan index 499 keeps a
+  next_hint with null id — contract's "when it exists").
+- Play-route models are subclasses (`PlayPlanItem`/`PlayNextHint`) rather
+  than a shared `NextHint` + new field: the step-1/2 GET tests assert exact
+  `next_hint ==` 3-key dict equality for plan-only responses, so
+  `queue_item_id` may only appear on queue-bound responses (D3).
+- `PlayRequest` XOR reuses `_check_selector` (raises
+  `RequestValidationError` → standard 422), matching the GET route's
+  existing pattern rather than a model_validator (unit-spec wording) — the
+  brief mandates "reuse the _check_selector helper"; observable status is
+  identical (422).
+- The queue GET for a never-played *known* player gets the mock's idle
+  document (`elapsed_time 0.0`), so the defensive idle dict (elapsed_time
+  None) is exercised only by unit-01's client-level None mapping — asserted
+  here for the never-played shape via the real mock path.
+
+DEVIATIONS:
+
+- None. `app/ma/` untouched (client already had every method used);
+  `main.py` untouched (router/handler already wired by step 1); the S1
+  `queue_item_id` type fix (`int | None` → `str | None`) was directed by
+  this brief. No new dependencies, no schema change, no cmd/players routes
+  (step 4's).
+
+commit pending orchestrator

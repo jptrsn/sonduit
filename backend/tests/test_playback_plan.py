@@ -1,11 +1,13 @@
-"""Playback plan builder, DB level (unit-02 steps 1-2, criteria 1-5).
+"""Playback plan builder + session seam, DB level (unit-02, criteria 1-6).
 
 Exercises `app.playback.build_plan` directly on the temp-file `db` fixture:
 stored-position order, the uri/next_hint composition, the frozen PlanItem
 field set, smart membership equality against `get_items` (the frozen
 compiler — no rule logic duplicated here), owner scoping, the track_id pin,
 the un-indexed (provider, item_id) selector (one `music/item_by_uri` call,
-criterion 4), and the zero-write invariant (invariant 2) asserted at the DB.
+criterion 4), the zero-write invariant (invariant 2) asserted at the DB, and
+step 3's `start_playback` seam (selector ValueError shapes; play indexes
+nothing — invariant 2/D8.7).
 """
 
 import httpx
@@ -21,9 +23,9 @@ from app.db import (
 )
 from app.ma.client import MusicAssistantClient
 from app.ma.config import MAConfig
-from app.playback import build_plan
+from app.playback import build_plan, start_playback
 from app.playback.plan import CandidateNotFound, compose_uri
-from tests.ma_fixtures import BASE, PROXY_ALBUM, SPOTIFY, TOKEN, MockMA
+from tests.ma_fixtures import BASE, KITCHEN, PROXY_ALBUM, SPOTIFY, TOKEN, MockMA
 
 PLAN_ITEM_KEYS = {
     "track",
@@ -333,3 +335,42 @@ async def test_unindexed_plan_writes_nothing(db):
     }
     assert after == before  # byte-identical seeded rows
     assert (await db.query("SELECT COUNT(*) AS n FROM tracks"))[0]["n"] == count_before
+
+
+# ------------------------------------------------- session seam (step 3, D6)
+
+
+async def test_start_playback_rejects_invalid_selector_shapes(db):
+    """Frozen contract: the selector dict is exactly one form, else ValueError
+    — refused before any MA call (intent 7's reuse contract, D6)."""
+    mock = MockMA()
+    ma = mock.client()
+    with pytest.raises(ValueError, match="selector"):
+        await start_playback(db, ma, "test-user", {}, KITCHEN)
+    with pytest.raises(ValueError, match="selector"):
+        await start_playback(db, ma, "test-user", {"playlist_id": 1, "track_id": 2}, KITCHEN)
+    with pytest.raises(ValueError, match="selector"):
+        await start_playback(db, ma, "test-user", {"provider": "local"}, KITCHEN)
+    assert _ma_calls(mock) == []
+
+
+async def test_start_playback_writes_nothing(db):
+    """Invariant 2 at the play seam: start_playback indexes NOTHING (tracked
+    plays index via the telemetry (c)-trigger, never inline — D8.7)."""
+    meta = await _seed_static(db)
+    before = {
+        table: await _snapshot(db, table) for table in ("tracks", "playlist_items", "user_ratings")
+    }
+
+    plan, queue = await start_playback(
+        db, MockMA().client(), "test-user", {"playlist_id": meta["id"]}, KITCHEN
+    )
+    assert [i["queue_item_id"] for i in plan.items] == ["qi-1", "qi-2", "qi-3"]
+    assert plan.items[0]["next_hint"]["queue_item_id"] == "qi-2"
+    assert plan.items[-1]["next_hint"] is None
+    assert queue == {"queue_id": KITCHEN, "state": "playing", "current_index": 0}
+
+    after = {
+        table: await _snapshot(db, table) for table in ("tracks", "playlist_items", "user_ratings")
+    }
+    assert after == before
