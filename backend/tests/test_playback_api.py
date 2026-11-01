@@ -408,11 +408,16 @@ def test_play_body_selector_xor_422s(ma_client):
     """D6: the play body carries the same selector XOR (422 before any MA call)."""
     client, mock = ma_client
     base = {"player_id": KITCHEN}
-    assert client.post("/api/playback-plan/play", json=base).status_code == 422
+    none = client.post("/api/playback-plan/play", json=base)
+    assert none.status_code == 422
+    # F4 (review round 2 N1): the detail locs pin the body, not the query.
+    assert any(err["loc"] == ["body"] for err in none.json()["detail"])
     two = {**base, "playlist_id": 1, "track_id": 2}
     assert client.post("/api/playback-plan/play", json=two).status_code == 422
     half = {**base, "provider": "local"}
-    assert client.post("/api/playback-plan/play", json=half).status_code == 422
+    half_response = client.post("/api/playback-plan/play", json=half)
+    assert half_response.status_code == 422
+    assert any(err["loc"] == ["body", "provider"] for err in half_response.json()["detail"])
     assert mock.requests == []
 
 

@@ -574,3 +574,25 @@ tests/test_playback_api.py tests/test_ma_queue_client.py` → `74 passed, 1
 warning in 0.82s`; `uv run pytest -q` → `625 passed, 3 skipped, 1 warning in
 35.57s`; `uv run ruff check .` → `All checks passed!`; `uv run ruff format
 --check .` → `75 files already formatted`.
+
+## Review round 2 — dispositions
+
+| Finding | Sev | Disposition | Disposition notes |
+|---|---|---|---|
+| N1 | nit | ACCEPT | loc pins added to the POST 422 test |
+
+N1: `test_play_body_selector_xor_422s` now asserts the validation detail
+carries the F4 body-pinned locs — the half-pair case asserts an entry with
+`err["loc"] == ["body", "provider"]` and the no-selector case an entry with
+`err["loc"] == ["body"]` (lists, per the JSON the client sees; tuples in
+`errors()` before serialization). Locs observed directly from
+`_check_selector(loc_prefix="body", …)` as a negative control, so the
+assertions fail if the prefix ever regresses to `"query"`. Comment in the
+test cites "review round 2 N1".
+
+VERDICT round 2: APPROVE.
+
+GATES re-run tails (this run): `uv run pytest -q tests/test_playback_api.py`
+→ `44 passed, 1 warning in 0.76s`; `uv run pytest -q` → `625 passed, 3
+skipped, 1 warning in 35.40s`; `uv run ruff check .` → `All checks passed!`;
+`uv run ruff format --check .` → `75 files already formatted`.
