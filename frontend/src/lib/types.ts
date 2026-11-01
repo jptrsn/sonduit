@@ -1,7 +1,8 @@
 // The frozen backend shapes as TS types (D4 = D7 item shape minus
 // `position`; browse/search/provider/catalog shapes mirror
 // backend/app/ma/models.py, app/api/ma.py, app/api/providers.py,
-// app/api/playlists.py and app/playlists/rules.py — do not drift).
+// app/api/playlists.py and app/playlists/rules.py; playback shapes mirror
+// app/api/playback.py — do not drift).
 
 export interface PlaylistOut {
   id: number
@@ -161,3 +162,70 @@ export interface ProviderConfigStatus {
   enabled: boolean
   updated_at: string
 }
+
+/** GET /api/players entry (mirror of app/api/playback.py PlayerOut, the
+ * fixed four-field subset of app/ma/models.py PlayerInfo — `powered` is
+ * nullable in both). */
+export interface PlayerInfo {
+  player_id: string
+  name: string
+  available: boolean
+  powered: boolean | null
+}
+
+/** `queue` of the POST /playback-plan/play response (QueueStateOut). */
+export interface PlaybackQueueSnapshot {
+  queue_id: string
+  state: string
+  current_index: number | null
+}
+
+/** POST /playback-plan/play `playlist` field (PlaylistMetaOut). */
+export interface PlaylistMetaOut {
+  id: number
+  name: string
+  is_smart: boolean
+}
+
+/** Play-plan item `next_hint` (queue-bound PlayNextHint: the D3 trio plus
+ * `queue_item_id` from the readback). */
+export interface PlayNextHint {
+  provider: string
+  provider_item_id: string
+  uri: string
+  queue_item_id: string | null
+}
+
+/** POST /playback-plan/play item (mirror of app/api/playback.py
+ * PlayPlanItem — the frozen U2 field set; `stream_url` is always null
+ * (D1/D3), `track` is the row object or null (un-indexed). */
+export interface PlayPlanItem {
+  track: Record<string, unknown> | null
+  provider: string
+  provider_item_id: string
+  stream_url: string | null
+  duration: number | null
+  artwork_url: string | null
+  next_hint: PlayNextHint | null
+  title: string | null
+  artist: string | null
+  album: string | null
+  uri: string
+  queue_item_id: string | null
+}
+
+/** POST /api/playback-plan/play response (PlayPlanOut): the plan shape +
+ * the queue snapshot (D6). */
+export interface PlayResponseBody {
+  selector: string
+  playlist: PlaylistMetaOut | null
+  generated_at: string
+  items: PlayPlanItem[]
+  queue: PlaybackQueueSnapshot
+}
+
+/** The D2 selector XOR forms for POST /playback-plan/play (exactly one). */
+export type PlaybackSelector =
+  | { playlist_id: number }
+  | { track_id: number }
+  | { provider: string; item_id: string }

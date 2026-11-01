@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stubFetch } from '../test/fetch-stub'
 import { grammar422, kind400, ma502, ma503, playlist404, playlistsList } from '../test/fixtures'
-import { ApiError, ValidationErrors, apiFetch, apiUrl, deriveApiBase } from './api'
-import type { PlaylistOut } from './types'
+import {
+  ApiError,
+  ValidationErrors,
+  apiFetch,
+  apiUrl,
+  deriveApiBase,
+  listPlayers,
+  playOn,
+} from './api'
+import type { PlayResponseBody, PlayerInfo, PlaylistOut } from './types'
 
 const IDENTITY_HEADERS = [
   'x-remote-user-id',
@@ -10,6 +18,62 @@ const IDENTITY_HEADERS = [
   'x-remote-user-display-name',
   'authorization',
 ]
+
+// U4 fixtures (inline per the step brief — the shared fixtures file is
+// untouched): captured GET /players and POST play bodies, typed against the
+// mirrored U2 shapes so tsc pins the fixture against the mirror itself.
+const PLAYERS_FIXTURE: PlayerInfo[] = [
+  { player_id: 'kitchen-speaker', name: 'Kitchen Speaker', available: true, powered: true },
+  { player_id: 'bedroom-speaker', name: 'Bedroom Speaker', available: false, powered: false },
+]
+
+const PLAY_BODY_FIXTURE: PlayResponseBody = {
+  selector: 'track_id=7',
+  playlist: null,
+  generated_at: '2026-10-31T10:15:00Z',
+  items: [
+    {
+      track: { id: 7, provider: 'spotify--s', provider_item_id: 'trk-7', title: 'Song' },
+      provider: 'spotify--s',
+      provider_item_id: 'trk-7',
+      stream_url: null,
+      duration: 213,
+      artwork_url: 'https://ma.test/artwork/trk-7',
+      next_hint: {
+        provider: 'spotify--s',
+        provider_item_id: 'trk-8',
+        uri: 'spotify://track/trk-8',
+        queue_item_id: 'qi-2',
+      },
+      title: 'Song',
+      artist: 'Artist',
+      album: 'Album',
+      uri: 'spotify://track/trk-7',
+      queue_item_id: 'qi-1',
+    },
+    {
+      track: null,
+      provider: 'local--1',
+      provider_item_id: 'trk-8',
+      stream_url: null,
+      duration: null,
+      artwork_url: null,
+      next_hint: null,
+      title: null,
+      artist: null,
+      album: null,
+      uri: 'local://track/trk-8',
+      queue_item_id: 'qi-2',
+    },
+  ],
+  queue: { queue_id: 'kitchen-speaker', state: 'playing', current_index: 0 },
+}
+
+function respondPlaybackShape(url: string): { status: number; body: unknown } {
+  return url.endsWith('/playback-plan/play')
+    ? { status: 200, body: PLAY_BODY_FIXTURE }
+    : { status: 200, body: PLAYERS_FIXTURE }
+}
 
 function setPathname(pathname: string) {
   window.history.pushState(null, '', pathname)
@@ -146,5 +210,115 @@ describe('apiFetch happy path (criterion 5)', () => {
       created_at: '2026-10-27T14:13:37.261359Z',
       updated_at: '2026-10-27T14:13:37.261359Z',
     })
+  })
+})
+
+// U4 (unit 04, frozen D6 contract): URL/method/body capture for the two
+// new call shapes across the bare, prefixed and deep pathnames.
+describe('listPlayers/playOn request capture (U4)', () => {
+  it('GETs /players under the bare, prefixed and deep pathnames', async () => {
+    const { calls } = stubFetch(respondPlaybackShape)
+
+    setPathname('/')
+    await listPlayers()
+    setPathname('/api/sonduit/')
+    await listPlayers()
+    setPathname('/a/b/c')
+    await listPlayers()
+
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/players',
+      '/api/sonduit/api/players',
+      '/a/b/c/api/players',
+    ])
+    for (const call of calls) {
+      expect(call.init.method ?? 'GET').toBe('GET')
+    }
+  })
+
+  it('POSTs each selector form verbatim (player_id + exactly one form)', async () => {
+    const { calls } = stubFetch(respondPlaybackShape)
+
+    setPathname('/')
+    await playOn({ playlist_id: 3 }, 'kitchen-speaker')
+    setPathname('/api/sonduit/')
+    await playOn({ track_id: 7 }, 'kitchen-speaker')
+    setPathname('/a/b/c')
+    await playOn({ provider: 'spotify--s', item_id: 'trk-7' }, 'kitchen-speaker')
+
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/playback-plan/play',
+      '/api/sonduit/api/playback-plan/play',
+      '/a/b/c/api/playback-plan/play',
+    ])
+    for (const call of calls) {
+      expect(call.init.method).toBe('POST')
+      const headers = new Headers((call.init.headers as HeadersInit | undefined) ?? {})
+      expect(headers.get('content-type')).toBe('application/json')
+    }
+    // Verbatim captured bodies (D6: the player plus exactly one selector form).
+    expect(calls[0]?.init.body).toBe('{"player_id":"kitchen-speaker","playlist_id":3}')
+    expect(calls[1]?.init.body).toBe('{"player_id":"kitchen-speaker","track_id":7}')
+    expect(calls[2]?.init.body).toBe(
+      '{"player_id":"kitchen-speaker","provider":"spotify--s","item_id":"trk-7"}',
+    )
+  })
+})
+
+// Invariant 25 pin (criterion 5), extended: the two new call shapes (GET
+// and POST) across the three pathnames never set an identity header.
+const U4_CALL_SHAPES = [
+  { label: 'listPlayers (GET)', run: () => listPlayers() },
+  { label: 'playOn (POST)', run: () => playOn({ track_id: 7 }, 'kitchen-speaker') },
+]
+
+describe('listPlayers/playOn headers (invariant 25 matrix extension)', () => {
+  for (const pathname of ['/', '/api/sonduit/', '/a/b/c/']) {
+    for (const shape of U4_CALL_SHAPES) {
+      it(`never sets an identity header: ${shape.label} under ${pathname}`, async () => {
+        const { calls } = stubFetch(respondPlaybackShape)
+        setPathname(pathname)
+        await shape.run()
+        // Harness sanity: the negative below only means something if the
+        // call was actually captured.
+        expect(calls).toHaveLength(1)
+        const headers = new Headers(
+          (calls[0]?.init.headers as HeadersInit | undefined) ?? {},
+        )
+        for (const identity of IDENTITY_HEADERS) {
+          expect(headers.has(identity), `${calls[0]?.url} set ${identity}`).toBe(false)
+        }
+      })
+    }
+  }
+})
+
+describe('listPlayers/playOn payload shapes (frozen U2 contract)', () => {
+  it('round-trips a captured GET /players body as PlayerInfo[] field-for-field', async () => {
+    stubFetch(() => ({ status: 200, body: PLAYERS_FIXTURE }))
+    const players = await listPlayers()
+    expect(players).toEqual(PLAYERS_FIXTURE)
+    expect(players[0]).toEqual({
+      player_id: 'kitchen-speaker',
+      name: 'Kitchen Speaker',
+      available: true,
+      powered: true,
+    })
+    expect(players[1]).toEqual({
+      player_id: 'bedroom-speaker',
+      name: 'Bedroom Speaker',
+      available: false,
+      powered: false,
+    })
+  })
+
+  it('round-trips a captured POST play body as PlayResponseBody field-for-field', async () => {
+    stubFetch(() => ({ status: 200, body: PLAY_BODY_FIXTURE }))
+    const body = await playOn({ track_id: 7 }, 'kitchen-speaker')
+    expect(body).toEqual(PLAY_BODY_FIXTURE)
+    // The plan seam's frozen nulls and the queue subset, pinned explicitly.
+    expect(body.items[0]?.stream_url).toBeNull()
+    expect(body.items[1]).toMatchObject({ track: null, next_hint: null })
+    expect(body.queue).toEqual({ queue_id: 'kitchen-speaker', state: 'playing', current_index: 0 })
   })
 })
