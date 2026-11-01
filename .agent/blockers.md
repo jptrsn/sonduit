@@ -56,3 +56,14 @@ Format for new entries (append at the bottom, keep numbers):
   resolved, via a queue, per request). Do not re-report the missing
   per-item stream-URL command as new in reviews; do not "fix" it by
   reintroducing a per-item stream-URL assumption (invariant 18).
+
+### B2 disposition execution note (2026-10-31, U2 merge — pipeline)
+- Executed as directed: intent-5 U2 (PR #20, merged to main as fae41d6) ships
+  the queue-based playback — `POST /api/playback-plan/play` → one
+  `player_queues/play_media` (`option: "replace"`) + queue readback
+  (`app/playback/session.start_playback`, the seam intent 7 reuses); the
+  plan's `stream_url` is type-`None` (MA never exposes the session URL —
+  fact 5), previews stay the lazily-resolved 60 s route. No per-item
+  full-track stream-URL assumption was reintroduced anywhere (invariant 18
+  held under review). Status stays **open**: the limitation is upstream in
+  MA 2.10.x; U4/U5 ship the UI over the same seam.
