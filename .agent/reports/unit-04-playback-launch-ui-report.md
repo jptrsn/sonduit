@@ -1,5 +1,94 @@
 # Phase report — unit-04-playback-launch-ui
 
+UNIT 04 (playback-launch-ui): COMPLETE
+
+## GO/NO-GO CHECK
+
+- What it was: D5's launch half on the REAL stack — "Play on…" from a row
+  and a playlist header must put the mock's queue into "playing" with the
+  right track, with the picker's enabled/disabled matrix observable.
+- Did you run it: YES — `frontend/e2e/playback-launch.spec.ts` (4 tests ×
+  both Ingress shapes) against uvicorn + mock MA, `workers: 1`.
+- What you observed: header journey — seeded static playlist (first track
+  Midnight City `f-1`) → header "Play on…" → picker lists Kitchen ENABLED
+  and Bedroom `aria-disabled="true"` + "unavailable" → click Kitchen →
+  EXACTLY ONE POST with body verbatim
+  `{"player_id":"kitchen-speaker","playlist_id":<id>}` → 200 → Snackbar
+  `Playing on “Kitchen Speaker”` → dialog gone → queue GET (same page
+  context) shows state "playing" with current_item
+  `local--1://track/f-1` title "Midnight City" (the D7 "play playlist X on
+  Kitchen → shows track 1" device, observed on the mock, not the Snackbar).
+  Context-menu journey: right-click shows the TWO frozen D6 actions plus
+  "Play on…" → single POST `{"player_id":"kitchen-speaker","track_id":<id>}`
+  → queue current_item = that track's URI. The placeholder-absent
+  negative control (`Scaffold shell` count 0) guards every navigation.
+
+## Completion-criteria mapping
+
+1. Three actions (two D6 originals verbatim + "Play on…") on Library,
+   Browse-track, Search-track, static AND smart item rows —
+   `TrackContextMenu.test.tsx` (menuitem count exactly three; frozen
+   labels asserted) + `PlaylistView.test.tsx` (smart rows) + e2e (menu
+   items visible).
+2. Picker: GET /players once per open (reopen → second GET); Bedroom
+   disabled/unpressable (aria-disabled pinned + `select()` re-enforces
+   `available` — synthetic clicks bypass ButtonBase's pointer-events
+   guard); Kitchen → exactly ONE POST per selector form incl. double-click
+   (inFlight ref) — `PlayerPickerDialog.test.tsx` + e2e.
+3. Header "Play on…" static AND smart, body `{playlist_id, player_id}` —
+   `PlaylistView.test.tsx` + e2e (both shapes).
+4. Errors surface `detail`, dialog stays open (player_not_found 404,
+   ma_error 502, list-load 502) — `PlayerPickerDialog.test.tsx`.
+5. `api.test.ts`: listPlayers/playOn never set identity/Authorization
+   headers × bare/prefixed/deep × both methods (invariant-25 matrix
+   extended, content-type positively asserted on the same capture path) —
+   `api.test.ts`.
+6. e2e both entry points × both Ingress shapes, enabled/disabled matrix —
+   `playback-launch.spec.ts` (OBSERVED above).
+7. Seven gates — below.
+
+## NOT VERIFIED
+
+- Container checks: none applicable (harness runs uvicorn; no Dockerfile
+  change) — manual (human), tests-only policy.
+- Real MA player behaviour (mock is the sanctioned device; U1 verified its
+  shapes against MA source).
+- The queue GET after play relies on the shared mock (one uvicorn, last
+  write wins) — every queue assertion runs inside its own test immediately
+  after its own play, and each journey plays its own distinct first track.
+
+## DEVIATIONS
+
+- `ItemPayload` gained OPTIONAL `track_id?: number` (U4-only carrier for
+  the menu's track_id selector); the two frozen D6 POST bodies STRIP it
+  (`toWireItem`) — the wire shape stays the seven-field verbatim, pinned
+  by "track_id absent from captured POST bodies" tests.
+- Two existing assertions EXTENDED (documented in Step 2 section, not
+  weakened): the `payloadFromTrackRow` adapter expectation now carries
+  `track_id`; the menu helper asserts exactly THREE items (criterion 1)
+  instead of two.
+- `PlayerPickerDialog` holds its own Snackbar (mounted even when
+  selector null) so the success report outlives the close — the
+  TrackContextMenu pattern.
+
+## GATES (orchestrator's own final verbatim runs)
+
+```
+frontend: npm run test:unit   258 passed (258) [19 files]
+          npm run lint        clean (exit 0)
+          npm run build       ✓ built in 1.35s (chunk-size warning is pre-existing)
+          npm run test:e2e    36 passed (50.2s) — 32 baseline + 4 new
+backend:  uv run pytest -q    660 passed, 3 skipped, 1 warning in 36.10s
+          uv run ruff check . All checks passed!
+          ruff format --check 78 files already formatted
+```
+
+## UNKNOWN
+
+- none
+
+---
+
 ## Step 1 — api client + types
 
 Files (modified/created, this step only):
@@ -241,5 +330,122 @@ All checks passed!
   exact-body assertions re-run green verbatim (the `toWireItem` strip keeps
   the frozen 7-field wire shape even from a track_id-bearing payload —
   newly pinned in both flows).
+
+commit pending orchestrator
+
+## Step 3 — e2e journeys
+
+Files (created, this step only):
+
+- `frontend/e2e/playback-launch.spec.ts` — 4 tests (2 journeys × 2 Ingress
+  shapes), mirroring `context-menu.spec.ts` (SHAPES matrix, `page.request`
+  seeding with STABLE track identities + stamped playlist names, `waitFor`
+  on responses/Snackbar text — no fixed timeouts). Journey 1: seeded static
+  playlist (3 items, first = the Midnight City fixture identity `f-1`) →
+  drawer → header "Play on…" → picker (GET /api/players observed once) →
+  Kitchen row enabled, Bedroom row `aria-disabled="true"` + "unavailable"
+  caption → click Kitchen → exactly ONE POST with the verbatim body
+  `{"player_id":"kitchen-speaker","playlist_id":<id>}` → Snackbar
+  `Playing on “Kitchen Speaker”` → dialog closed → mock-state proof via
+  `page.request` GET `…/api/players/kitchen-speaker/queue`: `state`
+  "playing", `current_item.uri` `local--1://track/f-1`, `current_item.title`
+  "Midnight City" (the D7 "play playlist X on Kitchen → bar shows track 1"
+  observation). Journey 2: seeded Library row (stable `pb-ctx-target-<shape>`
+  identity via the frozen one-POST playlist journey) → right-click → THREE
+  menu items asserted (both D6 originals visible, "Play on…" clicked) →
+  picker → Kitchen → verbatim body `{"player_id":"kitchen-speaker",
+  "track_id":<id>}` → Snackbar → queue `current_item.uri`
+  `local--1://track/pb-ctx-target-<shape>` (unknown-URI mock items carry the
+  URI as their stamped name, so only the URI identifies that track — see
+  ASSUMPTIONS). Queue GET rides the same page context as the play (no
+  identity headers ever — invariant 25; we are the browser/proxy).
+- `.agent/reports/unit-04-playback-launch-ui-report.md` (this file).
+
+No backend changes, no unit-test changes, no new packages. Queue assertions
+happen inside each test immediately after its own play (shared mock, last
+write wins); each journey plays its own distinct first track.
+
+### OBSERVED — verbatim gate tails
+
+`cd frontend && npm run test:unit`:
+```
+ Test Files  19 passed (19)
+      Tests  258 passed (258)
+   Start at  16:13:13
+   Duration  6.87s (transform 777ms, setup 1.69s, collect 9.99s, tests 23.02s, environment 5.49s, prepare 1.07s)
+```
+
+`cd frontend && npm run lint`:
+```
+> sonduit-frontend@1.0.0 lint
+> eslint .
+```
+(exit 0, no diagnostics)
+
+`cd frontend && npm run build`:
+```
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit to this warning via build.chunkSizeWarningLimit.
+✓ built in 1.35s
+```
+
+`cd frontend && npm run test:e2e` (32 baseline + 4 new, 36 total):
+```
+  ✓  1 [chromium] › e2e/playback-launch.spec.ts:167:5 › Ingress shape: bare — playback launch › playlist header "Play on…" → picker (Kitchen enabled, Bedroom disabled) → Kitchen → Snackbar → queue shows the first seeded track (1.1s)
+  ✓  2 [chromium] › e2e/playback-launch.spec.ts:211:5 › Ingress shape: bare — playback launch › Library row right-click → "Play on…" → Kitchen → Snackbar → queue shows that track (1.0s)
+  ✓  3 [chromium] › e2e/playback-launch.spec.ts:167:5 › Ingress shape: prefixed — playback launch › playlist header "Play on…" → picker (Kitchen enabled, Bedroom disabled) → Kitchen → Snackbar → queue shows the first seeded track (840ms)
+  ✓  4 [chromium] › e2e/playback-launch.spec.ts:211:5 › Ingress shape: prefixed — playback launch › Library row right-click → "Play on…" → Kitchen → Snackbar → queue shows that track (1.0s)
+  ...
+  36 passed (51.1s)
+```
+(`...` elides only the 32 unchanged baseline lines; the filtered first run
+`npx playwright test playback-launch` was `4 passed (10.0s)`.)
+
+`cd backend && uv run pytest -q`:
+```
+660 passed, 3 skipped, 1 warning in 36.69s
+```
+
+`cd backend && uv run ruff check .`:
+```
+All checks passed!
+```
+
+`cd backend && uv run ruff format --check .`:
+```
+78 files already formatted
+```
+
+### ASSUMPTIONS
+
+- "the POST reached the real backend" is pinned as observed mock state:
+  the queue GET answers from the single shared mock MA behind the real
+  uvicorn (same process the play POST went through), so `state: "playing"`
+  + `current_item` identify the server-side effect, not a client echo.
+- Journey 2's queue assertion checks `current_item.uri` only (no title): the
+  seeded `pb-ctx-target-*` URI is not in the mock's `_TRACKS_BY_URI`, and
+  the mock stamps unknown-URI items with `name = uri` — the URI uniquely
+  identifies the track; asserting the URI-as-title would restate the mock's
+  fallback. Journey 1 asserts the title ("Midnight City") because `f-1` IS
+  a mock fixture track (`local--1://track/f-1`).
+- First seeded track = the Midnight City browse-fixture identity (`f-1`,
+  provider `local--1`): already in the catalog via library.spec /
+  context-menu.spec, so dedup keeps the catalog bounded (invariant 28);
+  other new identities are `pb-header-<shape>-{2,3}` and
+  `pb-ctx-target-<shape>` (4 stable rows total, per shape stable across
+  runs). library.spec DERIVES its "N of M" total from GET /api/tracks
+  (`>= 255` floor), so the extra stable rows cannot break it — observed:
+  full suite green.
+- Play POST success status taken as 200 (the route's default; observed in
+  the response assertion).
+- The `f-1` track's DB title is whatever the first seeder wrote (dedup);
+  the queue title asserted comes from the MOCK fixture, so DB title drift
+  cannot flake this spec.
+
+### DEVIATIONS
+
+- None. No existing spec was touched; the 32 baseline e2e tests re-ran
+  green verbatim.
 
 commit pending orchestrator
