@@ -13,6 +13,8 @@ from starlette.staticfiles import StaticFiles
 from app.api.health import router as health_router
 from app.api.ma import register_ma_error_handlers
 from app.api.ma import router as ma_router
+from app.api.playback import register_playback_error_handlers
+from app.api.playback import router as playback_router
 from app.api.playlists import register_playlist_error_handlers
 from app.api.playlists import router as playlists_router
 from app.api.providers import register_scope_error_handlers
@@ -126,6 +128,7 @@ def create_app(
     application.state.telemetry = pipeline
     application.state.ha_listener = listener
     register_ma_error_handlers(application)
+    register_playback_error_handlers(application)
     register_playlist_error_handlers(application)
     register_scope_error_handlers(application)
     register_track_error_handlers(application)
@@ -144,6 +147,7 @@ def create_app(
 
     application.include_router(health_router, prefix="/api")
     application.include_router(ma_router, prefix="/api")
+    application.include_router(playback_router, prefix="/api")
     application.include_router(playlists_router, prefix="/api")
     application.include_router(providers_router, prefix="/api")
     application.include_router(telemetry_router, prefix="/api")
