@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Typography } from '@mui/material'
 import { Artwork } from '../components/Artwork'
+import { TrackContextMenu, payloadFromSearchRow } from '../components/TrackContextMenu'
 import { VirtualTable } from '../components/VirtualTable'
 import type { VirtualColumn } from '../components/VirtualTable'
 import { ApiError, apiFetch } from '../lib/api'
 import { formatDuration } from '../lib/format'
-import type { SearchRow } from '../lib/types'
+import type { ItemPayload, SearchRow } from '../lib/types'
 
 const DEBOUNCE_MS = 300
 const MIN_QUERY = 2
@@ -53,11 +54,17 @@ export function SearchView({ query }: { query: string }) {
   // Only the newest fetch may commit state — a slow earlier response must
   // not overwrite a newer query's results after coalescing.
   const requestIdRef = useRef(0)
+  // U4 criterion 1 (criterion-10 parity with BrowseView): one D6 menu per
+  // view, opened by row contextmenu on SEARCH-TRACK rows only —
+  // payloadFromSearchRow nulls any non-track result (no track identity →
+  // no menu, the browse rule).
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; identity: ItemPayload } | null>(null)
 
   const runFetch = useCallback((q: string) => {
     const id = ++requestIdRef.current
     setLoading(true)
     setError(null)
+    setMenu(null)
     apiFetch<SearchRow[]>(`/search?q=${encodeURIComponent(q)}`)
       .then((items) => {
         if (requestIdRef.current !== id) {
@@ -115,12 +122,31 @@ export function SearchView({ query }: { query: string }) {
   if (loading) {
     return <Typography variant="body2">Searching…</Typography>
   }
+  const openMenu = (row: SearchRow, anchor: HTMLElement): void => {
+    const identity = payloadFromSearchRow(row)
+    if (identity !== null) {
+      setMenu({ anchor, identity })
+    }
+  }
+
   return (
-    <VirtualTable<SearchRow>
-      rows={rows ?? []}
-      columns={columns}
-      getRowKey={(row) => `${row.provider}:${row.media_type}:${row.item_id}`}
-    />
+    <>
+      <VirtualTable<SearchRow>
+        rows={rows ?? []}
+        columns={columns}
+        getRowKey={(row) => `${row.provider}:${row.media_type}:${row.item_id}`}
+        onRowContextMenu={(row, _index, event) => {
+          if (row.media_type === 'track') {
+            openMenu(row, event.currentTarget as HTMLElement)
+          }
+        }}
+      />
+      <TrackContextMenu
+        anchor={menu?.anchor ?? null}
+        identity={menu?.identity ?? null}
+        onClose={() => setMenu(null)}
+      />
+    </>
   )
 }
 

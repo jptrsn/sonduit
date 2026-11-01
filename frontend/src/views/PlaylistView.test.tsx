@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -59,6 +59,20 @@ interface StubState {
   items: PlaylistItemRow[]
   detail: StubResponse
   patch: StubResponse | null // null → the simulated move (full re-densified list)
+  play?: StubResponse | null // null → the default play success (U4 picker)
+}
+
+// U4 picker fixtures (mirror of app/api/playback.py PlayerOut / PlayPlanOut).
+const PICKER_PLAYERS = [
+  { player_id: 'kitchen-speaker', name: 'Kitchen', available: true, powered: true },
+  { player_id: 'bedroom-speaker', name: 'Bedroom', available: false, powered: false },
+]
+const PLAY_BODY = {
+  selector: 'playlist',
+  playlist: { id: 1, name: 'Road Trip', is_smart: false },
+  generated_at: '2026-10-27T14:13:37.261359Z',
+  items: [],
+  queue: { queue_id: 'q-1', state: 'playing', current_index: 0 },
 }
 
 // Stateful fake over the frozen playlist-items surface: the items array is
@@ -105,12 +119,18 @@ function makeStub(overrides: Partial<StubState> = {}) {
         return { status: 200, body: dense() }
       }
     }
-    const del = /^\/api\/playlists\/1\/items\/(\d+)$/.exec(url)
-    if (del !== null && del[1] !== undefined && method === 'DELETE') {
-      state.items = state.items.filter((row) => row.id !== Number(del[1]))
-      return { status: 204, body: undefined }
-    }
-    return { status: 404, body: { error: { type: 'not_found', detail: url } } }
+  const del = /^\/api\/playlists\/1\/items\/(\d+)$/.exec(url)
+  if (del !== null && del[1] !== undefined && method === 'DELETE') {
+    state.items = state.items.filter((row) => row.id !== Number(del[1]))
+    return { status: 204, body: undefined }
+  }
+  if (url === '/api/players' && method === 'GET') {
+    return { status: 200, body: PICKER_PLAYERS }
+  }
+  if (url === '/api/playback-plan/play' && method === 'POST') {
+    return state.play ?? { status: 200, body: PLAY_BODY }
+  }
+  return { status: 404, body: { error: { type: 'not_found', detail: url } } }
   })
   return { calls, state }
 }
@@ -313,5 +333,89 @@ describe('PlaylistView — smart playlist is read-only', () => {
     expect(positionColumn(tableCells())).toEqual(['1', '2', '3'])
     // DELETE/PATCH were never issued for smart.
     expect(calls.filter((call) => (call.init.method ?? 'GET') !== 'GET')).toHaveLength(0)
+  })
+})
+
+describe('PlaylistView — "Play on…" header launch (unit-04 criterion 3)', () => {
+  const playPosts = (calls: FetchCall[]) =>
+    calls.filter(
+      (call) => call.url === '/api/playback-plan/play' && call.init.method === 'POST',
+    )
+
+  async function launchViaHeader(): Promise<void> {
+    await userEvent.click(screen.getByRole('button', { name: 'Play on…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Kitchen')).toBeInTheDocument()
+    expect(within(dialog).getByText('unavailable')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Kitchen' }))
+  }
+
+  it('static: header "Play on…" → picker → Kitchen → EXACTLY ONE POST {player_id, playlist_id} + success Snackbar', async () => {
+    const { calls } = makeStub()
+    renderView()
+    await rowsVisible()
+    await launchViaHeader()
+    await waitFor(() => expect(playPosts(calls)).toHaveLength(1))
+    expect(JSON.parse(String(playPosts(calls)[0]?.init.body))).toEqual({
+      player_id: 'kitchen-speaker',
+      playlist_id: 1,
+    })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveClass('MuiAlert-standardSuccess')
+    expect(alert).toHaveTextContent('Playing on “Kitchen”')
+  })
+
+  it('smart: header "Play on…" exists and launches the same {playlist_id} play', async () => {
+    const { calls } = makeStub({
+      detail: { status: 200, body: detailOut(true) },
+      items: [itemRow(1, 'Alpha'), itemRow(2, 'Beta')],
+    })
+    renderView()
+    await rowsVisible()
+    expect(await screen.findByText('smart — computed membership')).toBeInTheDocument()
+    await launchViaHeader()
+    await waitFor(() => expect(playPosts(calls)).toHaveLength(1))
+    expect(JSON.parse(String(playPosts(calls)[0]?.init.body))).toEqual({
+      player_id: 'kitchen-speaker',
+      playlist_id: 1,
+    })
+  })
+
+  it('smart item row keeps the THREE context actions (invariant 29) and "Play on…" posts {player_id, track_id}', async () => {
+    const { calls } = makeStub({
+      detail: { status: 200, body: detailOut(true) },
+      items: [itemRow(1, 'Alpha'), itemRow(2, 'Beta')],
+    })
+    renderView()
+    await rowsVisible()
+    fireEvent.contextMenu(screen.getByText('Alpha').closest('tr') as HTMLElement)
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(3)
+    expect(within(menu).getByRole('menuitem', { name: 'New playlist with this track' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Add to playlist…' })).toBeInTheDocument()
+    await userEvent.click(within(menu).getByRole('menuitem', { name: 'Play on…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Kitchen' }))
+    await waitFor(() => expect(playPosts(calls)).toHaveLength(1))
+    // Row id (the tracks-table id behind the item row), not the playlist.
+    expect(JSON.parse(String(playPosts(calls)[0]?.init.body))).toEqual({
+      player_id: 'kitchen-speaker',
+      track_id: 1,
+    })
+  })
+
+  it('static item row context menu also carries the three actions (invariant 29, static kind)', async () => {
+    makeStub()
+    renderView()
+    await rowsVisible()
+    fireEvent.contextMenu(screen.getByText('Beta').closest('tr') as HTMLElement)
+    const menu = await screen.findByRole('menu')
+    const items = within(menu).getAllByRole('menuitem')
+    expect(items).toHaveLength(3)
+    expect(items.map((item) => item.textContent)).toEqual([
+      'New playlist with this track',
+      'Add to playlist…',
+      'Play on…',
+    ])
   })
 })

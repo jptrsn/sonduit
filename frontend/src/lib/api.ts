@@ -10,6 +10,8 @@
 // server-side by the HA supervisor to every proxied request; a
 // client-supplied value would be spoofable noise over the proxy's.
 
+import type { PlayResponseBody, PlayerInfo, PlaybackSelector } from './types'
+
 const API_SEGMENT = '/api'
 
 export function deriveApiBase(pathname: string): string {
@@ -81,4 +83,22 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
     throw parseStructuredError(body, response.status, response.statusText)
   }
   return body as T
+}
+
+/** GET /api/players — the fixed four-field player subset (U4/D6). */
+export async function listPlayers(): Promise<PlayerInfo[]> {
+  return apiFetch<PlayerInfo[]>('/players')
+}
+
+/** POST /api/playback-plan/play — exactly one selector form plus the
+ * player (D2/D6); the frozen response is the plan shape + queue snapshot. */
+export async function playOn(
+  selector: PlaybackSelector,
+  playerId: string,
+): Promise<PlayResponseBody> {
+  return apiFetch<PlayResponseBody>('/playback-plan/play', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ player_id: playerId, ...selector }),
+  })
 }

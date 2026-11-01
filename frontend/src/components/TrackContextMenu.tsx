@@ -19,8 +19,17 @@ import {
 } from '@mui/material'
 import { useNavigate } from 'react-router-dom'
 import { PLAYLISTS_CHANGED_EVENT } from './PlaylistsDrawer'
+import { PlayerPickerDialog } from './PlayerPickerDialog'
 import { ApiError, ValidationErrors, apiFetch } from '../lib/api'
-import type { BrowseRow, ItemPayload, PlaylistItemRow, PlaylistOut, TrackRow } from '../lib/types'
+import type {
+  BrowseRow,
+  ItemPayload,
+  PlaylistItemRow,
+  PlaylistOut,
+  PlaybackSelector,
+  SearchRow,
+  TrackRow,
+} from '../lib/types'
 
 // D6/US-07 (unit-05 step 5): the frozen cross-component seam for the
 // add-to-existing flow — a successful POST /playlists/{id}/items carries the
@@ -68,9 +77,13 @@ function nameIsValid(name: string): boolean {
 }
 
 // D6: a Library/playlist row already carries the full ItemPayload — sent
-// as-is (nulls included; the backend's ItemPayload accepts nulls).
+// as-is (nulls included; the backend's ItemPayload accepts nulls). U4 adds
+// `track_id`: the row's own id lets "Play on…" build a {track_id} selector;
+// the two D6 POST bodies strip it again (toWireItem — D6 froze the wire
+// shape to the seven fields verbatim).
 export function payloadFromTrackRow(row: TrackRow): ItemPayload {
   return {
+    track_id: row.id,
     provider: row.provider,
     provider_item_id: row.provider_item_id,
     title: row.title,
@@ -78,6 +91,19 @@ export function payloadFromTrackRow(row: TrackRow): ItemPayload {
     album: row.album,
     duration: row.duration,
     artwork_url: row.artwork_url,
+  }
+}
+
+// The frozen D6 wire shape: the seven identity fields, nothing else.
+function toWireItem(item: ItemPayload): ItemPayload {
+  return {
+    provider: item.provider,
+    provider_item_id: item.provider_item_id,
+    title: item.title,
+    artist: item.artist,
+    album: item.album,
+    duration: item.duration,
+    artwork_url: item.artwork_url,
   }
 }
 
@@ -97,6 +123,28 @@ export function payloadFromBrowseRow(row: BrowseRow): ItemPayload | null {
     album: track.album,
     duration: track.duration,
     artwork_url: track.artwork_url,
+  }
+}
+
+// Search rows are the catalog path: a `track`-typed result carries its own
+// seven identity fields (app/ma/models.py SearchResult — name IS the title,
+// item_id IS the provider item id), and unlike browse there is no `track`
+// candidate object. Any other media_type (artist/album/…) has no track
+// identity → null → no menu (the same rule as payloadFromBrowseRow). U4
+// criterion 1: Search-track rows get the three-action menu; the picker's
+// provider+item_id selector (D2) is exactly the un-indexed-candidate form.
+export function payloadFromSearchRow(row: SearchRow): ItemPayload | null {
+  if (row.media_type !== 'track') {
+    return null
+  }
+  return {
+    provider: row.provider,
+    provider_item_id: row.item_id,
+    title: row.name,
+    artist: row.artist,
+    album: row.album,
+    duration: row.duration,
+    artwork_url: row.artwork_url,
   }
 }
 
@@ -144,6 +192,19 @@ export function TrackContextMenu({
   // the dialog outlives the menu (observed in e2e — submitting with the
   // nulled prop silently no-oped).
   const [flowIdentity, setFlowIdentity] = useState<ItemPayload | null>(null)
+  // U4 "Play on…": the SAME snapshot discipline as flowIdentity — the views'
+  // onClose nulls the anchor/identity pair when the menu closes, and the
+  // picker outlives the menu, so the identity is captured on click.
+  const [pickerIdentity, setPickerIdentity] = useState<ItemPayload | null>(null)
+  // The D2 selector XOR the picker POSTs: rows that know their tracks-table
+  // id (Library/playlist rows — payloadFromTrackRow) use {track_id}; browse
+  // and search rows only have provider + item id.
+  const pickerSelector: PlaybackSelector | null =
+    pickerIdentity === null
+      ? null
+      : pickerIdentity.track_id !== undefined && pickerIdentity.track_id !== null
+        ? { track_id: pickerIdentity.track_id }
+        : { provider: pickerIdentity.provider, item_id: pickerIdentity.provider_item_id }
 
   // The add dialog fetches the owner's playlists on each open and lists ONLY
   // statics (!is_smart, split client-side — the drawer's split convention).
@@ -193,7 +254,7 @@ export function TrackContextMenu({
       const created = await apiFetch<PlaylistOut>('/playlists', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name, is_smart: false, items: [item] }),
+        body: JSON.stringify({ name, is_smart: false, items: [toWireItem(item)] }),
       })
       setCreateOpen(false)
       setCreateName('')
@@ -221,7 +282,7 @@ export function TrackContextMenu({
       const items = await apiFetch<PlaylistItemRow[]>(`/playlists/${playlistId}/items`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ items: [item] }),
+        body: JSON.stringify({ items: [toWireItem(item)] }),
       })
       setAddOpen(false)
       setSelectedId(null)
@@ -258,7 +319,23 @@ export function TrackContextMenu({
         >
           Add to playlist…
         </MenuItem>
+        {/* U4: "Play on…" is ADDED — invariant 29: every row kind keeps the
+            two D6 originals; kind-based gating is forbidden. */}
+        <MenuItem
+          onClick={() => {
+            setPickerIdentity(identity)
+            onClose()
+          }}
+        >
+          Play on…
+        </MenuItem>
       </Menu>
+
+      <PlayerPickerDialog
+        open={pickerIdentity !== null}
+        onClose={() => setPickerIdentity(null)}
+        selector={pickerSelector}
+      />
 
       <Dialog open={createOpen} onClose={() => setCreateOpen(false)}>
         <form onSubmit={(event) => void submitCreate(event)}>

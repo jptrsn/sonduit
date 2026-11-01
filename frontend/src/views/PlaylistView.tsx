@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import MoreVert from '@mui/icons-material/MoreVert'
-import { Alert, IconButton, Menu, MenuItem, Snackbar, Typography } from '@mui/material'
+import { Alert, Box, Button, IconButton, Menu, MenuItem, Snackbar, Typography } from '@mui/material'
 import { useParams } from 'react-router-dom'
 import { Artwork } from '../components/Artwork'
+import { PlayerPickerDialog } from '../components/PlayerPickerDialog'
 import { PLAYLISTS_CHANGED_EVENT } from '../components/PlaylistsDrawer'
 import { RatingStars } from '../components/RatingStars'
 import {
@@ -77,6 +78,9 @@ export function PlaylistView() {
   // membership is untouched and the context menu is allowed there (the
   // static-only REMOVE/MOVE item-actions menu stays exactly as-is).
   const [ctx, setCtx] = useState<{ anchor: HTMLElement; identity: ItemPayload } | null>(null)
+  // U4 header "Play on…": the picker dialog for the WHOLE playlist (static
+  // AND smart — the selector is {playlist_id}, membership kind irrelevant).
+  const [pickerOpen, setPickerOpen] = useState(false)
 
   // Detail + items fetched in parallel (one effect keyed on the route
   // param); either failure lands in the load-time error branch.
@@ -252,9 +256,14 @@ export function PlaylistView() {
       )}
       {detail !== null && error === null && (
         <>
-          <Typography variant="h6" sx={{ mb: 0.5 }}>
-            {detail.name}
-          </Typography>
+          {/* U4: the header action row — the playlist-wide "Play on…"
+              (both kinds; D6's per-row context menu is untouched). */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
+            <Typography variant="h6">{detail.name}</Typography>
+            <Button size="small" variant="outlined" onClick={() => setPickerOpen(true)}>
+              Play on…
+            </Button>
+          </Box>
           {isSmart && (
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               smart — computed membership
@@ -281,6 +290,11 @@ export function PlaylistView() {
         anchor={ctx?.anchor ?? null}
         identity={ctx?.identity ?? null}
         onClose={() => setCtx(null)}
+      />
+      <PlayerPickerDialog
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        selector={detail === null ? null : { playlist_id: detail.id }}
       />
       <Menu anchorEl={menu?.anchor ?? null} open={menu !== null} onClose={() => setMenu(null)}>
         <MenuItem
