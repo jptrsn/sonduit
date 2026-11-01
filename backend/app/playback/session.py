@@ -1,4 +1,5 @@
-"""Playback session seam (unit-02 step 3): play + queue readback (intent D6).
+"""Playback session seam (unit-02 steps 3-4): play + queue readback + the
+whitelisted player-command wrapper (intent D6).
 
 `start_playback` is the **internal seam intent 7 must reuse** — its
 `play_playlist` service is to call this function, not the routes (intent.md
@@ -17,9 +18,13 @@ Player validation is an **existence** pre-check against `players/all`
 specific class — invariant 23). There is no availability 422: availability
 is UI-only, the picker renders unavailable players disabled (U1 spec). MA
 errors ride the existing 502/503 handlers (fact 12 — nothing added here).
+
+`player_cmd` (step 4) is the whitelisted transport-command wrapper: one
+existence pre-check, one `players/cmd/{action}` through the client, then the
+queue snapshot from the same readback the queue GET uses.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from app.api.tracks import TrackNotFound
 from app.playback.plan import build_plan
@@ -110,14 +115,13 @@ async def start_playback(
     }
 
 
-async def queue_snapshot(ma: "MusicAssistantClient", player_id: str) -> dict:
-    """Pre-checked queue readback in the frozen D6 shape.
+async def _snapshot(ma: "MusicAssistantClient", player_id: str) -> dict:
+    """Queue readback in the frozen D6 shape (no pre-check — the caller's job).
 
     current_item carries {queue_item_id, uri, title, artist, artwork_url},
     next_item {queue_item_id, uri, title}; a None snapshot (defensive) is
     the never-played idle/null shape.
     """
-    await _require_player(ma, player_id)
     snap = await ma.get_active_queue(player_id)
     if snap is None:
         return {
@@ -154,3 +158,26 @@ async def queue_snapshot(ma: "MusicAssistantClient", player_id: str) -> dict:
         ),
         "elapsed_time": snap.elapsed_time,
     }
+
+
+async def queue_snapshot(ma: "MusicAssistantClient", player_id: str) -> dict:
+    """Pre-checked queue readback in the frozen D6 shape (the queue GET)."""
+    await _require_player(ma, player_id)
+    return await _snapshot(ma, player_id)
+
+
+async def player_cmd(
+    ma: "MusicAssistantClient", player_id: str, action: Literal["play_pause", "next", "previous"]
+) -> dict:
+    """One whitelisted transport command, then the queue snapshot (D6).
+
+    The existence pre-check runs **once per request**: the readback shares
+    `_snapshot` instead of re-entering the pre-checked `queue_snapshot`. The
+    `Literal` mirrors the client's whitelist — the command goes through the
+    U1 client only (invariants 8/18); the route's own `Literal` path param
+    turns any other action into FastAPI's standard 422 before this runs. MA
+    errors ride the existing 502/503 handlers (fact 12 — nothing added).
+    """
+    await _require_player(ma, player_id)
+    await ma.player_cmd(player_id, action)
+    return await _snapshot(ma, player_id)

@@ -1,11 +1,19 @@
-"""Playback plan API route tests (unit-02: GET plan, POST play, queue GET).
+"""Playback plan API route tests (unit-02: GET plan, POST play, queue GET,
+GET /players, POST players/{id}/cmd/{action}).
 
 Steps 1-2 (criteria 1-5) cover GET /playback-plan; step 3 adds
 POST /playback-plan/play (criterion 6: exactly one `player_queues/play_media`
 with ordered URIs and option "replace"; enriched `queue_item_id`s +
 next_hint ids) and GET /api/players/{id}/queue (criterion 3's never-played
 IDLE/null shape), the `player_not_found` pre-check 404s, the > 500 readback
-cap (fact 11), and MA 502 pass-through (fact 12).
+cap (fact 11), and MA 502 pass-through (fact 12). Step 4 adds GET /players
+(criterion 9: the fixed four-field subset, no raw-model leakage), POST
+/api/players/{id}/cmd/{action} (criterion 8: the `Literal` whitelist —
+observed queue mutation through the D7 device, 422 for anything outside
+`play_pause|next|previous`, 404 pre-check before any MA command, one
+`players/cmd/{action}` with args `{"player_id"}`) and the criterion-10
+Ingress duality matrix over all five routes (bare vs `X-Ingress-Path:
+/api/sonduit`, the test_ingress_path.py pattern).
 Mirror of test_playlists_api.py style (client fixture + X-Remote-User-Id).
 Where the MA request log matters the app is built explicitly with a MockMA
 whose log is cleared after startup (the lifespan provider-scope reconcile
@@ -19,7 +27,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from tests.ma_fixtures import BASE, KITCHEN, PROXY_ALBUM, SPOTIFY, MockMA
+from tests.ma_fixtures import BASE, BEDROOM, KITCHEN, PROXY_ALBUM, SPOTIFY, MockMA
 
 PLAN_ITEM_KEYS = {
     "track",
@@ -34,6 +42,15 @@ PLAN_ITEM_KEYS = {
     "album",
     "uri",
     "queue_item_id",
+}
+
+QUEUE_KEYS = {
+    "queue_id",
+    "state",
+    "current_index",
+    "current_item",
+    "next_item",
+    "elapsed_time",
 }
 
 
@@ -473,3 +490,238 @@ def test_play_empty_playlist_200_empty_items(ma_client):
     assert _args_for(mock, "player_queues/play_media") == [
         {"queue_id": KITCHEN, "media": [], "option": "replace"}
     ]
+
+
+# ---------------------------------------------------------------- GET /players
+
+
+def test_players_list_is_the_fixed_four_field_subset(ma_client):
+    """Criterion 9: exactly the two fixture players, each with EXACTLY the
+    four D6 fields — no raw-model leakage (device_info/playback_state), and
+    the list comes from the client's `players/all` (invariants 8/18)."""
+    client, mock = ma_client
+    response = client.get("/api/players")
+    assert response.status_code == 200
+    body = response.json()
+
+    assert [p["player_id"] for p in body] == [KITCHEN, BEDROOM]
+    for player in body:
+        assert set(player) == {"player_id", "name", "available", "powered"}
+    assert body[0] == {
+        "player_id": KITCHEN,
+        "name": "Kitchen Speaker",
+        "available": True,
+        "powered": True,
+    }
+    assert body[1] == {
+        "player_id": BEDROOM,
+        "name": "Bedroom Speaker",
+        "available": False,
+        "powered": False,
+    }
+    assert _commands(mock) == ["players/all"]  # through the client, nothing else
+
+
+def test_players_list_ma_500_answers_502_ma_error(ma_client):
+    """Fact 12: the listing's MA failure rides the existing 502/503 handlers."""
+    client, mock = ma_client
+    mock.fail = "http500"
+    response = client.get("/api/players")
+    assert response.status_code == 502
+    assert response.json()["error"]["type"] == "ma_error"
+
+
+# ------------------------------------------- POST /players/{id}/cmd/{action}
+
+
+def _play_two(client):
+    """Seed + play two URIs on KITCHEN: the D7-device path cmd assertions
+    observe (the mock's queue state moves; commands are not stubbed out)."""
+    pid = _seed_playlist(client, n=2)
+    played = client.post("/api/playback-plan/play", json={"player_id": KITCHEN, "playlist_id": pid})
+    assert played.status_code == 200
+    return pid
+
+
+def test_cmd_next_advances_the_device_and_sends_one_command(ma_client):
+    """Criterion 8: cmd/next → 200, snapshot current_index 1 / current_item
+    qi-2 — the mock's state really moved (a later GET confirms), and the
+    client sent exactly one `players/cmd/next` with args {"player_id"}
+    after ONE pre-check (no second `players/all` for the readback)."""
+    client, mock = ma_client
+    _play_two(client)
+    mock.requests.clear()
+
+    response = client.post(f"/api/players/{KITCHEN}/cmd/next")
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == QUEUE_KEYS  # same response shape as the queue GET
+    assert body["current_index"] == 1
+    assert body["current_item"]["queue_item_id"] == "qi-2"
+    assert body["current_item"]["uri"] == "local://track/k1"
+
+    assert _commands(mock) == [
+        "players/all",
+        "players/cmd/next",
+        "player_queues/get_active_queue",
+    ]
+    assert _args_for(mock, "players/cmd/next") == [{"player_id": KITCHEN}]
+    # Observed mutation, not a stubbed return: the device still says index 1.
+    assert client.get(f"/api/players/{KITCHEN}/queue").json()["current_index"] == 1
+
+
+def test_cmd_play_pause_flips_state_in_snapshot_and_device(ma_client):
+    """Criterion 8: playing → paused in the returned snapshot AND in a
+    follow-up GET (the state change is the device's, not the body's)."""
+    client, _mock = ma_client
+    _play_two(client)
+    assert client.get(f"/api/players/{KITCHEN}/queue").json()["state"] == "playing"
+
+    response = client.post(f"/api/players/{KITCHEN}/cmd/play_pause")
+    assert response.status_code == 200
+    assert response.json()["state"] == "paused"
+    assert client.get(f"/api/players/{KITCHEN}/queue").json()["state"] == "paused"
+
+
+def test_cmd_previous_returns_the_index(ma_client):
+    """Criterion 8: previous after next lands back on item 1."""
+    client, _mock = ma_client
+    _play_two(client)
+    assert client.post(f"/api/players/{KITCHEN}/cmd/next").json()["current_index"] == 1
+
+    back = client.post(f"/api/players/{KITCHEN}/cmd/previous")
+    assert back.status_code == 200
+    assert back.json()["current_index"] == 0
+    assert back.json()["current_item"]["queue_item_id"] == "qi-1"
+
+
+@pytest.mark.parametrize("action", ["seek", "volume_set", "volume", "play", "nope"])
+def test_cmd_whitelist_answers_422_with_zero_ma_commands(ma_client, action):
+    """D6: the `Literal` whitelist IS the contract — `seek`, `volume_set`,
+    typos get FastAPI's standard 422 **before** the route body, and the mock
+    sees zero commands (a passthrough-command route is forbidden)."""
+    client, mock = ma_client
+    _play_two(client)
+    mock.requests.clear()
+
+    response = client.post(f"/api/players/{KITCHEN}/cmd/{action}")
+    assert response.status_code == 422
+    assert mock.requests == []
+
+
+def test_cmd_unknown_player_404_before_any_command(ma_client):
+    """Criterion 7/8: the pre-check precedes the command — 404
+    `player_not_found` with zero `players/cmd/*` in the log."""
+    client, mock = ma_client
+    mock.requests.clear()
+
+    response = client.post("/api/players/ghost-speaker/cmd/next")
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {"type": "player_not_found", "detail": "player ghost-speaker not found"}
+    }
+    assert _commands(mock) == ["players/all"]  # the pre-check is all MA saw
+
+
+def test_cmd_ma_500_answers_502_ma_error(ma_client):
+    """Fact 12: a failing queue/player command keeps riding the existing
+    502/503 handlers (nothing added here)."""
+    client, mock = ma_client
+    _play_two(client)
+    mock.fail = "http500"
+
+    response = client.post(f"/api/players/{KITCHEN}/cmd/next")
+    assert response.status_code == 502
+    assert response.json()["error"]["type"] == "ma_error"
+
+
+# ------------------------------------------------------------- Ingress duality
+
+INGRESS = {"X-Ingress-Path": "/api/sonduit"}
+PREFIX = "/api/sonduit"
+
+
+def _assert_dual(client, method, path, *, exclude=None, reset=None, **kwargs):
+    """Criterion 10 (one route): the same request bare and with the Ingress
+    prefix prepended to the path + the `X-Ingress-Path` header (the
+    test_ingress_path.py pattern) must answer identically (invariant 14).
+
+    Both calls are pinned to 200 first: if the middleware stopped stripping
+    the prefix the prefixed call would 404 and this fails loudly rather
+    than comparing two 404s. `exclude` drops one volatile body key
+    (`generated_at` — a per-call timestamp); `reset` runs before EACH call
+    so a state-mutating route starts both calls from the same device state.
+    """
+    extra = kwargs.pop("headers", None) or {}
+    if reset is not None:
+        reset()
+    bare = client.request(method, path, headers=extra, **kwargs)
+    if reset is not None:
+        reset()
+    prefixed = client.request(method, f"{PREFIX}{path}", headers={**extra, **INGRESS}, **kwargs)
+    assert bare.status_code == 200
+    assert prefixed.status_code == 200
+    first, second = bare.json(), prefixed.json()
+    if exclude is not None:
+        for body in (first, second):
+            if isinstance(body, dict):
+                body.pop(exclude, None)
+    assert first == second
+
+
+def test_duality_get_playback_plan_playlist_selector(client):
+    """Criterion 10, route 1 (playlist selector form is enough for the
+    matrix; the other selectors share the route). `generated_at` is the
+    per-call timestamp, excluded from the body compare."""
+    pid = _seed_playlist(client)
+    _assert_dual(
+        client, "GET", "/api/playback-plan", params={"playlist_id": pid}, exclude="generated_at"
+    )
+
+
+def test_duality_post_playback_plan_play(client):
+    """Criterion 10, route 2: whole-body equality with `generated_at`
+    excluded (per-call timestamp); `replace` semantics make the two calls
+    comparable without a reset."""
+    pid = _seed_playlist(client)
+    _assert_dual(
+        client,
+        "POST",
+        "/api/playback-plan/play",
+        exclude="generated_at",
+        json={"player_id": KITCHEN, "playlist_id": pid},
+    )
+
+
+def test_duality_get_players(client):
+    """Criterion 10, route 3."""
+    _assert_dual(client, "GET", "/api/players")
+
+
+def test_duality_get_player_queue(client):
+    """Criterion 10, route 4 (after a play, so the snapshot is non-idle)."""
+    _play_two(client)
+    _assert_dual(client, "GET", f"/api/players/{KITCHEN}/queue")
+
+
+def test_duality_post_player_cmd_next(client):
+    """Criterion 10, route 5: `next` mutates the device, so the queue is
+    re-played (replace → index 0) before EACH call — both responses must be
+    the identical advanced snapshot."""
+    pid = _seed_playlist(client, n=2)
+    _assert_dual(
+        client,
+        "POST",
+        f"/api/players/{KITCHEN}/cmd/next",
+        reset=lambda: client.post(
+            "/api/playback-plan/play", json={"player_id": KITCHEN, "playlist_id": pid}
+        ),
+    )
+
+
+def test_duality_prefix_without_header_is_not_a_route(client):
+    """Harness visibility (the negative-result trap): the prefixed path is
+    genuinely unroutable without the header, so the matrix's prefixed 200s
+    come from the middleware's strip — not from duplicated routes."""
+    assert client.get("/api/players").status_code == 200  # known present
+    assert client.get(f"{PREFIX}/api/players").status_code == 404  # known absent

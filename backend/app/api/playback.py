@@ -1,4 +1,5 @@
-"""Playback plan API surface (unit-02: GET /playback-plan, POST play, queue).
+"""Playback plan API surface (unit-02: GET /playback-plan, POST play,
+queue, GET /players, POST players/{id}/cmd/{action}).
 
 The frozen D6 contract: selector XOR (none / two forms / an incomplete
 provider+item_id pair → standard FastAPI 422 via RequestValidationError,
@@ -11,13 +12,20 @@ answers MA-404 as structured 404 `candidate_not_found`. `POST
 /playback-plan/play` delegates to `session.start_playback` (one
 `play_media`, option fixed "replace") and returns the plan shape enriched
 from the queue readback + `queue: {queue_id, state, current_index}`;
-`GET /players/{player_id}/queue` serves the session's D6 snapshot shape. MA
-errors ride the existing register_ma_error_handlers (502/503). User
-resolution honours X-Remote-User-Id (invariant 7); the Ingress prefix is
-applied by the app middleware (invariant 14).
+`GET /players/{player_id}/queue` serves the session's D6 snapshot shape.
+`GET /players` projects the fixed `[{player_id, name, available, powered}]`
+subset (never raw model passthrough) and no pre-check (it lists everyone);
+`POST /players/{player_id}/cmd/{action}` delegates to `session.player_cmd`
+with `action` as a `Literal` path parameter — the
+`play_pause|next|previous` whitelist **is** the contract, anything else
+(seek, volume, typos) is FastAPI's standard 422 before the route body runs:
+a passthrough-command route is forbidden. MA errors ride the existing
+register_ma_error_handlers (502/503). User resolution honours
+X-Remote-User-Id (invariant 7); the Ingress prefix is applied by the app
+middleware (invariant 14).
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
@@ -26,7 +34,7 @@ from pydantic import BaseModel
 
 from app.api.tracks import TrackNotFound
 from app.db import REMOTE_USER_HEADER, resolve_user_id
-from app.playback import PlayerNotFound, build_plan, queue_snapshot, start_playback
+from app.playback import PlayerNotFound, build_plan, player_cmd, queue_snapshot, start_playback
 from app.playback.plan import CandidateNotFound
 
 router = APIRouter()
@@ -135,6 +143,23 @@ class QueueOut(BaseModel):
     current_item: QueueCurrentItem | None
     next_item: QueueNextItem | None
     elapsed_time: float | None
+
+
+class PlayerOut(BaseModel):
+    """GET /players — the fixed four-field subset (D6, verbatim).
+
+    Declaring exactly these fields is what keeps the raw MA `Player` model
+    (device_info, playback_state, provider, …) out of the response: never
+    raw model passthrough.
+    """
+
+    player_id: str
+    name: str
+    available: bool
+    powered: bool | None
+
+
+PlayerCmd = Literal["play_pause", "next", "previous"]
 
 
 # ----------------------------------------------------------------- helpers
@@ -252,6 +277,34 @@ async def post_playback_plan_play(request: Request, body: PlayRequest) -> PlayPl
 async def get_player_queue(request: Request, player_id: str) -> QueueOut:
     """The player's queue snapshot in the frozen D6 subset (pre-checked)."""
     return QueueOut(**await queue_snapshot(request.app.state.ma, player_id))
+
+
+@router.get("/players", response_model=list[PlayerOut])
+async def get_players(request: Request) -> list[PlayerOut]:
+    """All MA players as the fixed four-field subset (D6).
+
+    No player pre-check — this route lists everyone, unavailable players
+    included (the picker renders them disabled, U1). The projection through
+    `PlayerOut` is the no-passthrough guarantee; the list itself comes from
+    the U1 client's `list_players` (invariants 8/18).
+    """
+    players = await request.app.state.ma.list_players()
+    return [PlayerOut.model_validate(player, from_attributes=True) for player in players]
+
+
+@router.post("/players/{player_id}/cmd/{action}", response_model=QueueOut)
+async def post_player_cmd(request: Request, player_id: str, action: PlayerCmd) -> QueueOut:
+    """One whitelisted transport command, then the queue snapshot (D6).
+
+    `action` is a `Literal` **path parameter**: `seek`, `volume`, typos or
+    any other command never reaches the route body — FastAPI's standard 422
+    answers, so no passthrough-command route exists. The session wrapper
+    does the existence pre-check (404 `player_not_found`), the single
+    `players/cmd/{action}` through the client, and the snapshot readback
+    with no second pre-check. Same response shape as GET
+    /players/{player_id}/queue.
+    """
+    return QueueOut(**await player_cmd(request.app.state.ma, player_id, action))
 
 
 # --------------------------------------------------------- error handlers

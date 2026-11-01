@@ -315,3 +315,139 @@ DEVIATIONS:
   (step 4's).
 
 commit pending orchestrator
+
+## Step 4 — players/cmd routes + whitelist + duality
+
+Files created/modified (exactly the ownership list):
+
+- `backend/app/api/playback.py` — `PlayerOut` (declares exactly
+  `player_id/name/available/powered`; the field set itself is the
+  no-passthrough guarantee — `powered: bool | None` mirrors `PlayerInfo`,
+  MA omits it for some player types); `PlayerCmd =
+  Literal["play_pause","next","previous"]` used as the **path parameter**
+  type; route `GET /players` (no pre-check — lists everyone incl.
+  unavailable; projects `list_players()` results through `PlayerOut`;
+  invariants 8/18: through the U1 client, no direct MA call) and route
+  `POST /players/{player_id}/cmd/{action}` (delegates to
+  `session.player_cmd`, `response_model=QueueOut` — the identical shape to
+  the queue GET). Module docstring updated. No new exception handler: MA
+  errors ride `register_ma_error_handlers` (fact 12); `player_not_found`
+  already registered in step 3.
+- `backend/app/playback/session.py` — added `player_cmd(ma, player_id,
+  action)` only: `_require_player` → `ma.player_cmd(player_id, action)` →
+  the queue snapshot. To honour "pre-check once per request" the body of
+  `queue_snapshot` moved verbatim into a private `_snapshot`; 
+  `queue_snapshot` is now pre-check + `_snapshot` (public behaviour and
+  shape unchanged), `player_cmd` is pre-check + command + `_snapshot`.
+  `action` typed with the client's `Literal` whitelist. Zero writes
+  (invariant 2).
+- `backend/app/playback/__init__.py` — exports `player_cmd`.
+- `backend/tests/test_playback_api.py` — 18 new tests (below) +
+  `QUEUE_KEYS` constant, `BEDROOM` import, docstring extended.
+- `main.py` untouched (already wired); no `app/db/`, `app/ma/`, schema or
+  dependency change.
+
+OBSERVED — actions taken and results seen:
+
+- `uv run pytest -q tests/test_playback_plan.py tests/test_playback_api.py`
+  → `58 passed, 1 warning in 0.85s` (40 from steps 1–3 + 18 here).
+- Criterion 9 `test_players_list_is_the_fixed_four_field_subset`:
+  `GET /api/players` → 200 with exactly the two fixture players in
+  `players/all` order; `set(player)` equals the four D6 field names for
+  both (key-set equality — no `device_info`/
+  `playback_state`/`provider` leakage); exact dicts
+  `{kitchen-speaker, Kitchen Speaker, True, True}` and
+  `{bedroom-speaker, Bedroom Speaker, False, False}`;
+  `_commands(mock) == ["players/all"]` (through the client, nothing else).
+- Criterion 8 (all on KITCHEN after playing 2 URIs — `local://track/k0`,
+  `k1` — so the mock's queue state is real D7-device state):
+  - `test_cmd_next_advances_the_device_and_sends_one_command` → 200,
+    `set(body) == QUEUE_KEYS`, `current_index == 1`,
+    `current_item.queue_item_id == "qi-2"`, uri `local://track/k1`; the
+    command log for that request is exactly
+    `["players/all", "players/cmd/next", "player_queues/get_active_queue"]`
+    — **one** pre-check, one command with args `{"player_id": KITCHEN}`
+    (client contract), one readback; a follow-up
+    `GET /players/{KITCHEN}/queue` still reports `current_index == 1`
+    (observed state mutation, not a stubbed return).
+  - `test_cmd_play_pause_flips_state_in_snapshot_and_device`: queue was
+    `playing`, `POST /cmd/play_pause` → 200 with `state "paused"` in the
+    returned snapshot **and** `state "paused"` in a follow-up GET.
+  - `test_cmd_previous_returns_the_index`: next→1 then previous →
+    `current_index 0`, `current_item.queue_item_id "qi-1"`.
+  - `test_cmd_whitelist_answers_422_with_zero_ma_commands` (parametrized
+    `seek`, `volume_set`, `volume`, `play`, `nope`): 422 each and
+    `mock.requests == []` — nothing reaches MA; the whitelist is enforced
+    by FastAPI path validation (probe showed the standard
+    `{"detail": [{"type": "literal_error", "loc": ["path","action"], ...}]}`
+    body). A passthrough-command route does not exist.
+  - `test_cmd_unknown_player_404_before_any_command`: 404 exact body
+    `{"error": {"type": "player_not_found", "detail": "player ghost-speaker
+    not found"}}` and the whole log for that call is `["players/all"]` —
+    zero `players/cmd/*` (pre-check precedes MA).
+  - `test_cmd_ma_500_answers_502_ma_error` /
+    `test_players_list_ma_500_answers_502_ma_error`: `mock.fail="http500"`
+    → 502 `ma_error` on both new routes via the existing handlers.
+- Criterion 10 duality (the `test_ingress_path.py` pattern: prefix
+  **prepended to the path** + `X-Ingress-Path: /api/sonduit` header):
+  `_assert_dual` pins both calls at 200 and compares status + body
+  exactly for all five routes — `GET /api/playback-plan` (playlist
+  selector), `POST /api/playback-plan/play`, `GET /api/players`,
+  `GET /api/players/kitchen-speaker/queue` (after a play, non-idle) and
+  `POST /api/players/kitchen-speaker/cmd/next`. Manual probe confirmed the
+  pairs byte-identical, e.g. cmd/next bare and prefixed both →
+  `{"queue_id": "kitchen-speaker", "state": "playing", "current_index": 1,
+  "current_item": {"queue_item_id": "qi-2", "uri": "local://track/k1",
+  ...}, "next_item": null, "elapsed_time": 0.0}`.
+  `test_duality_prefix_without_header_is_not_a_route` is the harness
+  negative control: `/api/players` → 200, `/api/sonduit/api/players`
+  **without** the header → 404, so the prefixed 200s come from the
+  middleware's strip, not duplicated routes.
+- Full suite: `uv run pytest -q` → `623 passed, 3 skipped, 1 warning in
+  38.12s` (was 605 + 3 skipped; +18 here).
+- `uv run ruff check .` → `All checks passed!`
+- `uv run ruff format --check .` → `75 files already formatted`
+
+NOT VERIFIED:
+
+- Container checks (docker build / compose up): none required (no
+  Dockerfile change) — manual (human) per the tests-only device policy.
+- Live-MA `players/cmd/*` behaviour: asserted against MockMA, whose
+  `players/cmd/{play_pause,next,previous}` state machine and null-result
+  serialization were verified against MA 2.10.6 in unit 01
+  (`tests/ma_fixtures.py` citations). `GET /players`' raw `Player`
+  serialization likewise (unit 01 criterion 1).
+
+ASSUMPTIONS:
+
+- "`return await queue_snapshot(ma, player_id)` WITHOUT a second
+  pre-check" cannot be literal (`queue_snapshot` pre-checks by contract,
+  and the queue-GET tests pin that), so the readback body was extracted to
+  the private `_snapshot` shared by both — the minimal reading of the
+  stated fact "pre-check once per request", now pinned by the
+  `players/all`-once assertion in the cmd/next test.
+- Duality body compare excludes `generated_at` on both plan-shaped routes
+  (`GET /playback-plan`, `POST /playback-plan/play`): `now_utc()` has
+  microsecond precision, so two calls can never agree on it; every other
+  key is compared exactly. cmd pairs compare the full snapshot with no
+  exclusions.
+- The cmd duality pair re-plays the playlist (`replace` → index 0,
+  `playing`) before **each** call, so both calls start from identical
+  device state and their responses must be byte-identical; `play` itself
+  needs no reset (replace semantics).
+- The playlist-selector form alone covers the plan route in the matrix
+  (the brief permits it); the other selector forms share the route body.
+- `GET /players` calls the U1 client's `list_players()` from the route
+  (invariants 8/18 satisfied — no direct MA/HTTP call, no session wrapper):
+  this step's session contract adds `player_cmd` only.
+- `PlayerOut.powered: bool | None` mirrors `PlayerInfo` (MA omits `powered`
+  for player types without a power attribute); both fixtures carry bools,
+  so the asserted dicts are bool-valued.
+
+DEVIATIONS:
+
+- None. `app/ma/`, `app/db/`, `main.py`, schema and dependencies untouched;
+  no new exception handler (fact 12); no route outside the two owned here;
+  criteria 1–5 unchanged (58 green across the two playback files, 623 full).
+
+commit pending orchestrator
