@@ -8,24 +8,42 @@ the un-indexed (provider, item_id) selector (one `music/item_by_uri` call,
 criterion 4), the zero-write invariant (invariant 2) asserted at the DB, and
 step 3's `start_playback` seam (selector ValueError shapes; play indexes
 nothing — invariant 2/D8.7).
+
+Unit 03 (D4) extends the un-indexed selector with the provider-priority
+re-rank: the pin/playlist no-touch cases (criteria 5/6), the frozen dedup
+key called directly, and the pinned exclude-branch fix.
 """
 
 import httpx
 import pytest
 
+import app.playback.plan as plan_module
 from app.db import (
     PlaylistNotFound,
     add_items,
     create_playlist,
+    find_sibling_tracks,
     get_items,
     get_or_insert_track,
+    now_utc,
+    replace_priority,
     set_user_rating,
 )
 from app.ma.client import MusicAssistantClient
 from app.ma.config import MAConfig
 from app.playback import build_plan, start_playback
 from app.playback.plan import CandidateNotFound, compose_uri
-from tests.ma_fixtures import BASE, KITCHEN, PROXY_ALBUM, SPOTIFY, TOKEN, MockMA
+from tests.ma_fixtures import (
+    BASE,
+    KITCHEN,
+    LOCAL,
+    MB_LOCAL_RECORDING,
+    MB_RECORDING,
+    PROXY_ALBUM,
+    SPOTIFY,
+    TOKEN,
+    MockMA,
+)
 
 PLAN_ITEM_KEYS = {
     "track",
@@ -335,6 +353,314 @@ async def test_unindexed_plan_writes_nothing(db):
     }
     assert after == before  # byte-identical seeded rows
     assert (await db.query("SELECT COUNT(*) AS n FROM tracks"))[0]["n"] == count_before
+
+
+# ------------------------------------------- provider-priority re-rank (U3, D4)
+
+
+# The mock answers music/item_by_uri for spotify--s://track/T1 with
+# SPOTIFY_TRACK, whose recording id is MB_RECORDING — the sibling row below
+# shares exactly that fixture-derived anchor (never a hardcoded MB id).
+LOCAL_SIBLING = {
+    "title": "Get Lucky (24/96)",
+    "artist": "Daft Punk",
+    "album": "Random Access Memories",
+    "duration": 372,
+    "artwork_url": "http://local/art.png",
+    "mb_track_id": MB_RECORDING,
+}
+
+
+async def _seed_local_sibling(db) -> dict:
+    row, _ = await get_or_insert_track(db, LOCAL, "loc-1", dict(LOCAL_SIBLING))
+    return row
+
+
+async def _candidate_item(db, user: str = "test-user", mock: MockMA | None = None):
+    """build_plan on the un-indexed SPOTIFY/T1 candidate (the URI MockMA answers)."""
+    mock = mock or MockMA()
+    plan = await build_plan(db, user, ma=mock.client(), provider=SPOTIFY, item_id="T1")
+    (item,) = plan.items
+    return plan, item, mock
+
+
+async def test_rerank_pins_preferred_in_scope_sibling(db):
+    """Criterion 5 (D4): the preferred in-scope sibling wins, row-side fields,
+    track still null, and STILL exactly one music/item_by_uri call."""
+    await _seed_local_sibling(db)
+    await replace_priority(
+        db,
+        "test-user",
+        [{"provider_id": LOCAL, "priority": 0}, {"provider_id": SPOTIFY, "priority": 1}],
+    )
+    before = {
+        table: await _snapshot(db, table) for table in ("tracks", "playlist_items", "user_ratings")
+    }
+    mock = MockMA()
+    plan, item, _ = await _candidate_item(db, mock=mock)
+    after = {
+        table: await _snapshot(db, table) for table in ("tracks", "playlist_items", "user_ratings")
+    }
+
+    assert plan.selector == "provider_item_id"  # selector echo unchanged (D6)
+    assert plan.playlist is None
+    assert set(item) == PLAN_ITEM_KEYS
+    assert item["provider"] == LOCAL
+    assert item["provider_item_id"] == "loc-1"
+    assert item["uri"] == compose_uri(LOCAL, "loc-1")  # recomposed from the sibling
+    assert item["track"] is None  # criterion 5: not a pin, still the candidate's source
+    assert item["stream_url"] is None
+    assert item["next_hint"] is None
+    assert item["queue_item_id"] is None
+    assert item["title"] == LOCAL_SIBLING["title"]  # metadata from the ROW, not the raw
+    assert item["album"] == LOCAL_SIBLING["album"]
+    assert item["duration"] == 372
+    assert item["artwork_url"] == "http://local/art.png"
+    # Call-count contract: re-rank adds NO MA call — one lookup, zero others.
+    assert _ma_calls(mock) == ["music/item_by_uri"]
+    # Per-user (invariants 6/7): another user's plan is not re-ranked.
+    other_plan, other_item, _ = await _candidate_item(db, user="other-user")
+    assert other_item["provider"] == SPOTIFY
+    assert other_plan.items[0]["track"] is None
+    assert after == before  # invariant 2: re-rank never writes — candidate stays un-indexed
+
+
+async def test_rerank_no_priority_rows_keeps_candidate(db):
+    """No-rerank (a): a user with no rows is unaffected — candidate as given
+    (fast path: the builder returns before any sibling/scope SQL)."""
+    await _seed_local_sibling(db)
+    _, item, mock = await _candidate_item(db)
+    assert item["provider"] == SPOTIFY
+    assert item["provider_item_id"] == "T1"
+    assert item["uri"] == compose_uri(SPOTIFY, "T1")
+    assert item["title"] == "Get Lucky"  # the raw projection, not the sibling row's
+    assert _ma_calls(mock) == ["music/item_by_uri"]
+
+
+async def test_rerank_candidate_preferred_or_tied_keeps_candidate(db):
+    """No-rerank (b): candidate 0 < sibling 1 → as given; equal numbers →
+    candidate kept (the sibling wins only STRICTLY lower)."""
+    await _seed_local_sibling(db)
+    await replace_priority(
+        db,
+        "test-user",
+        [{"provider_id": SPOTIFY, "priority": 0}, {"provider_id": LOCAL, "priority": 1}],
+    )
+    _, item, _ = await _candidate_item(db)
+    assert item["provider"] == SPOTIFY
+    assert item["title"] == "Get Lucky"
+
+    await replace_priority(
+        db,
+        "test-user",
+        [{"provider_id": SPOTIFY, "priority": 1}, {"provider_id": LOCAL, "priority": 1}],
+    )
+    _, tied, _ = await _candidate_item(db)
+    assert tied["provider"] == SPOTIFY  # equal numbers keep the candidate
+
+
+async def test_rerank_without_sibling_keeps_candidate(db):
+    """No-rerank (c): priorities exist, but no row matches the dedup key."""
+    await get_or_insert_track(
+        db,
+        LOCAL,
+        "unrelated",
+        {"title": "Something Else", "artist": "Nobody", "mb_track_id": MB_LOCAL_RECORDING},
+    )
+    await replace_priority(
+        db,
+        "test-user",
+        [{"provider_id": LOCAL, "priority": 0}, {"provider_id": SPOTIFY, "priority": 1}],
+    )
+    _, item, _ = await _candidate_item(db)
+    assert item["provider"] == SPOTIFY
+    assert item["title"] == "Get Lucky"
+
+
+async def test_rerank_out_of_scope_sibling_never_wins(db):
+    """No-rerank (d), invariant 19: a disabled provider_config row keeps the
+    sibling out of scope even though the priority list favours it."""
+    await _seed_local_sibling(db)
+    await db.execute(
+        "INSERT INTO provider_config (provider_id, enabled, updated_at) VALUES (?, 0, ?)",
+        (LOCAL, now_utc()),
+    )
+    await replace_priority(
+        db,
+        "test-user",
+        [{"provider_id": LOCAL, "priority": 0}, {"provider_id": SPOTIFY, "priority": 1}],
+    )
+    _, item, _ = await _candidate_item(db)
+    assert item["provider"] == SPOTIFY
+    assert item["title"] == "Get Lucky"
+
+
+async def test_track_id_selector_never_reranks(db):
+    """No-rerank (e), criterion 6: a pin is honored even with a preferred
+    sibling sharing its mb id; the plan is identical with and without rows."""
+    pinned, _ = await get_or_insert_track(
+        db, SPOTIFY, "T9", {"title": "Pinned", "artist": "Nova", "mb_track_id": "mb-pin-1"}
+    )
+    await get_or_insert_track(
+        db, LOCAL, "loc-1", {"title": "Pinned", "artist": "Nova", "mb_track_id": "mb-pin-1"}
+    )
+    before = await build_plan(db, "test-user", track_id=pinned["id"])
+    await replace_priority(
+        db,
+        "test-user",
+        [{"provider_id": LOCAL, "priority": 0}, {"provider_id": SPOTIFY, "priority": 1}],
+    )
+    after = await build_plan(db, "test-user", track_id=pinned["id"])
+
+    assert after.items == before.items  # byte-for-byte, rows included
+    assert after.selector == before.selector == "track_id"
+    assert after.playlist == before.playlist is None
+    (item,) = after.items
+    assert item["provider"] == SPOTIFY  # pin honored, provider preserved
+    assert item["provider_item_id"] == "T9"
+    assert item["track"] == pinned
+
+
+async def test_playlist_plans_byte_identical_with_and_without_priorities(db):
+    """No-rerank (f), criterion 6: static AND smart plans, full-items compare,
+    unaffected by the user's priority rows (even matching ones)."""
+    static_meta = await _seed_static(db)  # "local" rows incl. Alpha/Nova/Orbit/100
+    matching, _ = await get_or_insert_track(
+        db, LOCAL, "loc-1", {"title": "Alpha", "artist": "Nova", "album": "Orbit", "duration": 100}
+    )
+    row, _ = await get_or_insert_track(db, "local", "s1", {"title": "Alpha", "artist": "Nova"})
+    await set_user_rating(db, row["id"], "test-user", 90)
+    smart_meta = await create_playlist(
+        db,
+        "test-user",
+        "Smart",
+        is_smart=True,
+        rules={
+            "logic": "ALL",
+            "conditions": [{"field": "rating", "op": ">=", "value": 50}],
+            "sort": {"field": "rating", "direction": "desc"},
+        },
+    )
+
+    def _frozen(plan):
+        return {"selector": plan.selector, "playlist": plan.playlist, "items": plan.items}
+
+    before = [
+        _frozen(await build_plan(db, "test-user", playlist_id=meta["id"]))
+        for meta in (static_meta, smart_meta)
+    ]
+    await replace_priority(
+        db,
+        "test-user",
+        [{"provider_id": LOCAL, "priority": 0}, {"provider_id": "local", "priority": 1}],
+    )
+    after = [
+        _frozen(await build_plan(db, "test-user", playlist_id=meta["id"]))
+        for meta in (static_meta, smart_meta)
+    ]
+
+    assert after == before  # full items compare, playlist rows included
+    assert matching["provider_item_id"] == "loc-1"  # the bait row exists, was never used
+
+
+async def test_rerank_hook_unreachable_from_pin_and_playlist_branches(db, monkeypatch):
+    """Criterion 6 structural half: the hook sits in the un-indexed branch
+    only — playlist and track_id builds must not touch it."""
+
+    async def boom(*args, **kwargs):
+        raise AssertionError("re-rank hook reached outside the un-indexed branch")
+
+    monkeypatch.setattr(plan_module, "_rerank_candidate", boom)
+    meta = await _seed_static(db)
+    row, _ = await get_or_insert_track(db, "spotify", "T9", {"title": "Pinned"})
+    assert (await build_plan(db, "test-user", playlist_id=meta["id"])).items
+    assert (await build_plan(db, "test-user", track_id=row["id"])).items
+
+
+# -------------------------------------------- dedup key (frozen, unit-03 D4)
+
+
+def _pseudo(**overrides) -> dict:
+    """Candidate pseudo-row for direct find_sibling_tracks calls (no id key)."""
+    base = {"title": "Alpha", "artist": "Nova", "album": "Orbit", "duration": 100}
+    base.update(overrides)
+    return base
+
+
+async def test_dedup_key_mb_match_wins_across_differing_metadata(db):
+    """mb branch: same mb_track_id is enough despite every text field and the
+    duration differing."""
+    await get_or_insert_track(
+        db,
+        LOCAL,
+        "mb1",
+        {
+            "title": "Totally Different",
+            "artist": "Other",
+            "album": "Elsewhere",
+            "duration": 999,
+            "mb_track_id": "mb-x",
+        },
+    )
+    found = await find_sibling_tracks(db, _pseudo(mb_track_id="mb-x"))
+    assert [r["provider_item_id"] for r in found] == ["mb1"]
+
+
+async def test_dedup_key_fallback_matches_case_and_whitespace_variants(db):
+    """Fallback branch: lower(trim()) per column + duration within the bucket."""
+    await get_or_insert_track(
+        db,
+        LOCAL,
+        "v1",
+        {"title": "  ALPHA ", "artist": "Nova ", "album": "orbit", "duration": 100},
+    )
+    found = await find_sibling_tracks(db, _pseudo(title="alpha", artist=" nova", duration=105))
+    assert [r["provider_item_id"] for r in found] == ["v1"]
+
+
+async def test_dedup_key_fallback_rejects_plus_six_seconds(db):
+    await get_or_insert_track(
+        db, LOCAL, "v1", {"title": "Alpha", "artist": "Nova", "album": "Orbit", "duration": 100}
+    )
+    assert await find_sibling_tracks(db, _pseudo(duration=106)) == []
+
+
+async def test_dedup_key_fallback_rejects_differing_artist(db):
+    await get_or_insert_track(
+        db, LOCAL, "v1", {"title": "Alpha", "artist": "Nova", "album": "Orbit", "duration": 100}
+    )
+    assert await find_sibling_tracks(db, _pseudo(artist="Other")) == []
+
+
+async def test_dedup_key_null_duration_matches_only_null(db):
+    await get_or_insert_track(
+        db, LOCAL, "n1", {"title": "Alpha", "artist": "Nova", "album": "Orbit"}
+    )
+    assert await find_sibling_tracks(db, _pseudo(duration=100)) == []  # NULL vs value
+    found = await find_sibling_tracks(db, _pseudo(duration=None))  # NULL vs NULL
+    assert [r["provider_item_id"] for r in found] == ["n1"]
+
+
+async def test_find_sibling_tracks_excludes_a_real_rows_own_id(db):
+    """Orchestrator-found defect (now pinned): the exclude branch built
+    `WHERE t.id != :exclude ((...)` — missing AND, an OperationalError.
+    A real row excludes itself; the same-key pseudo-row (no id) includes it."""
+    row, _ = await get_or_insert_track(
+        db,
+        LOCAL,
+        "e1",
+        {"title": "Alpha", "artist": "Nova", "album": "Orbit", "duration": 100},
+    )
+    await get_or_insert_track(
+        db, SPOTIFY, "e2", {"title": "Alpha", "artist": "Nova", "album": "Orbit", "duration": 100}
+    )
+    mine = await find_sibling_tracks(db, dict(row))
+    assert [r["provider_item_id"] for r in mine] == ["e2"], "the row excludes its own id"
+    pseudo = {k: row[k] for k in ("title", "artist", "album", "duration")}
+    unexcluded = await find_sibling_tracks(db, pseudo)
+    assert [r["provider_item_id"] for r in unexcluded] == ["e1", "e2"], (
+        "a pseudo-row excludes nothing; provider asc order"
+    )
 
 
 # ------------------------------------------------- session seam (step 3, D6)

@@ -100,3 +100,112 @@ Behaviour actually exercised (not just the green counts):
   new dependencies; no existing test adjusted.
 
 commit pending orchestrator
+
+## Step 2 — re-rank integration
+
+### Files
+
+- `backend/app/playback/plan.py` — D4 re-rank hook in the un-indexed
+  `(provider, item_id)` branch ONLY, after the one `music/item_by_uri`
+  enrichment (call count unchanged). `_candidate_pseudo_row` builds the
+  dedup-key inputs from the enriched raw dict via the *same* helpers
+  `_item_from_raw` now uses (`_title_from_raw` / `_album_from_raw` /
+  `_duration_from_raw`), so projection and sibling search cannot drift;
+  `mb_track_id` comes from the raw item's own `external_ids` under
+  `normalize.MB_RECORDING` only ("musicbrainz_trackid" never fills it —
+  normalize.py:29-31). `_pick_sibling` keeps in-scope providers only
+  (invariant 19, per-provider result cached), requires a priority row for
+  the sibling's provider, picks lowest with ties by `provider_id` asc
+  (SQL returns provider asc; strict `<` keeps the first seen), and the
+  sibling wins only STRICTLY below the candidate's own priority
+  (unranked candidate = `math.inf`; equal keeps candidate). Winner
+  re-pinned via `_item_from_row(winner, None)` with `track` forced back
+  to `null` (criterion 5). Zero MA calls added, zero writes.
+- `backend/app/db/priorities.py` — orchestrator-found defect (found by
+  orchestrator review of Step 1; negative control reproduced
+  `OperationalError: near "(": syntax error` before the fix, now pinned
+  by `test_find_sibling_tracks_excludes_a_real_rows_own_id`): the exclude
+  branch built `WHERE t.id != :exclude ((...)` — missing `AND`. Fixed to
+  `exclude = "t.id != :exclude AND " if "id" in row else ""`.
+- `backend/tests/test_playback_plan.py` — 14 new tests (below); imports
+  only extended (`plan_module`, `find_sibling_tracks`, `now_utc`,
+  `replace_priority`, `LOCAL`, `MB_RECORDING`, `MB_LOCAL_RECORDING`).
+
+### OBSERVED
+
+`uv run pytest -q tests/test_playback_plan.py tests/test_priorities_api.py
+tests/test_repo_priorities.py tests/test_playback_api.py` → `95 passed`
+(81 baseline + 14 new). `uv run pytest -q` FULL →
+`660 passed, 3 skipped, 1 warning in 38.92s` (baseline 646+3 skipped, +14,
+zero regressions). `uv run ruff check .` → `All checks passed!`;
+`uv run ruff format --check .` → `78 files already formatted`.
+
+New tests (all PASSED, `-v` observed):
+criterion 5 `test_rerank_pins_preferred_in_scope_sibling` (pins
+local--1/loc-1 — provider/provider_item_id/uri recomposed from the
+sibling, `track` null, metadata from the ROW — observed
+`title == "Get Lucky (24/96)"` ≠ raw's "Get Lucky"; invariant-2 DB
+snapshot before/after byte-identical incl. the un-indexed candidate never
+indexed; per-user: "other-user" pins SPOTIFY);
+call-count is asserted inside it: `_ma_calls(mock) ==
+["music/item_by_uri"]` — the re-ranked GET makes EXACTLY one
+`music/item_by_uri` and zero other MA commands.
+No-rerank (a) `test_rerank_no_priority_rows_keeps_candidate`;
+(b) `test_rerank_candidate_preferred_or_tied_keeps_candidate` (0<1 and
+the equal-numbers case); (c) `test_rerank_without_sibling_keeps_candidate`;
+(d) `test_rerank_out_of_scope_sibling_never_wins` (provider_config
+enabled=0 seeded via `db.execute` + `now_utc()`);
+(e) `test_track_id_selector_never_reranks` (provider preserved, plan
+identical with/without rows, items included);
+(f) `test_playlist_plans_byte_identical_with_and_without_priorities`
+(static AND smart, full-items compare, matching-metadata bait row never
+used); structural half `test_rerank_hook_unreachable_from_pin_and_playlist_branches`
+(monkeypatched `_rerank_candidate` raises → playlist + track_id builds
+succeed, hook never reached).
+Dedup-key direct-call cases: `test_dedup_key_mb_match_wins_across_differing_metadata`,
+`..._fallback_matches_case_and_whitespace_variants`,
+`..._fallback_rejects_plus_six_seconds`, `..._fallback_rejects_differing_artist`,
+`..._null_duration_matches_only_null`.
+Exclude-branch real row: `test_find_sibling_tracks_excludes_a_real_rows_own_id`
+(seeded row WITH id → excludes itself, sibling still returned; same-key
+pseudo-row without id → both included, provider asc). Negative control
+observed: reverting the AND makes exactly this test fail
+(`1 failed`), restoring makes it pass.
+
+### ASSUMPTIONS
+
+- Candidate URIs derived from the MockMA `_TRACKS_BY_URI` store: the only
+  streaming candidate the mock answers is `spotify--s://track/T1`
+  (SPOTIFY_TRACK, recording id `ma_fixtures.MB_RECORDING`) — used as the
+  un-indexed candidate; the sibling is seeded sharing that fixture id
+  (no hardcoded MB ids, no fixture edits). The unit spec's illustrative
+  `spotify--2`/`sp-1` pair is unreachable by the frozen mock — NOT a
+  FINDING since the mock answers a candidate of the same shape.
+- Candidate-side mb extraction reads the raw item's OWN `external_ids`
+  (contract wording), not `normalize.mb_ids` (which also scans nested
+  album/artists) — stricter against the "musicbrainz_trackid never
+  fills mb_track_id" rule.
+- Same-(provider, provider_item_id) sibling: no explicit exclusion — a
+  same-provider sibling carries the candidate's own priority number and
+  can never be *strictly* lower, so the strict-lower rule already keeps
+  the candidate.
+- Fast path (no priority rows → return before `find_sibling_tracks` /
+  `is_in_scope`, i.e. zero sibling SQL) kept behind the simple
+  `_rerank_candidate(...) is None` contract rather than a flag.
+- Scope checks are cached per provider inside the selection loop and run
+  only for siblings that already beat the candidate (fewer SQL reads,
+  identical outcome).
+- Byte-for-byte comparisons exclude `generated_at` (a wall-clock
+  `now_utc()` stamp, not plan content); items/selector/playlist compared
+  in full.
+
+### DEVIATIONS
+
+- None to file ownership: `app/ma/`, `app/api/`, schema, `frontend/`,
+  dependencies untouched; no fixture edited; no existing test adjusted.
+  (The dedup-key unit cases and the exclude-branch test live in
+  `test_playback_plan.py` per this step's explicit ownership/test
+  instructions, though `test_repo_priorities.py` notes behaviour cases are
+  "Step 2's" — ownership instruction wins; noted rather than moved.)
+
+commit pending orchestrator

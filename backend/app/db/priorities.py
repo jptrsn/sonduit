@@ -87,7 +87,7 @@ async def find_sibling_tracks(db: Database, row: dict) -> list[dict]:
     (NULL matches only NULL).
     """
     params = _sibling_params(row)
-    exclude = "t.id != :exclude " if "id" in row else ""
+    exclude = "t.id != :exclude AND " if "id" in row else ""
     params["exclude"] = row.get("id")
     return await db.query(
         f"SELECT {_TRACK_COLUMNS} FROM tracks AS t"

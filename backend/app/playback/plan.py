@@ -15,14 +15,32 @@ un-indexed selector, which enriches via **one** `music/item_by_uri` call
 `track: null`; a MA-side 404 raises `CandidateNotFound` (structured 404
 `candidate_not_found`), any other MA error propagates to the existing
 502/503 handlers.
+
+Unit 03 (intent D4) adds the provider-priority re-rank to that branch
+*only*: after the one enrichment call, the candidate's dedup-key fields
+feed `find_sibling_tracks`; a strictly-preferred (lower number, ties by
+`provider_id` asc), in-scope (invariant 19), priority-listed sibling is
+re-pinned row-side — `track` stays null, still zero writes, still
+**one** MA call (re-rank never touches MA). `track_id` pins and every
+playlist row are never re-ranked (criteria 6).
 """
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from app.db import PlaylistNotFound, get_items, get_playlist, get_track_by_id, now_utc
+from app.db import (
+    PlaylistNotFound,
+    find_sibling_tracks,
+    get_items,
+    get_playlist,
+    get_track_by_id,
+    list_priority,
+    now_utc,
+)
 from app.db.database import Database
 from app.ma import normalize
+from app.providers.scope import is_in_scope
 
 if TYPE_CHECKING:
     from app.ma.client import MusicAssistantClient
@@ -98,6 +116,39 @@ def _chain(rows: list[dict]) -> list[dict]:
     ]
 
 
+def _title_from_raw(raw: dict) -> str | None:
+    name = raw.get("name")
+    return name if isinstance(name, str) and name else None
+
+
+def _album_from_raw(raw: dict) -> str | None:
+    album = raw.get("album")
+    album_name = album.get("name") if isinstance(album, dict) else None
+    return album_name if isinstance(album_name, str) and album_name else None
+
+
+def _duration_from_raw(raw: dict) -> int | None:
+    duration = raw.get("duration")
+    if not isinstance(duration, int) or isinstance(duration, bool):
+        return None
+    return duration
+
+
+def _mb_recording_from_raw(raw: dict) -> str | None:
+    """The candidate's MB recording id from its own ``external_ids`` pairs.
+
+    Keyed by `normalize.MB_RECORDING` — ``tracks.mb_track_id`` stores the
+    recording id, and "musicbrainz_trackid" (an album-relative reference)
+    must never fill it (normalize.py:29-31).
+    """
+    for entry in raw.get("external_ids") or []:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+            ext_type, value = entry
+            if ext_type == normalize.MB_RECORDING and isinstance(value, str) and value:
+                return value
+    return None
+
+
 def _item_from_raw(raw: dict, provider: str, item_id: str, base_url: str) -> dict:
     """One PlanItem (frozen field set) projected from a raw MA item dict.
 
@@ -108,28 +159,90 @@ def _item_from_raw(raw: dict, provider: str, item_id: str, base_url: str) -> dic
     through the shared `normalize.artwork_url` resolver (invariant 8 keeps
     MA normalization in the seam).
     """
-    name = raw.get("name")
-    title = name if isinstance(name, str) and name else None
-    album = raw.get("album")
-    album_name = album.get("name") if isinstance(album, dict) else None
-    album_out = album_name if isinstance(album_name, str) and album_name else None
-    duration = raw.get("duration")
-    if not isinstance(duration, int) or isinstance(duration, bool):
-        duration = None
     return {
         "track": None,
         "provider": provider,
         "provider_item_id": item_id,
         "stream_url": None,
-        "duration": duration,
+        "duration": _duration_from_raw(raw),
         "artwork_url": normalize.artwork_url(raw, base_url),
         "next_hint": None,  # single item == last entry (D3)
-        "title": title,
+        "title": _title_from_raw(raw),
         "artist": normalize.artist_str(raw),
-        "album": album_out,
+        "album": _album_from_raw(raw),
         "uri": compose_uri(provider, item_id),
         "queue_item_id": None,
     }
+
+
+def _candidate_pseudo_row(raw: dict) -> dict:
+    """Dedup-key inputs for the un-indexed candidate (unit-03 frozen key).
+
+    Built from the enriched raw dict via the *same* helpers `_item_from_raw`
+    projects, so the projection and the sibling search can never drift;
+    `mb_track_id` is the raw item's MB_RECORDING external id (else None).
+    No `id` key: nothing is excluded (the candidate is not a tracks row).
+    """
+    return {
+        "title": _title_from_raw(raw),
+        "artist": normalize.artist_str(raw),
+        "album": _album_from_raw(raw),
+        "duration": _duration_from_raw(raw),
+        "mb_track_id": _mb_recording_from_raw(raw),
+    }
+
+
+async def _pick_sibling(
+    db: Database, siblings: list[dict], priorities: dict[str, int], own: float
+) -> dict | None:
+    """The re-rank winner among siblings, or None (candidate kept).
+
+    Keeps only in-scope providers (invariant 19; results cached per
+    provider) that HAVE a priority row, picks the lowest number with ties
+    by `provider_id` ascending (`find_sibling_tracks` returns provider asc,
+    so the strict `<` keeps the first seen), and the sibling wins only if
+    strictly lower than the candidate's own priority (unranked candidate =
+    infinity; equal numbers keep the candidate).
+    """
+    best: tuple[int, dict] | None = None
+    scope_cache: dict[str, bool] = {}
+    for sibling in siblings:
+        provider = sibling["provider"]
+        priority = priorities.get(provider)
+        if priority is None or priority >= own:
+            continue
+        if provider not in scope_cache:
+            scope_cache[provider] = await is_in_scope(db, provider)
+        if not scope_cache[provider]:
+            continue
+        if best is None or priority < best[0]:
+            best = (priority, sibling)
+    return best[1] if best else None
+
+
+async def _rerank_candidate(db: Database, user_id: str, raw: dict, provider: str) -> dict | None:
+    """D4 re-rank of the un-indexed candidate, or None (candidate as given).
+
+    Fast path: a user with **no** priority rows is unaffected — return
+    before any sibling/scope SQL (unit spec: "users with no priority rows
+    are unaffected"; observable as zero extra SQL). Otherwise the winning
+    sibling is re-pinned row-side through `_item_from_row` with `track`
+    forced back to null (criterion 5: the plan is still about the
+    un-indexed candidate's resolved source, not a pin). Zero writes, zero
+    MA calls.
+    """
+    rows = await list_priority(db, user_id)
+    if not rows:
+        return None
+    priorities = {row["provider_id"]: row["priority"] for row in rows}
+    own = priorities.get(provider, math.inf)
+    siblings = await find_sibling_tracks(db, _candidate_pseudo_row(raw))
+    winner = await _pick_sibling(db, siblings, priorities, own)
+    if winner is None:
+        return None
+    item = _item_from_row(winner, None)
+    item["track"] = None
+    return item
 
 
 async def build_plan(
@@ -183,10 +296,16 @@ async def build_plan(
         raw = await ma.get_item_by_uri(uri)
         if raw is None:
             raise CandidateNotFound(f"no MA item for {uri}")
+        # D4 re-rank hook: the ONLY plan-side re-rank site. It adds no MA
+        # call (one enrichment lookup above) and no writes (invariant 2);
+        # None keeps the candidate exactly as given.
+        item = await _rerank_candidate(db, user_id, raw, provider)
+        if item is None:
+            item = _item_from_raw(raw, provider, item_id, ma.base_url)
         return Plan(
             selector="provider_item_id",
             playlist=None,
             generated_at=now_utc(),
-            items=[_item_from_raw(raw, provider, item_id, ma.base_url)],
+            items=[item],
         )
     raise ValueError("exactly one selector form is required")
