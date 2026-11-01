@@ -1,7 +1,5 @@
 # Phase report — unit-02-playback-plan-api
 
-# Phase report — unit-02-playback-plan-api
-
 UNIT 02 (playback-plan-api): COMPLETE
 
 ## GO/NO-GO CHECK
