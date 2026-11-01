@@ -1,5 +1,113 @@
 # Phase report — unit-02-playback-plan-api
 
+# Phase report — unit-02-playback-plan-api
+
+UNIT 02 (playback-plan-api): COMPLETE
+
+## GO/NO-GO CHECK
+
+- What it was: the §6.3/D6 seam is *observable end-to-end on the mock
+  device*: plan GETs are MA-free and write-free; play reaches MA exactly
+  once via `queue_play_media(replace)`; the queue readback shows the
+  mutation (track 1 → next → track 2); the whitelist and duality hold.
+- Did you run it: YES
+- What you observed: `test_playback_api.py` plays a seeded playlist on
+  KITCHEN — mock receives exactly one `player_queues/play_media` with the
+  ordered URIs + `option: "replace"`; response items carry `qi-1..n`,
+  `next_hint` gains `qi-2`; `cmd/next` advances `current_index` in the
+  returned snapshot **and** a follow-up queue GET; `/cmd/seek` → 422 with
+  the mock log empty (whitelist refuses before MA); unknown player → 404
+  `player_not_found` with only `players/all` in the log (pre-check first);
+  all five routes answer identically bare and under
+  `X-Ingress-Path: /api/sonduit`.
+
+## Completion-criteria mapping (unit spec order)
+
+1. playlist plan stored-position order, §6.3 names, `stream_url` null,
+   next_hint chain last-null, `playlist:{id,name,is_smart}`, **zero MA
+   commands** — `test_playback_api` shape/order/zero-log + `test_playback_plan`.
+2. smart order = frozen compiler via `get_items` (no rule logic) — plan
+   test asserts equality with `get_items`.
+3. XOR 422s (none/two/half-pair), foreign/missing playlist → 404
+   `playlist_not_found`, missing track_id → 404 `track_not_found` —
+   api tests (XOR matrix + 404 bodies).
+4. `track_id` pins (provider preserved); un-indexed selector → `track:
+   null`, enriched from **one** `music/item_by_uri` (count-pinned), MA 404
+   → 404 `candidate_not_found` — plan+api tests.
+5. plan GETs and play never write tracks (seeded rows identical; un-indexed
+   leaves zero new rows) — both test files (invariant 2 at DB level).
+6. play → exactly one `play_media` (ordered URIs, `option:"replace"`),
+   items sequential `queue_item_id`s, `next_hint.queue_item_id`,
+   `queue.state == "playing"` — api test.
+7. unknown `player_id` on play/queue/cmd → 404 `player_not_found`; MA
+   failure on queue route → 502 `ma_error` (existing handlers) — api tests.
+8. `GET /api/players` exact four fields × two fixtures (no raw leakage);
+   queue GET before play → idle/null `current_item`; after play → item 1 —
+   api tests.
+9. `/cmd/seek` → 422; `/cmd/next` → 200 + advanced `current_index`
+   (observed mutation) — api tests.
+10. all five routes duality (bare vs `X-Ingress-Path`) — api matrix +
+    negative control.
+
+## OBSERVED — consolidated (step sections hold verbatim tails)
+
+- Read-only plan paths: zero MA commands in the request log (playlist,
+  track_id, and session selector-validation cases); zero writes pinned at
+  DB level (rows byte-identical, un-indexed pair leaves `tracks` count
+  unchanged).
+- Un-indexed selector: exactly one `music/item_by_uri` (call-count
+  asserted), defensive projection (empty name → title null, still 200),
+  artwork only via `normalize.artwork_url` (invariant 16).
+- Play: single `play_media` (args exact), enriched `qi-*` ids + next_hint
+  ids, 501-item playlist → readback `limit == 500`, item 501 id null
+  (fact 11); empty playlist → 200/nulls (never-played/empty IDLE shapes).
+- Transport: whitelist 422s before any MA call; `players/all` asked once
+  per cmd request (shared `_snapshot`).
+
+## NOT VERIFIED
+
+- Container checks: none expected (no Dockerfile/compose change) — manual
+  (human), tests-only device policy.
+- Real-MA behaviour: grounded in the intent's cited 2.10.6 source/facts +
+  U1's source-verified mock, not a live instance (repo policy).
+- SPA consumption of these routes (picker/bar e2e): U4/U5 scope.
+
+## DEVIATIONS
+
+- **Two approved spec-override rulings** (spec said "No changes to
+  app/db/ … app/ma/" — both additions are read-only and forced):
+  (1) `app/db/repositories.py get_track_by_id` — the `track_id` pin needs
+  a by-id read; invariant 5 keeps SQL in `app/db/` (precedent:
+  `get_track` itself). (2) `MusicAssistantClient.base_url` property —
+  invariant 16 mandates the shared artwork resolver outside the client;
+  the env-reading alternative would diverge from the client's transport.
+  Both documented in their docstrings.
+- Selector XOR enforced by the shared `_check_selector` helper (route) +
+  `_validated` (session) instead of a pydantic `model_validator` — same
+  standard 422 body shape (criterion 3 observable is met); shared by GET
+  and POST.
+- Duality body-compare excludes `generated_at` (microsecond stamp); all
+  other fields compared exactly; `cmd/next` pair replays before each call.
+- `plan.build_plan` gained keyword-only `ma` (needed by the un-indexed
+  form); plan-only `next_hint` keeps exactly 3 keys (play-side models
+  subclass) so S1 exactness pins hold.
+- Build-step commits made by the orchestrator (no sub-agent commits) per
+  the backlog Resume playbook.
+
+## GATES (orchestrator's own final verbatim runs, from `backend/`)
+
+```
+uv run pytest -q:             623 passed, 3 skipped, 1 warning in 38.12s
+uv run ruff check .:          All checks passed!
+uv run ruff format --check .: 75 files already formatted
+```
+
+## UNKNOWN
+
+- none
+
+---
+
 ## Step 1 — plan builder + GET /playback-plan
 
 Files created/modified (exactly the ownership list):
