@@ -71,6 +71,11 @@ class MusicAssistantClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
+    @property
+    def base_url(self) -> str:
+        """The configured MA base URL (artwork resolution — invariant 16)."""
+        return self._config.base_url
+
     async def _command(self, command: str, args: dict[str, Any]) -> Any:
         """Call one MA command and return its raw JSON result."""
         payload = {"message_id": uuid.uuid4().hex, "command": command, "args": args}

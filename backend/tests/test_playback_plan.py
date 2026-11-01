@@ -1,12 +1,14 @@
-"""Playback plan builder, DB level (unit-02 step 1, criteria 1-3, 5).
+"""Playback plan builder, DB level (unit-02 steps 1-2, criteria 1-5).
 
 Exercises `app.playback.build_plan` directly on the temp-file `db` fixture:
 stored-position order, the uri/next_hint composition, the frozen PlanItem
 field set, smart membership equality against `get_items` (the frozen
 compiler — no rule logic duplicated here), owner scoping, the track_id pin,
-and the zero-write invariant (invariant 2) asserted at the DB.
+the un-indexed (provider, item_id) selector (one `music/item_by_uri` call,
+criterion 4), and the zero-write invariant (invariant 2) asserted at the DB.
 """
 
+import httpx
 import pytest
 
 from app.db import (
@@ -17,7 +19,11 @@ from app.db import (
     get_or_insert_track,
     set_user_rating,
 )
+from app.ma.client import MusicAssistantClient
+from app.ma.config import MAConfig
 from app.playback import build_plan
+from app.playback.plan import CandidateNotFound, compose_uri
+from tests.ma_fixtures import BASE, PROXY_ALBUM, SPOTIFY, TOKEN, MockMA
 
 PLAN_ITEM_KEYS = {
     "track",
@@ -217,7 +223,113 @@ async def test_no_selector_raises_value_error(db):
         await build_plan(db, "test-user")
 
 
-async def test_unindexed_selector_not_implemented_until_step_2(db):
-    """S2 replaces this dispatch; no step-1 test touches the MA path."""
-    with pytest.raises(NotImplementedError, match="unit-02 step 2"):
+# ------------------------------------------------- un-indexed (provider, item_id)
+
+
+def _ma_calls(mock: MockMA) -> list[str]:
+    """Commands in the mock's request log (call-count assertions, criterion 4)."""
+    return [body.get("command") for _, body in mock.requests]
+
+
+async def test_unindexed_selector_projects_with_exactly_one_ma_call(db):
+    """Criterion 4: track null, enriched fields, ONE music/item_by_uri call."""
+    mock = MockMA()
+    plan = await build_plan(db, "test-user", ma=mock.client(), provider=SPOTIFY, item_id="T1")
+
+    assert plan.selector == "provider_item_id"
+    assert plan.playlist is None
+    assert plan.generated_at
+    (item,) = plan.items
+    assert set(item) == PLAN_ITEM_KEYS
+    assert item["track"] is None  # un-indexed candidate (D6)
+    assert item["provider"] == SPOTIFY  # preserved as given
+    assert item["provider_item_id"] == "T1"
+    assert item["uri"] == compose_uri(SPOTIFY, "T1")
+    assert item["stream_url"] is None
+    assert item["queue_item_id"] is None
+    assert item["next_hint"] is None  # single item == last entry (D3)
+    assert item["title"] == "Get Lucky"
+    assert item["artist"] == "Daft Punk"
+    assert item["album"] == "Random Access Memories"
+    assert item["duration"] == 369
+    # Fixture reality: the track has no images of its own, so the resolver
+    # (normalize.artwork_url, invariant 16) falls back to the album image's
+    # injected imageproxy id.
+    assert item["artwork_url"] == f"{BASE}/imageproxy/{PROXY_ALBUM}"
+    # Exactly one music/item_by_uri and nothing else on this path.
+    assert _ma_calls(mock) == ["music/item_by_uri"]
+
+
+async def test_unindexed_selector_ma_not_found_raises_candidate_not_found(db):
+    """Criterion 4: MA 404 (client -> None) becomes CandidateNotFound."""
+    mock = MockMA()
+    with pytest.raises(CandidateNotFound, match="spotify--s://track/NOPE"):
+        await build_plan(db, "test-user", ma=mock.client(), provider=SPOTIFY, item_id="NOPE")
+    assert _ma_calls(mock) == ["music/item_by_uri"]  # one lookup, then the raise
+
+
+async def test_unindexed_selector_requires_ma(db):
+    """The provider+item_id form cannot run without the client (D2)."""
+    with pytest.raises(ValueError, match="ma required"):
         await build_plan(db, "test-user", provider="local", item_id="x")
+
+
+async def test_unindexed_selector_half_pair_raises_value_error(db):
+    """Router 422s the half-pair; the builder still refuses it directly."""
+    mock = MockMA()
+    with pytest.raises(ValueError, match="together"):
+        await build_plan(db, "test-user", ma=mock.client(), provider="local")
+    assert _ma_calls(mock) == []
+
+
+async def test_unindexed_selector_empty_name_item_reads_as_nulls(db):
+    """Spec "empty-name items": name "" -> title None, still a built plan."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "item_id": "E1",
+                "provider": SPOTIFY,
+                "name": "",
+                "media_type": "track",
+                "artists": [],
+                "album": None,
+                "metadata": {"images": []},
+            },
+        )
+
+    ma = MusicAssistantClient(
+        MAConfig(base_url=BASE, access_token=TOKEN), transport=httpx.MockTransport(handler)
+    )
+    try:
+        plan = await build_plan(db, "test-user", ma=ma, provider=SPOTIFY, item_id="E1")
+    finally:
+        await ma.aclose()
+    (item,) = plan.items
+    assert (item["title"], item["artist"], item["album"]) == (None, None, None)
+    assert item["duration"] is None  # missing -> null, never a 500
+    assert item["artwork_url"] is None
+    assert item["uri"] == compose_uri(SPOTIFY, "E1")
+
+
+async def test_unindexed_plan_writes_nothing(db):
+    """Criterion 5: the un-indexed selector leaves zero new rows (invariant 2)."""
+    await _seed_static(db)
+    row, _ = await get_or_insert_track(db, "local", "z", {"title": "Rated"})
+    await set_user_rating(db, row["id"], "test-user", 70)
+    before = {
+        table: await _snapshot(db, table) for table in ("tracks", "playlist_items", "user_ratings")
+    }
+    count_before = (await db.query("SELECT COUNT(*) AS n FROM tracks"))[0]["n"]
+
+    # SPOTIFY/T1 is absent from tracks: the plan must resolve it without
+    # inserting it (lazy insertion is the telemetry trigger's job, D8.7).
+    plan = await build_plan(db, "test-user", ma=MockMA().client(), provider=SPOTIFY, item_id="T1")
+    assert plan.items and plan.items[0]["track"] is None
+
+    after = {
+        table: await _snapshot(db, table) for table in ("tracks", "playlist_items", "user_ratings")
+    }
+    assert after == before  # byte-identical seeded rows
+    assert (await db.query("SELECT COUNT(*) AS n FROM tracks"))[0]["n"] == count_before

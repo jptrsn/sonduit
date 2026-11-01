@@ -1,24 +1,29 @@
-"""Playback plan API surface (unit-02 step 1: GET /playback-plan).
+"""Playback plan API surface (unit-02 steps 1-2: GET /playback-plan).
 
 The frozen D6 contract: selector XOR query params (none / two forms / an
 incomplete provider+item_id pair → standard FastAPI 422 via
 RequestValidationError), response `{selector, playlist, generated_at,
 items}`, and the §6.3 PlanItem field set + title/artist/album/uri +
-queue_item_id. `stream_url` is always null (D1/D3). Plan reads make zero MA
-calls; MA errors on later steps ride the existing register_ma_error_handlers.
-User resolution honours X-Remote-User-Id (invariant 7); the Ingress prefix is
-applied by the app middleware (invariant 14).
+queue_item_id. `stream_url` is always null (D1/D3). The playlist/pinned
+reads make zero MA calls; the un-indexed selector enriches through the
+builder's single `music/item_by_uri` call and answers MA-404 as structured
+404 `candidate_not_found`. MA errors ride the existing
+register_ma_error_handlers (502/503). User resolution honours
+X-Remote-User-Id (invariant 7); the Ingress prefix is applied by the app
+middleware (invariant 14).
 """
 
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.api.tracks import TrackNotFound
 from app.db import REMOTE_USER_HEADER, resolve_user_id
 from app.playback import build_plan
+from app.playback.plan import CandidateNotFound
 
 router = APIRouter()
 
@@ -112,11 +117,16 @@ async def get_playback_plan(
     provider: str | None = None,
     item_id: str | None = None,
 ) -> PlaybackPlanOut:
-    """Read-only plan for one selector form (D1: no MA call, no writes)."""
+    """Read-only plan for one selector form (no writes, invariant 2).
+
+    The playlist/pinned paths issue zero MA calls (D1); the un-indexed
+    selector enriches via the builder's one `music/item_by_uri` call (D6).
+    """
     _check_selector(playlist_id=playlist_id, track_id=track_id, provider=provider, item_id=item_id)
     plan = await build_plan(
         _db(request),
         _user(request),
+        ma=request.app.state.ma,
         playlist_id=playlist_id,
         track_id=track_id,
         provider=provider,
@@ -138,10 +148,16 @@ async def get_playback_plan(
 def register_playback_error_handlers(application) -> None:
     """The playback surface's structured error handlers.
 
-    Step 1 registers nothing: the playlist/track_id 404s are answered by the
-    existing global handlers (PlaylistNotFound, TrackNotFound) and MA errors
-    ride register_ma_error_handlers (502/503). The playback-specific handlers
-    (candidate_not_found, player_not_found) arrive with steps 2-4 — specific
-    exception classes only, the providers.py pattern (invariant 23).
+    Specific exception classes only, the providers.py pattern (invariant
+    23). `CandidateNotFound` (un-indexed selector, MA-side 404) answers the
+    structured 404 `candidate_not_found`. The playlist/track_id 404s ride
+    the existing global handlers (PlaylistNotFound, TrackNotFound); MA
+    failures ride register_ma_error_handlers (502/503 — no new handler,
+    fact 12). `player_not_found` arrives with step 3/4.
     """
-    return None
+
+    @application.exception_handler(CandidateNotFound)
+    async def candidate_not_found(request: Request, exc: CandidateNotFound) -> JSONResponse:
+        return JSONResponse(
+            status_code=404, content={"error": {"type": "candidate_not_found", "detail": str(exc)}}
+        )

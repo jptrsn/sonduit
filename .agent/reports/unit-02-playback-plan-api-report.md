@@ -95,3 +95,88 @@ DEVIATIONS:
   (invariant 23).
 
 commit pending orchestrator
+
+## Step 2 — single-track selectors + un-indexed enrichment
+
+Files created/modified (exactly the ownership list):
+
+- `backend/app/playback/plan.py` — replaced the `NotImplementedError`
+  dispatch: keyword-only `ma` param on `build_plan`; new
+  `CandidateNotFound(LookupError)`; un-indexed selector composes the URI,
+  calls `ma.get_item_by_uri` exactly once, maps raw-None (MA 404) to
+  `CandidateNotFound(f"no MA item for {uri}")`, and projects
+  `_item_from_raw` (`track`/`stream_url`/`next_hint`/`queue_item_id` null;
+  title non-empty-str-guarded; `artist` via `normalize._artist_str`;
+  album dict-name guarded; duration int-not-bool guarded; `artwork_url`
+  via `normalize.artwork_url(raw, ma.base_url)` — invariant 16 reuse).
+  Module docstring's "step 2 lands later" note updated. `track_id` pin
+  untouched (never re-ranked — S3/S4/U3 territory).
+- `backend/app/api/playback.py` — route passes `ma=request.app.state.ma`;
+  `register_playback_error_handlers` now registers the **specific**
+  `CandidateNotFound` class → 404 `{"error": {"type":
+  "candidate_not_found", "detail": str(exc)}}` (invariant 23; no catch-alls;
+  MA errors still ride `register_ma_error_handlers` — fact 12, no new
+  handler).
+- `backend/app/ma/client.py` — ONE additive read-only `base_url` property
+  (orchestrator ruling, DEVIATIONS below); nothing else touched.
+- `backend/tests/test_playback_plan.py` — S1 placeholder
+  (`test_unindexed_selector_not_implemented_until_step_2`) replaced by six
+  un-indexed tests: projection + call-count (`== ["music/item_by_uri"]`),
+  MA-not-found → `CandidateNotFound`, `ma`-required ValueError, half-pair
+  ValueError, empty-name item → nulls (direct `httpx.MockTransport`),
+  zero-write (seeded rows byte-identical + tracks COUNT unchanged for the
+  absent SPOTIFY/T1 pair).
+- `backend/tests/test_playback_api.py` — four new tests: full shape + one
+  `music/item_by_uri`, unknown item → 404 `candidate_not_found` exact body,
+  zero-write via side sqlite3 connection, `mock.fail="http500"` after
+  seeding → 502 `ma_error`. S1's zero-MA pins kept passing unchanged
+  (playlist/track_id GETs on the ma-bearing app add no commands).
+
+OBSERVED (verbatim tails, run from `backend/`):
+
+```
+$ uv run pytest -q tests/test_playback_plan.py tests/test_playback_api.py
+29 passed, 1 warning in 0.26s
+$ uv run pytest -q
+594 passed, 3 skipped, 1 warning in 34.79s   (was 585 + 3 skipped; +9 here)
+$ uv run ruff check .
+All checks passed!
+$ uv run ruff format --check .
+74 files already formatted
+```
+
+Container checks: none required (no Dockerfile change) — N/A, manual
+(human) per tests-only device policy.
+
+ASSUMPTIONS:
+
+- Half-pair (`provider` xor `item_id`) reaching the builder directly
+  raises `ValueError("provider and item_id must be provided together")` —
+  minimal reading of the selector contract; the router already 422s it and
+  no MA call is made (asserted).
+- MA not-found is recognised exactly where the brief says: the client's
+  documented raw-None (its 404 mapping); any other MA status propagates as
+  `MAAPIError`/`MAConnectionError` to the existing 502/503 handlers.
+- Artwork expectation asserted per fixture reality: the SPOTIFY_TRACK has
+  no own images → resolver falls back to the album image's `proxy_id` →
+  `<BASE>/imageproxy/<PROXY_ALBUM>` (normalize.artwork_url, invariant 16 —
+  never re-implemented).
+- Zero-write API check reads the temp DB over a side `sqlite3` connection
+  (WAL readers don't block the app writer) because the async `db` object
+  belongs to the TestClient's event loop.
+- `CandidateNotFound` imported by the API from `app.playback.plan`
+  directly — `app/playback/__init__.py` is not on this step's ownership
+  list, so it was not extended.
+
+DEVIATIONS:
+
+- Approved orchestrator ruling #2: added the `base_url` property to
+  `MusicAssistantClient` despite the unit spec's "No changes to app/ma/" —
+  invariant 16 mandates the shared artwork resolver outside the client and
+  reading `MA_BASE_URL` in the playback layer would diverge from the
+  client's transport target. Additive read-only property, docstring as
+  ruled; no other `app/ma/` change.
+- No further deviations: `track_id` pin untouched; no schema change; no
+  dependencies; no new MA-error handler (fact 12).
+
+commit pending orchestrator
