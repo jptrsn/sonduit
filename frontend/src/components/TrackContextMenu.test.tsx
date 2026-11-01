@@ -8,6 +8,7 @@ import {
   PLAYLIST_ITEMS_UPDATED_EVENT,
   TrackContextMenu,
   payloadFromBrowseRow,
+  payloadFromSearchRow,
   payloadFromTrackRow,
 } from './TrackContextMenu'
 import { PLAYLISTS_CHANGED_EVENT } from './PlaylistsDrawer'
@@ -17,7 +18,14 @@ import { stubFetch } from '../test/fetch-stub'
 import type { FetchCall, StubResponse } from '../test/fetch-stub'
 import { fireResize, stubViewportRect } from '../test/virtual'
 import { playlist404, kind400, ma502 } from '../test/fixtures'
-import type { BrowseRow, ItemPayload, PlaylistItemRow, PlaylistOut, TrackRow } from '../lib/types'
+import type {
+  BrowseRow,
+  ItemPayload,
+  PlaylistItemRow,
+  PlaylistOut,
+  SearchRow,
+  TrackRow,
+} from '../lib/types'
 
 // Unit-05 step 5, criteria 7–10 (vitest half): the D6 context menu — the
 // two one-call flows (instant create = ONE POST /playlists {name,
@@ -96,6 +104,45 @@ const MIDNIGHT_IDENTITY: ItemPayload = {
   album: "Hurry Up, We're Dreaming",
   duration: 245,
   artwork_url: IMAGEPROXY_URL,
+}
+
+// U4 criterion 1 (review round 1): a SearchResult-shaped row (backend/
+// app/ma/models.py) — name IS the title, item_id IS the provider item id,
+// no `track` candidate object. The artist variant exercises the non-track →
+// null → no-menu rule (the payloadFromBrowseRow parity).
+function searchRow(
+  partial: Partial<SearchRow> & Pick<SearchRow, 'item_id' | 'name'>,
+): SearchRow {
+  return {
+    media_type: 'track',
+    provider: PROVIDER,
+    uri: null,
+    artwork_url: null,
+    artist: null,
+    album: null,
+    duration: null,
+    mb_track_id: null,
+    mb_album_id: null,
+    mb_artist_id: null,
+    ...partial,
+  }
+}
+const getLucky = searchRow({
+  item_id: 'track-1',
+  name: 'Get Lucky',
+  provider: 'spotify--s',
+  artist: 'Daft Punk',
+  album: 'Random Access Memories',
+  duration: 369,
+})
+const getLuckyIdentity: ItemPayload = {
+  provider: 'spotify--s',
+  provider_item_id: 'track-1',
+  title: 'Get Lucky',
+  artist: 'Daft Punk',
+  album: 'Random Access Memories',
+  duration: 369,
+  artwork_url: null,
 }
 
 function playlistOut(id: number, name: string, isSmart: boolean): PlaylistOut {
@@ -213,17 +260,25 @@ function LocationDisplay() {
 
 // Direct menu render with a mock anchor, under ThemeProvider + MemoryRouter
 // (the contract's integration surface). The harness owns open-state the way
-// the views do: onClose nulls the anchor, so an item click closes the menu.
+// the views do: onClose nulls the anchor AND identity pair (the LibraryView/
+// BrowseView menu state verbatim), so the unit test observes the same
+// snapshot discipline the production views impose.
 function renderMenu(identity: ItemPayload | null) {
   const anchor = document.createElement('div')
   document.body.appendChild(anchor)
   function Stateful() {
-    const [menuOpen, setMenuOpen] = useState(true)
+    const [menu, setMenu] = useState<{
+      anchor: HTMLElement
+      identity: ItemPayload | null
+    } | null>({
+      anchor,
+      identity,
+    })
     return (
       <TrackContextMenu
-        anchor={menuOpen ? anchor : null}
-        identity={identity}
-        onClose={() => setMenuOpen(false)}
+        anchor={menu?.anchor ?? null}
+        identity={menu?.identity ?? null}
+        onClose={() => setMenu(null)}
       />
     )
   }
@@ -287,6 +342,12 @@ describe('TrackContextMenu — payload adapters (D6 identity)', () => {
       duration: 245,
       artwork_url: null,
     })
+  })
+
+  it('payloadFromSearchRow maps the SearchResult fields (name→title, item_id→provider_item_id); non-track → null (no menu)', () => {
+    expect(payloadFromSearchRow(getLucky)).toEqual(getLuckyIdentity)
+    expect(payloadFromSearchRow(searchRow({ item_id: 'a-1', name: 'Daft Punk', media_type: 'artist' }))).toBeNull()
+    expect(payloadFromSearchRow(searchRow({ item_id: 'al-1', name: 'RAM', media_type: 'album' }))).toBeNull()
   })
 
   it('a null identity opens no menu at all (non-track browse row)', async () => {
@@ -510,9 +571,29 @@ describe('TrackContextMenu — "Play on…" picker (unit-04 criteria 1/2/4)', ()
     })
   })
 
+  it('search-derived identity (criterion 1): menu opens with THREE items → "Play on…" → Kitchen → ONE POST {player_id, provider, item_id}, never track_id', async () => {
+    const { postTo } = stubMenu()
+    const identity = payloadFromSearchRow(getLucky)
+    expect(identity).not.toBeNull()
+    renderMenu(identity)
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(3)
+    const dialog = await openPicker('Play on…')
+    await pickKitchen(dialog)
+    await waitFor(() => expect(playPosts(postTo)).toHaveLength(1))
+    const body = JSON.parse(String(playPosts(postTo)[0]?.init.body)) as Record<string, unknown>
+    expect(body).toEqual({
+      player_id: 'kitchen-speaker',
+      provider: 'spotify--s',
+      item_id: 'track-1',
+    })
+    expect(body).not.toHaveProperty('track_id')
+  })
+
   it('the snapshot survives the menu closing: identity nulled at close, playOn still uses the clicked row', async () => {
-    // renderMenu's onClose nulls the anchor the moment the menu closes (the
-    // views' pattern) — the picker must still carry the clicked row.
+    // renderMenu's onClose nulls the anchor AND identity the moment the
+    // menu closes (the views' pattern, state-driven) — the picker must
+    // still carry the clicked row through its click-time snapshot.
     const { postTo } = stubMenu()
     renderMenu(trackIdentity)
     const dialog = await openPicker('Play on…')

@@ -449,3 +449,128 @@ All checks passed!
   green verbatim.
 
 commit pending orchestrator
+
+## Review round 1 — dispositions
+
+PR #22 round-1 VERDICT: CHANGES_REQUESTED. Dispositions below; gates
+re-run tails verbatim at the end. No git state changes; nothing committed.
+
+### F1 (major) — SearchView renders no context menu: ACCEPT-WIRE
+
+Criterion 1 names Search-track rows for the three-action menu, but
+`SearchView.tsx` shipped (intent 4's U6) with no menu at all — the gap
+predated this PR; criterion 1 makes U4 own it. Orchestrator ruling:
+wire it. **Documented scope deviation:** criterion over step-file list
+(same ruling pattern as U2's read-only additions) — `SearchView.tsx` +
+`SearchView.test.tsx` added to this unit's ownership for the fix round.
+
+Wiring mirrors BrowseView exactly: menu state `{anchor, identity}`,
+`onRowContextMenu` gated to `media_type === 'track'`, one
+`TrackContextMenu` per view, `onClose` nulls the pair, fetch resets the
+menu. New adapter `payloadFromSearchRow` (TrackContextMenu.tsx, with the
+other adapters): SearchResult's own fields — `name`→`title`,
+`item_id`→`provider_item_id` — the seven identity fields WITHOUT
+`track_id`; any non-`track` media_type → null → no menu (the
+payloadFromBrowseRow rule). Backend truth checked against
+`app/ma/models.py::SearchResult` (media_type is the discriminator; there
+is no `track` candidate object on a search row).
+
+Tests added: `SearchView.test.tsx` — right-click track row → exactly the
+three menuitems (two frozen D6 originals + "Play on…"); right-click
+artist row → no menu; "Play on…" → picker → Kitchen → EXACTLY ONE POST
+`{player_id, provider, item_id}`, `track_id` absent.
+`TrackContextMenu.test.tsx` — `payloadFromSearchRow` adapter case
+(fields verbatim; artist/album → null) and a search-derived identity
+probe (menu opens with THREE items → provider+item_id POST, never
+track_id).
+
+No e2e search journey added (criterion 1 is a vitest criterion; e2e
+kept as merged). **Suggestion for a later round:** an e2e probe that
+right-clicks a search track row would pin the flow at the browser level
+— deliberately not added here.
+
+### F2 (minor) — PlayerPickerDialog.test.tsx disabled-row comment: ACCEPT
+
+The claim "ButtonBase swallows the activation while disabled" is false
+on the installed @mui/material 7.3.11 (ButtonBase.js:269 passes `onClick`
+unguarded; the `!disabled` checks are keyboard-path only; synthetic
+dispatch bypasses Mui-disabled's pointer-events CSS). Comment corrected
+to the truth: the activation DOES reach `select()`; what blocks the POST
+is `select()`'s own `!player.available` guard — matching the already-
+correct component comment (PlayerPickerDialog.tsx:98–100). Test logic
+unchanged (it was pinning the right thing for the wrong stated reason).
+
+### F3 (nit) — renderMenu kept `identity` constant: ACCEPT
+
+`renderMenu` is now state-driven exactly like the views
+(LibraryView.tsx:256–259): one `{anchor, identity}` state object,
+`onClose` nulls BOTH. The "identity nulled at close" snapshot test now
+observes the real discipline instead of a constant. **No fallout:** all
+18 pre-existing TrackContextMenu tests stayed green under the change —
+no test relied on a live identity after close (every flow snapshots at
+click, as designed), so there is no finding to report.
+
+### Gates (fix-round re-runs, verbatim tails)
+
+`cd frontend && npm run test:unit`:
+```
+ Test Files  19 passed (19)
+      Tests  263 passed (263)
+   Start at 16:56:48
+   Duration  6.77s (transform 654ms, setup 1.23s, collect 9.69s, tests 23.70s, environment 4.70s, prepare 812ms)
+```
+(258 baseline + 5 new: 3 in SearchView.test.tsx, 2 in TrackContextMenu.test.tsx)
+
+`cd frontend && npm run lint`:
+```
+> sonduit-frontend@1.0.0 lint
+> eslint .
+```
+(clean)
+
+`cd frontend && npm run build`:
+```
+dist/index.html                  0.48 kB │ gzip:   0.33 kB
+dist/assets/index-Bq0Oj6c-.js  704.67 kB │ gzip: 215.99 kB
+✓ built in 1.35s
+```
+(chunk-size advisory pre-existing; tsc -b clean)
+
+`cd frontend && npm run test:e2e`:
+```
+  36 passed (48.9s)
+```
+
+`cd backend && uv run pytest -q`:
+```
+660 passed, 3 skipped, 1 warning in 36.10s
+```
+
+`cd backend && uv run ruff check .`:
+```
+All checks passed!
+```
+
+`cd backend && uv run ruff format --check .`:
+```
+78 files already formatted
+```
+
+### Round-1 assumptions
+
+- The SearchView menu is contextmenu-triggered only (no per-row overflow
+  IconButton): the finding names `onRowContextMenu` and the
+  criterion-10 trigger-parity criterion belongs to Browse, not Search.
+- The new SearchView menu tests run under real timers (nested
+  beforeEach) because the flows are userEvent + MUI-transition driven
+  (the TrackContextMenu.test convention); the debounce tests keep the
+  fake-timer harness.
+- Search-track gating uses `media_type === 'track'` (the backend
+  SearchResult discriminator, confirmed in app/ma/models.py).
+
+### Round-1 deviations
+
+- SearchView.tsx / SearchView.test.tsx edited under the F1
+  criterion-over-file-list ruling (documented above).
+- Nothing else touched: backend untouched, e2e specs untouched, no
+  commits.

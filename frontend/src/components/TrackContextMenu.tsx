@@ -27,6 +27,7 @@ import type {
   PlaylistItemRow,
   PlaylistOut,
   PlaybackSelector,
+  SearchRow,
   TrackRow,
 } from '../lib/types'
 
@@ -122,6 +123,28 @@ export function payloadFromBrowseRow(row: BrowseRow): ItemPayload | null {
     album: track.album,
     duration: track.duration,
     artwork_url: track.artwork_url,
+  }
+}
+
+// Search rows are the catalog path: a `track`-typed result carries its own
+// seven identity fields (app/ma/models.py SearchResult — name IS the title,
+// item_id IS the provider item id), and unlike browse there is no `track`
+// candidate object. Any other media_type (artist/album/…) has no track
+// identity → null → no menu (the same rule as payloadFromBrowseRow). U4
+// criterion 1: Search-track rows get the three-action menu; the picker's
+// provider+item_id selector (D2) is exactly the un-indexed-candidate form.
+export function payloadFromSearchRow(row: SearchRow): ItemPayload | null {
+  if (row.media_type !== 'track') {
+    return null
+  }
+  return {
+    provider: row.provider,
+    provider_item_id: row.item_id,
+    title: row.name,
+    artist: row.artist,
+    album: row.album,
+    duration: row.duration,
+    artwork_url: row.artwork_url,
   }
 }
 

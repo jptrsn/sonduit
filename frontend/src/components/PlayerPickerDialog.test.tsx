@@ -173,10 +173,13 @@ describe('PlayerPickerDialog — unavailable player (criterion 2)', () => {
     expect(disabledRow).toHaveAttribute('aria-disabled', 'true')
     expect(disabledRow).toHaveClass('Mui-disabled')
     expect(disabledRow).toHaveTextContent('unavailable')
-    // Unpressable: fireEvent bypasses userEvent's disabled guard and MUI's
-    // pointer-events check, so this pins the component's OWN click guard —
-    // ButtonBase swallows the activation while disabled and select() never
-    // runs.
+    // Unpressable: fireEvent bypasses userEvent's disabled guard, and on
+    // the installed @mui/material 7.3.11 ButtonBase passes onClick through
+    // UNGUARDED (its !disabled checks are keyboard-path only) while
+    // synthetic dispatch bypasses Mui-disabled's pointer-events CSS — the
+    // activation DOES reach select(); what blocks the POST is select()'s
+    // own !player.available guard (PlayerPickerDialog.tsx, the component
+    // comment at the guard is the accurate account).
     fireEvent.click(disabledRow)
     await waitFor(() => expect(postTo('/api/playback-plan/play')).toHaveLength(0))
     expect(postTo('/api/playback-plan/play')).toHaveLength(0)

@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -226,5 +227,97 @@ describe('SearchView — criterion 11/12: MA-down and error states', () => {
     await runTimers(300)
     expect(screen.getByRole('alert')).toHaveTextContent('provider_disabled')
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
+  })
+})
+
+// Unit-04 criterion 1 (PR #22 round 1, orchestrator ruling: wire it):
+// Search-track rows carry the three-action D6 menu — the two frozen D6
+// originals plus "Play on…" — while non-track results open nothing (the
+// payloadFromSearchRow null → no-menu rule, browse parity). "Play on…"
+// uses the D2 provider+item_id selector: search candidates are un-indexed,
+// there is no tracks-table id to send.
+const PICKER_PLAYERS = [
+  { player_id: 'kitchen-speaker', name: 'Kitchen', available: true, powered: true },
+  { player_id: 'bedroom-speaker', name: 'Bedroom', available: false, powered: false },
+]
+const PLAY_BODY = {
+  selector: 'provider_item',
+  playlist: null,
+  generated_at: '2026-10-27T14:13:37.261359Z',
+  items: [],
+  queue: { queue_id: 'q-1', state: 'playing', current_index: 0 },
+}
+
+function stubSearchAndPlay() {
+  const { calls } = stubFetch((url, callIndex) => {
+    const method = calls[callIndex]?.init.method ?? 'GET'
+    if (url.startsWith('/api/search')) {
+      return { status: 200, body: searchResults }
+    }
+    if (url === '/api/players' && method === 'GET') {
+      return { status: 200, body: PICKER_PLAYERS }
+    }
+    if (url === '/api/playback-plan/play' && method === 'POST') {
+      return { status: 200, body: PLAY_BODY }
+    }
+    return { status: 404, body: { error: { type: 'not_found', detail: url } } }
+  })
+  const postTo = (url: string) =>
+    calls.filter((call) => call.url === url && call.init.method === 'POST')
+  return { calls, postTo }
+}
+
+describe('SearchView — unit-04 criterion 1: search-track context menu', () => {
+  // The menu/picker flows are userEvent + MUI-transition driven (the
+  // TrackContextMenu.test convention) — the debounce fake-timer harness
+  // above stays intact for every other case here.
+  beforeEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function primeResultsFromFetch(): Promise<void> {
+    render(view('Daft'))
+    await screen.findByTestId('virtual-scroll')
+    primeResults(searchResults.length)
+    await screen.findByText('Get Lucky')
+  }
+
+  it('right-clicking a search-TRACK row opens the three-item menu (both D6 originals + "Play on…")', async () => {
+    stubSearchAndPlay()
+    await primeResultsFromFetch()
+    fireEvent.contextMenu(screen.getByText('Get Lucky').closest('tr') as HTMLElement)
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'New playlist with this track',
+      'Add to playlist…',
+      'Play on…',
+    ])
+  })
+
+  it('right-clicking a NON-track result (artist row) opens no menu', async () => {
+    stubSearchAndPlay()
+    await primeResultsFromFetch()
+    fireEvent.contextMenu(screen.getByText('Daft Punk').closest('tr') as HTMLElement)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('"Play on…" → picker → Kitchen → EXACTLY ONE POST {player_id, provider, item_id}, never track_id', async () => {
+    const { postTo } = stubSearchAndPlay()
+    await primeResultsFromFetch()
+    fireEvent.contextMenu(screen.getByText('Get Lucky').closest('tr') as HTMLElement)
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Play on…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Kitchen' }))
+    await waitFor(() => expect(postTo('/api/playback-plan/play')).toHaveLength(1))
+    const body = JSON.parse(String(postTo('/api/playback-plan/play')[0]?.init.body)) as Record<
+      string,
+      unknown
+    >
+    expect(body).toEqual({
+      player_id: 'kitchen-speaker',
+      provider: 'spotify--s',
+      item_id: 'track-1',
+    })
+    expect(body).not.toHaveProperty('track_id')
   })
 })
