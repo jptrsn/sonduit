@@ -7,10 +7,12 @@ import {
   apiFetch,
   apiUrl,
   deriveApiBase,
+  getQueue,
   listPlayers,
   playOn,
+  playerCmd,
 } from './api'
-import type { PlayResponseBody, PlayerInfo, PlaylistOut } from './types'
+import type { PlayResponseBody, PlayerInfo, PlaylistOut, QueueSnapshotMirror } from './types'
 
 const IDENTITY_HEADERS = [
   'x-remote-user-id',
@@ -73,6 +75,42 @@ function respondPlaybackShape(url: string): { status: number; body: unknown } {
   return url.endsWith('/playback-plan/play')
     ? { status: 200, body: PLAY_BODY_FIXTURE }
     : { status: 200, body: PLAYERS_FIXTURE }
+}
+
+// U5 fixtures (inline, same convention): captured queue responses, typed
+// against the mirrored QueueOut shape so tsc pins the fixture against the
+// mirror itself. Field sets verbatim from backend/app/api/playback.py
+// QueueOut/QueueCurrentItem/QueueNextItem (next_item is the 3-field
+// subset — backend/tests/test_playback_api.py pins the exact key sets).
+const QUEUE_PLAYING_FIXTURE: QueueSnapshotMirror = {
+  queue_id: 'kitchen speaker',
+  state: 'playing',
+  current_index: 0,
+  current_item: {
+    queue_item_id: 'qi-1',
+    uri: 'local://track/k0',
+    title: 'Song',
+    artist: 'Artist',
+    artwork_url: 'https://ma.test/artwork/k0',
+  },
+  next_item: { queue_item_id: 'qi-2', uri: 'local://track/k1', title: 'Next' },
+  elapsed_time: 12.5,
+}
+
+const QUEUE_IDLE_FIXTURE: QueueSnapshotMirror = {
+  queue_id: 'kitchen speaker',
+  state: 'idle',
+  current_index: null,
+  current_item: null,
+  next_item: null,
+  elapsed_time: null,
+}
+
+function respondQueueShape(url: string): { status: number; body: unknown } {
+  if (url.endsWith('/queue') || url.includes('/cmd/')) {
+    return { status: 200, body: QUEUE_PLAYING_FIXTURE }
+  }
+  return respondPlaybackShape(url)
 }
 
 function setPathname(pathname: string) {
@@ -320,5 +358,118 @@ describe('listPlayers/playOn payload shapes (frozen U2 contract)', () => {
     expect(body.items[0]?.stream_url).toBeNull()
     expect(body.items[1]).toMatchObject({ track: null, next_hint: null })
     expect(body.queue).toEqual({ queue_id: 'kitchen-speaker', state: 'playing', current_index: 0 })
+  })
+})
+
+// U5 (unit 05, frozen queue contract): URL/method/body capture for
+// getQueue/playerCmd across the bare, prefixed and deep pathnames. The
+// playerId carries a space — the capture pins the percent-encoding, and
+// the cmd path must appear verbatim per whitelisted action, POST bodiless
+// (the U2 route takes only path parameters).
+const ENCODED_ID = 'kitchen%20speaker'
+
+describe('getQueue/playerCmd request capture (U5)', () => {
+  it('GETs the encoded queue path under the bare, prefixed and deep pathnames', async () => {
+    const { calls } = stubFetch(respondQueueShape)
+
+    setPathname('/')
+    await getQueue('kitchen speaker')
+    setPathname('/api/sonduit/')
+    await getQueue('kitchen speaker')
+    setPathname('/a/b/c')
+    await getQueue('kitchen speaker')
+
+    expect(calls.map((call) => call.url)).toEqual([
+      `/api/players/${ENCODED_ID}/queue`,
+      `/api/sonduit/api/players/${ENCODED_ID}/queue`,
+      `/a/b/c/api/players/${ENCODED_ID}/queue`,
+    ])
+    for (const call of calls) {
+      expect(call.init.method ?? 'GET').toBe('GET')
+    }
+  })
+
+  it('POSTs each whitelisted cmd verbatim, bodiless, under the prefix', async () => {
+    const { calls } = stubFetch(respondQueueShape)
+    setPathname('/api/sonduit/')
+
+    await playerCmd('kitchen speaker', 'play_pause')
+    await playerCmd('kitchen speaker', 'next')
+    await playerCmd('kitchen speaker', 'previous')
+
+    expect(calls.map((call) => call.url)).toEqual([
+      `/api/sonduit/api/players/${ENCODED_ID}/cmd/play_pause`,
+      `/api/sonduit/api/players/${ENCODED_ID}/cmd/next`,
+      `/api/sonduit/api/players/${ENCODED_ID}/cmd/previous`,
+    ])
+    for (const call of calls) {
+      expect(call.init.method).toBe('POST')
+      expect(call.init.body, 'cmd POST must carry no body').toBeUndefined()
+      const headers = new Headers((call.init.headers as HeadersInit | undefined) ?? {})
+      expect(headers.has('content-type')).toBe(false)
+    }
+  })
+})
+
+// Invariant 25 pin (criterion 5), extended again: the two new queue call
+// shapes (GET and POST) across the three pathnames never set an identity
+// header.
+const U5_CALL_SHAPES = [
+  { label: 'getQueue (GET)', run: () => getQueue('kitchen speaker') },
+  { label: 'playerCmd (POST)', run: () => playerCmd('kitchen speaker', 'next') },
+]
+
+describe('getQueue/playerCmd headers (invariant 25 matrix extension)', () => {
+  for (const pathname of ['/', '/api/sonduit/', '/a/b/c/']) {
+    for (const shape of U5_CALL_SHAPES) {
+      it(`never sets an identity header: ${shape.label} under ${pathname}`, async () => {
+        const { calls } = stubFetch(respondQueueShape)
+        setPathname(pathname)
+        await shape.run()
+        // Harness sanity: the negative below only means something if the
+        // call was actually captured.
+        expect(calls).toHaveLength(1)
+        const headers = new Headers((calls[0]?.init.headers as HeadersInit | undefined) ?? {})
+        for (const identity of IDENTITY_HEADERS) {
+          expect(headers.has(identity), `${calls[0]?.url} set ${identity}`).toBe(false)
+        }
+      })
+    }
+  }
+})
+
+describe('getQueue/playerCmd payload shapes (frozen U2 contract)', () => {
+  it('round-trips a captured queue body field-for-field with exact key sets', async () => {
+    stubFetch(() => ({ status: 200, body: QUEUE_PLAYING_FIXTURE }))
+    const snap = await getQueue('kitchen speaker')
+    expect(snap).toEqual(QUEUE_PLAYING_FIXTURE)
+    expect(Object.keys(snap).sort()).toEqual([
+      'current_index',
+      'current_item',
+      'elapsed_time',
+      'next_item',
+      'queue_id',
+      'state',
+    ])
+    expect(Object.keys(snap.current_item ?? {}).sort()).toEqual([
+      'artist',
+      'artwork_url',
+      'queue_item_id',
+      'title',
+      'uri',
+    ])
+    // The next_item 3-field subset (backend/tests/test_playback_api.py).
+    expect(Object.keys(snap.next_item ?? {}).sort()).toEqual(['queue_item_id', 'title', 'uri'])
+  })
+
+  it('round-trips the cmd response as the same snapshot, IDLE nulls intact', async () => {
+    stubFetch(() => ({ status: 200, body: QUEUE_IDLE_FIXTURE }))
+    const snap = await playerCmd('kitchen speaker', 'play_pause')
+    expect(snap).toEqual(QUEUE_IDLE_FIXTURE)
+    expect(snap.state).toBe('idle')
+    expect(snap.current_index).toBeNull()
+    expect(snap.current_item).toBeNull()
+    expect(snap.next_item).toBeNull()
+    expect(snap.elapsed_time).toBeNull()
   })
 })

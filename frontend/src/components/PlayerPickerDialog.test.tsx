@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
 import { PlayerPickerDialog } from './PlayerPickerDialog'
+import { getPlayerId, __resetForTests } from '../lib/playbackSession'
 import { stubFetch } from '../test/fetch-stub'
 import type { StubResponse } from '../test/fetch-stub'
 import { ma502 } from '../test/fixtures'
@@ -284,5 +285,33 @@ describe('PlayerPickerDialog — play failure keeps the dialog open (criterion 4
     expect(alertRoot).toHaveClass('MuiAlert-standardError')
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(postTo('/api/playback-plan/play')).toHaveLength(1)
+  })
+})
+
+describe('PlayerPickerDialog — failed play does NOT write playbackSession (negative seam, review F3)', () => {
+  // Same discipline as the success-seam test in NowPlayingBar.test.tsx:
+  // the module singleton is reset before the case so a leaked write from
+  // any earlier case cannot make the absence-claim pass vacuously.
+  beforeEach(() => {
+    __resetForTests()
+  })
+
+  it('a REJECTED playOn (structured 404 player_not_found) leaves getPlayerId() null', async () => {
+    // The seam's other half: NowPlayingBar.test.tsx pins that a
+    // SUCCESSFUL playOn writes getPlayerId(); this pins that the failure
+    // path does NOT — a ghost player must never mount a bar for itself.
+    stubPicker({
+      play: {
+        status: 404,
+        body: { error: { type: 'player_not_found', detail: 'player ghost not found' } },
+      },
+    })
+    renderPicker({ playlist_id: 5 })
+    await playersVisible()
+    await userEvent.click(rowButton(/Kitchen/))
+    // The Snackbar proves the rejection settled — the code path past the
+    // await (where the success seam writes) has run without writing.
+    await screen.findByText('player ghost not found')
+    expect(getPlayerId()).toBeNull()
   })
 })

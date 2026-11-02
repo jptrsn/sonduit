@@ -10,7 +10,13 @@
 // server-side by the HA supervisor to every proxied request; a
 // client-supplied value would be spoofable noise over the proxy's.
 
-import type { PlayResponseBody, PlayerInfo, PlaybackSelector } from './types'
+import type {
+  PlayResponseBody,
+  PlayerCommand,
+  PlayerInfo,
+  PlaybackSelector,
+  QueueSnapshotMirror,
+} from './types'
 
 const API_SEGMENT = '/api'
 
@@ -100,5 +106,25 @@ export async function playOn(
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ player_id: playerId, ...selector }),
+  })
+}
+
+/** GET /api/players/{player_id}/queue — the frozen queue snapshot (U5).
+ * The playerId is percent-encoded (player ids carry spaces and other
+ * URL-unsafe characters). */
+export async function getQueue(playerId: string): Promise<QueueSnapshotMirror> {
+  return apiFetch<QueueSnapshotMirror>(`/players/${encodeURIComponent(playerId)}/queue`)
+}
+
+/** POST /api/players/{player_id}/cmd/{action} — one whitelisted transport
+ * command, response is the same queue snapshot (U5). NO request body: the
+ * U2 route takes only path parameters (`action` is a `Literal` path
+ * parameter), so none is sent. */
+export async function playerCmd(
+  playerId: string,
+  action: PlayerCommand,
+): Promise<QueueSnapshotMirror> {
+  return apiFetch<QueueSnapshotMirror>(`/players/${encodeURIComponent(playerId)}/cmd/${action}`, {
+    method: 'POST',
   })
 }
