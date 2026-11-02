@@ -12,12 +12,14 @@
 // stops the interval entirely (no new requests until visible again);
 // unmount clears it (no timer leak).
 //
-// Last-good snapshot semantics: `snapshot` is the last SUCCESSFUL poll and
-// is KEPT while `error` is active — it was a true observation of the
-// recent past, and the hook never shows an unobserved state. `error` is
-// the staleness marker consumers render (inline Alert + Retry, controls
-// disabled — the bar's contract, step 2). `retry` is a manual immediate
-// fetch; a success clears `error`.
+// Last-good snapshot semantics, scoped to the CURRENT playerId (a
+// playerId CHANGE clears snapshot+error immediately — review F2):
+// `snapshot` is the last SUCCESSFUL poll and is KEPT while `error` is
+// active — it was a true observation of the recent past, and the hook
+// never shows an unobserved state. `error` is the staleness marker
+// consumers render (inline Alert + Retry, controls disabled — the bar's
+// contract, step 2). `retry` is a manual immediate fetch; a success
+// clears `error`.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getQueue } from './api'
@@ -37,6 +39,7 @@ export function useQueuePoll(playerId: string | null): QueuePoll {
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible')
   const inFlightId = useRef<string | null>(null)
   const activeId = useRef<string | null>(playerId)
+  const prevPlayerId = useRef<string | null>(playerId)
 
   const fetchOnce = useCallback(async () => {
     const id = playerId
@@ -75,9 +78,19 @@ export function useQueuePoll(playerId: string | null): QueuePoll {
 
   useEffect(() => {
     activeId.current = playerId
-    if (playerId === null) {
+    // A playerId CHANGE (including → null) drops the PREVIOUS player's
+    // last-good snapshot and error immediately (review F2): keeping them
+    // until the new player's first response would have the bar showing
+    // A's item while its controls POST to B — a lie about B. Last-good
+    // semantics apply only WITHIN one playerId (error = staleness
+    // marker); a visibility round-trip is not a change.
+    const changed = prevPlayerId.current !== playerId
+    prevPlayerId.current = playerId
+    if (playerId === null || changed) {
       setSnapshot(null)
       setError(null)
+    }
+    if (playerId === null) {
       return
     }
     if (!visible) {

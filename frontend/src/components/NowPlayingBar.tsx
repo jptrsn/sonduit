@@ -40,9 +40,15 @@ function failureMessage(err: Error): string {
 }
 
 // The bar never shows an unobserved state: nothing until a successful poll
-// (or command response) shows an actual playing/paused item.
+// (or command response) shows an actual playing/paused item. The IDLE
+// comparison is CASE-INSENSITIVE (review F1): the wire's value is lowercase
+// 'idle' (backend/app/playback/session.py — never the spec text's 'IDLE'),
+// so a case-sensitive 'IDLE' check was dead code; toLowerCase keeps the
+// guard true against either casing.
 function queueVisible(snapshot: QueueSnapshotMirror | null): snapshot is QueueSnapshotMirror {
-  return snapshot !== null && snapshot.state !== 'IDLE' && snapshot.current_item !== null
+  return (
+    snapshot !== null && snapshot.state.toLowerCase() !== 'idle' && snapshot.current_item !== null
+  )
 }
 
 export interface NowPlayingBarProps {

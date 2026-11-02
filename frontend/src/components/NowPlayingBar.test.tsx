@@ -48,9 +48,13 @@ const PLAYING: QueueSnapshotMirror = {
   elapsed_time: 3.5,
 }
 
+// REAL wire value (review F1): the backend emits lowercase 'idle'
+// (backend/app/playback/session.py never-played shape, pinned by
+// backend/tests/test_playback_api.py and the MA mock ma_fixtures.py) —
+// this fixture mirrors the WIRE, not the unit spec text's 'IDLE'.
 const IDLE: QueueSnapshotMirror = {
   queue_id: 'q-1',
-  state: 'IDLE',
+  state: 'idle',
   current_index: null,
   current_item: null,
   next_item: null,
@@ -132,6 +136,23 @@ describe('NowPlayingBar — render states (criterion 2)', () => {
     expect(screen.queryByTestId('now-playing-bar')).toBeNull()
   })
 
+  it('wire "idle" with a NON-NULL current_item → NO bar — the guard IS the hider', async () => {
+    // Review F1 pin: the body is the PLAYING snapshot with ONLY `state`
+    // flipped to the wire's lowercase 'idle' — current_item/next_item/
+    // elapsed fully populated, so only the IDLE guard can hide the bar
+    // (a case-sensitive check would render it). Two-claim discipline IN
+    // TEST: the identical snapshot minus the 'idle' flip must render.
+    let body: QueueSnapshotMirror = { ...PLAYING, state: 'idle' }
+    const { gets } = stubBar({ queue: () => ({ status: 200, body }) })
+    renderBar(PLAYER)
+    await waitFor(() => expect(gets()).toHaveLength(1))
+    expect(screen.queryByTestId('now-playing-bar')).toBeNull()
+    cleanup()
+    body = PLAYING
+    renderBar(PLAYER)
+    await waitFor(() => expect(bar()).toHaveTextContent('Midnight City'))
+  })
+
   it('null current_item (non-IDLE) → NO bar (never lies)', async () => {
     stubBar({
       queue: () => ({ status: 200, body: { ...PLAYING, state: 'paused', current_item: null } }),
@@ -172,6 +193,16 @@ describe('NowPlayingBar — controls hit only the whitelist (criterion 3)', () =
     expect(calls.every((call) => call.url === QUEUE_URL || call.url.startsWith(CMD_PREFIX))).toBe(
       true,
     )
+  })
+
+  it('no-error playing state → the bar holds EXACTLY 3 buttons (the whitelist IS the surface)', async () => {
+    // Review F4 structural pin: the whitelist is the ENTIRE control
+    // surface — an unclicked 4th control cannot hide inside the bar
+    // (the per-click URL spy above can only bound what gets clicked).
+    stubBar()
+    renderBar(PLAYER)
+    await waitFor(() => expect(bar()).toBeInTheDocument())
+    expect(within(bar()).getAllByRole('button')).toHaveLength(3)
   })
 
   it('the bar re-renders from the POST RESPONSE, not optimistically and not poll-only', async () => {
@@ -265,6 +296,83 @@ describe('NowPlayingBar — error path (criterion 3)', () => {
     await waitFor(() => expect(bar()).toHaveTextContent('Midnight City'))
     expect(screen.queryByRole('alert')).toBeNull()
     expect(gets()).toHaveLength(2)
+  })
+})
+
+describe('NowPlayingBar — playerId A→B drops A immediately (review F2)', () => {
+  const PLAYER_B = 'bedroom-speaker'
+  const QUEUE_URL_B = `/api/players/${PLAYER_B}/queue`
+  const PLAYING_B: QueueSnapshotMirror = {
+    queue_id: 'q-2',
+    state: 'playing',
+    current_index: 0,
+    current_item: {
+      queue_item_id: 'qi-9',
+      uri: 'local://track/b0',
+      title: 'Bedrock Anthem',
+      artist: 'Weird Al',
+      artwork_url: null,
+    },
+    next_item: null,
+    elapsed_time: null,
+  }
+
+  const jsonResponse = (body: unknown): Response =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+
+  it('switch A→B while A holds a last-good snapshot → bar ABSENT immediately (B still in flight) → then B renders', async () => {
+    // The F2 harm pinned at the component level: with the hook's old
+    // keep-on-change behaviour the bar would keep showing A's "Midnight
+    // City" (A's last-good) while its controls POST to B — a lie about
+    // B — until B's first response lands. B's poll is held DEFERRED
+    // throughout the absence assertion, so "immediately" is proven
+    // before any B data exists. Two-claim discipline: the bar is seen
+    // showing A before the switch and B after it; B's GET is on the wire.
+    const queueGets: string[] = []
+    let resolveB: ((response: Response) => void) | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === QUEUE_URL) {
+          queueGets.push(url)
+          return jsonResponse(PLAYING)
+        }
+        if (url === QUEUE_URL_B) {
+          queueGets.push(url)
+          return new Promise<Response>((resolve) => {
+            resolveB = resolve
+          })
+        }
+        return new Response(JSON.stringify({ error: { type: 'not_found', detail: url } }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        })
+      }),
+    )
+    const view = render(
+      <ThemeProvider theme={createTheme()}>
+        <NowPlayingBar playerId={PLAYER} />
+      </ThemeProvider>,
+    )
+    await waitFor(() => expect(bar()).toHaveTextContent('Midnight City'))
+
+    view.rerender(
+      <ThemeProvider theme={createTheme()}>
+        <NowPlayingBar playerId={PLAYER_B} />
+      </ThemeProvider>,
+    )
+    await waitFor(() => expect(queueGets).toContain(QUEUE_URL_B))
+    expect(resolveB, "B's poll is still in flight").toBeDefined()
+    expect(screen.queryByTestId('now-playing-bar')).toBeNull()
+
+    await act(async () => {
+      resolveB?.(jsonResponse(PLAYING_B))
+    })
+    await waitFor(() => expect(bar()).toHaveTextContent('Bedrock Anthem'))
   })
 })
 

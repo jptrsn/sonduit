@@ -21,7 +21,8 @@ import type { Page } from '@playwright/test'
 // playing→paused). RELOAD PIN — the spec's chosen honest behaviour
 // (playbackSession.ts: module singleton, NO persistence): after a full
 // document reload the bar is ABSENT even though the mock queue is still
-// playing — then relaunching via "Play on…" brings the bar back showing
+// mid-playback (readback-observed paused, index 1) — then relaunching via
+// "Play on…" brings the bar back showing
 // track 1 (play_media replace: current_index 0, state playing); the bar's
 // return IS the re-derivation through the picker's success seam.
 //
@@ -273,14 +274,24 @@ for (const shape of SHAPES) {
 
       // RELOAD PIN (the spec's chosen honest behaviour — playbackSession.ts
       // is a module singleton with NO persistence): a full document reload
-      // while the mock is STILL playing track 2 → the bar is absent. The
-      // same testid was visible moments ago above (two-claim rule: the
+      // while the mock is STILL mid-playback on track 2 (paused — the
+      // state the Play/Pause click above left it in) → the bar is absent.
+      // The same testid was visible moments ago above (two-claim rule: the
       // harness can see a present bar); absence here = the session died
       // with the page, no fake persistence.
       await page.reload()
       await expect(page).toHaveTitle('Sonduit')
       await expect(page.getByText('Scaffold shell')).toHaveCount(0)
       await expect(bar(page)).toHaveCount(0)
+      // The reload pin's OTHER half (review F5), observed in the same
+      // breath as the absence: the mock is STILL mid-playback (paused
+      // track 2 — the post-pause state, current_index 1) at the very
+      // moment the bar is gone. Without this, bar-absence could equally
+      // mean the queue itself had stopped; the readback pins it means
+      // ONLY the session died with the page.
+      const afterReload = await readQueue(page, shape)
+      expect(afterReload.state).toBe('paused')
+      expect(afterReload.current_index).toBe(1)
 
       // Relaunch via "Play on…": the bar's appearance after relaunch IS the
       // re-derivation (the picker's success seam writes the session again),

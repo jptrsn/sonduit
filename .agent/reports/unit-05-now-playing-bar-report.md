@@ -565,3 +565,138 @@ All checks passed!
   full suite is 38/38 with the bar mounted (no bottom-row overlay
   interference found — no FINDING to raise). No git state changes; **commit
   pending orchestrator**.
+
+---
+
+## Review round 1 — dispositions
+
+PR #23 round-1 findings applied on
+`ai-dlc/playback-plan-api/unit-05-now-playing-bar`. Round-1 VERDICT was
+APPROVE (no blockers/majors) — these are the accepted hardening items.
+Files touched: exactly the five named by the dispositions + this report
+(`git status` verified).
+
+| Finding | Disposition | What landed |
+|---|---|---|
+| F1 | ACCEPT | `NowPlayingBar.tsx` `queueVisible` compares case-insensitively (`state.toLowerCase() !== 'idle'`) — the `'IDLE'` check was dead code (the wire is lowercase: `backend/app/playback/session.py` never-played shape, pinned by `backend/tests/test_playback_api.py` and the MA mock `ma_fixtures.py`). Vitest `IDLE` fixture now carries the REAL wire value `state: 'idle'`. NEW hiding case: `{ ...PLAYING, state: 'idle' }` — current_item non-null, so the GUARD is the only thing that can hide; two-claim discipline in-test (the identical snapshot minus the flip renders the bar). FALSIFIED: with the case-sensitive guard restored this test FAILS (observed below). |
+| F2 | ACCEPT | `useQueuePoll.ts`: `prevPlayerId` ref; on any playerId CHANGE (including → null) `snapshot`+`error` clear immediately (null path subsumed). NEW component pin in `NowPlayingBar.test.tsx`: poll A → rerender playerId B → bar ABSENT while B's queue GET is still DEFERRED (on the wire, unresolved) → resolve B → bar renders B. FALSIFIED: with the old keep-on-change hook this test FAILS (observed below). `useQueuePoll.test.ts` untouched — its player-change tests (superseded-response-discard included) stay green under the hook change. |
+| F3 | ACCEPT | `PlayerPickerDialog.test.tsx`: negative seam pin — `playOn` rejects (structured 404 `player_not_found`) → row click → `getPlayerId()` STILL null. `__resetForTests` in the new describe's `beforeEach` (same discipline as the success-seam test, which remains the harness-sees-the-write control; vitest isolates modules per file). |
+| F4 | ACCEPT | `NowPlayingBar.test.tsx`: no-error playing state → `within(bar).getAllByRole('button')` has EXACTLY length 3 (the whitelist IS the surface — an unclicked 4th control cannot hide; complements the URL spy, which only bounds what gets clicked). |
+| F5 | ACCEPT | `e2e/now-playing.spec.ts`: after `page.reload()` + the bar-absent control, BEFORE relaunch, one `readQueue` proves the mock is STILL mid-playback while the bar is absent (`state 'paused'`, `current_index 1` — the post-pause state). Completes the reload pin's two-claim discipline: absence can now only mean the session died with the page, never that the queue stopped. |
+| F6 | ACCEPT-AS-IS | Main-content bottom padding keyed on session existence (Step 2's pre-authorised overlay prevention) — disclosed in DEVIATIONS above; no change. |
+
+### OBSERVED (seven gates re-run, tails verbatim)
+
+1. `cd frontend && npm run test:unit` (301 baseline + 4 new = 305):
+
+```
+ Test Files  22 passed (22)
+      Tests  305 passed (305)
+   Start at  19:12:16
+   Duration  6.52s (transform 726ms, setup 1.31s, collect 9.79s, tests 23.20s, environment 4.89s, prepare 880ms)
+```
+
+2. `cd frontend && npm run lint`:
+
+```
+> sonduit-frontend@1.0.0 lint
+> eslint .
+```
+
+3. `cd frontend && npm run build`:
+
+```
+dist/index.html                  0.48 kB │ gzip:   0.33 kB
+dist/assets/index-DZIVkZMO.js  708.03 kB │ gzip: 217.08 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 1.43s
+```
+
+(chunk-size warning pre-existing; the +0.07 kB over Step 2's 707.96 kB is
+this round's guard/hook changes.)
+
+4. `cd frontend && npm run test:e2e` (38 = unchanged baseline count, both
+   now-playing journeys re-observed WITH the new post-reload readback —
+   filtered run below):
+
+```
+  38 passed (1.3m)
+```
+
+```
+  ✓  1 [chromium] › e2e/now-playing.spec.ts:174:5 › Ingress shape: bare — now playing › launch → bar shows fixture track 1 (queue poll on the wire) → Next → mock state moves (queue GET) → Play/Pause flips mock state → reload → bar ABSENT → relaunch → bar returns on track 1 (11.1s)
+  ✓  2 [chromium] › e2e/now-playing.spec.ts:174:5 › Ingress shape: prefixed — now playing › launch → bar shows fixture track 1 (queue poll on the wire) → Next → mock state moves (queue GET) → Play/Pause flips mock state → reload → bar ABSENT → relaunch → bar returns on track 1 (16.0s)
+
+  2 passed (31.7s)
+```
+
+5. `cd backend && uv run pytest -q`:
+
+```
+660 passed, 3 skipped, 1 warning in 36.12s
+```
+
+6. `cd backend && uv run ruff check .`:
+
+```
+All checks passed!
+```
+
+7. `cd backend && uv run ruff format --check .`:
+
+```
+78 files already formatted
+```
+
+Falsifiability of the two behavioural pins (sources TEMPORARILY reverted
+via file-copy backup — no git state touched — then restored and re-green):
+
+```
+ ❯ src/components/NowPlayingBar.test.tsx (17 tests | 2 failed) 288ms
+   × NowPlayingBar — render states (criterion 2) > wire "idle" with a NON-NULL current_item → NO bar — the guard IS the hider 9ms
+   × NowPlayingBar — playerId A→B drops A immediately (review F2) > switch A→B while A holds a last-good snapshot → bar ABSENT immediately (B still in flight) → then B renders 8ms
+```
+
+### ASSUMPTIONS
+
+- **F2's pin lives at the component level.** The disposition names the
+  hook sequence (poll A → rerender B → snapshot null before B resolves →
+  B's snapshot); `useQueuePoll.test.ts` is NOT in the round-1 file-
+  ownership list, so the pin was implemented in `NowPlayingBar.test.tsx`
+  (bar-absence is the observable of snapshot-null; B's GET is held
+  deferred throughout the absence assertion, so "before B's response" is
+  proven). `useQueuePoll.test.ts` left byte-identical; its superseded-
+  response-discard and player-lifecycle tests stay green with the hook
+  change (305/305).
+- The A→B test uses a locally-defined `PLAYING_B` (title 'Bedrock Anthem',
+  queue_id 'q-2') and a per-test deferred fetch stub — distinct titles so
+  A-vs-B rendering is unambiguous.
+- F3's negative claim borrows its harness-sees-the-write control from the
+  success-seam test in `NowPlayingBar.test.tsx` (identical click, observed
+  write); per-file vitest isolation + `__resetForTests` in `beforeEach`
+  guard the absence claim against leaks.
+- The falsifiability reverts were plain file copies (`/tmp/*.bak`), not
+  git operations; sources restored and re-verified by diff + full suite.
+
+### DEVIATIONS
+
+- **Spec-vs-wire casing drift (F1) RECORDED:** the unit spec text says
+  "IDLE", the wire (and mock) use "idle" — backend wins; the guard
+  compares case-insensitively. (Spec not edited — spec changes are not
+  code changes.)
+- e2e comment honesty (owned file, comment-only): the RELOAD PIN block and
+  the file header said the mock is "still playing" at reload; the queue is
+  actually paused track 2 there (the Play/Pause click above leaves it so) —
+  reworded to "mid-playback (paused, index 1)" to match the new readback.
+- `git status`: exactly the five owned files + this report. No existing
+  assertion weakened; every pre-existing test green (no FINDING). No npm
+  installs, no new packages. No git state changes; **commit pending
+  orchestrator**.
+
+reviewer round-1 VERDICT: APPROVE (no blockers/majors). B1/B2 not
+re-reported (deliberately-open defects). GATES: re-run, tails verbatim
+above — all seven green.
