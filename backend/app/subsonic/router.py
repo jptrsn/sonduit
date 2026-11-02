@@ -1,10 +1,14 @@
 """Subsonic REST router: the single ``/rest/{method}`` dispatcher (R2/R3).
 
-One ``APIRouter``, one catch-all route. Dispatch merges params (R1), then
-checks in the frozen precedence: ``f`` (xml -> 0, jsonp-without-callback -> 0)
-first, then the common params (``v``/``c`` required, ``u``-or-``apiKey``
-required -> 10), then a lookup of the method name (trailing ``.view`` stripped
-so both spellings hit one handler) in the module-level ``HANDLERS`` table.
+One ``APIRouter``, a catch-all ``/rest/{method:path}`` route plus a bare
+``/rest`` (D1: no ``/rest/*`` path may escape into the static mount or the
+sonduit JSON error model, so every ``/rest`` shape — multi-segment, trailing
+slash, bare — answers the Subsonic envelope). Dispatch merges params (R1),
+then checks in the frozen precedence: ``f`` (xml -> 0, jsonp-without-callback
+-> 0, jsonp-with-bad-callback -> 0) first, then the common params (``v``/``c``
+required, ``u``-or-``apiKey`` required -> 10), then a lookup of the method
+name (trailing slashes stripped, then a trailing ``.view`` stripped so both
+spellings hit one handler) in the module-level ``HANDLERS`` table.
 Unknown names answer HTTP-404 with the error-0 "Unknown OpenSubsonic API
 call" envelope (R2); it is the catch-all because no other ``/rest`` route is
 registered.
@@ -44,20 +48,27 @@ HANDLERS.update(SYSTEM_HANDLERS)
 
 
 def _check_format(p: Params) -> None:
-    """Reject ``f`` values this build does not serve (error 0, frozen message)."""
+    """Reject ``f`` values this build does not serve (error 0, frozen message).
+
+    The callback-identifier rule is delegated to ``callback_for`` (one regex,
+    envelope.py); a set callback it refuses is not a JavaScript identifier.
+    """
     fmt = p.get("f")
     if fmt == "xml":
         raise SubsonicError(0, "XML output not supported")
-    if fmt == "jsonp" and not p.get("callback"):
-        raise SubsonicError(0, "JSONP output requires a callback parameter")
+    if fmt == "jsonp":
+        callback = p.get("callback")
+        if not callback:
+            raise SubsonicError(0, "JSONP output requires a callback parameter")
+        if callback_for(p) is None:
+            raise SubsonicError(0, "JSONP callback must be a valid JavaScript identifier")
 
 
 def _strip_view(method: str) -> str:
     return method[: -len(".view")] if method.endswith(".view") else method
 
 
-@router.api_route("/rest/{method}", methods=["GET", "POST"])
-async def dispatch(request: Request, method: str) -> Response:
+async def _dispatch(request: Request, method: str) -> Response:
     """Merge params, enforce common-param checks, then look up the handler.
 
     Each ``HANDLERS`` value owns its own ``await authenticate(...)`` gate as
@@ -66,7 +77,13 @@ async def dispatch(request: Request, method: str) -> Response:
     handler-miss branch is the one exception (R3): with no handler to own the
     gate, authentication runs before the 404, so unauthenticated callers get
     the auth failure envelope (40), not the unknown-method 404.
+
+    The path converter is ``:path``, so multi-segment names (``a/b``) reach
+    the handler-miss branch instead of FastAPI's ``{"detail": ...}``, and
+    trailing slashes are stripped here so ``/rest/ping/`` serves the ping
+    handler (D1).
     """
+    method = method.rstrip("/")
     p = await params(request)
     _check_format(p)
     require(p, "v", "c")
@@ -78,6 +95,20 @@ async def dispatch(request: Request, method: str) -> Response:
         exc = SubsonicError(0, "Unknown OpenSubsonic API call")
         return failure_response(request, exc, status_code=404, callback=callback_for(p))
     return await handler(request, p)
+
+
+@router.api_route("/rest/{method:path}", methods=["GET", "POST"])
+async def dispatch(request: Request, method: str) -> Response:
+    """Catch-all: every ``/rest/<anything>`` shape, multi-segment included."""
+    return await _dispatch(request, method)
+
+
+@router.api_route("/rest", methods=["GET", "POST"])
+async def dispatch_bare(request: Request) -> Response:
+    """Bare ``/rest`` answers the envelope (empty name -> handler miss), not
+    the static-mount 404 (D1). A separate endpoint so FastAPI never binds a
+    defaulted ``method`` as a query parameter."""
+    return await _dispatch(request, "")
 
 
 def include_subsonic(application: FastAPI) -> None:

@@ -10,9 +10,8 @@ Imports ``app.db.subsonic_credentials`` (Step 3) — the import failure IS the
 red run (TDD).
 """
 
-from app.db.subsonic_credentials import upsert_bootstrap
-
 from app.db import get_or_insert_track
+from app.db.subsonic_credentials import upsert_bootstrap
 
 USERNAME = "alice"
 PASSWORD = "sesame"
@@ -118,6 +117,14 @@ async def test_get_user_exact_role_table(client):
 
 async def test_get_user_foreign_username_50(client):
     await _fail(client, "/rest/getUser", 50, username="bob")
+
+
+async def test_get_user_own_username_match_is_case_insensitive(client):
+    """The own/foreign comparison mirrors the NOCASE credential lookup: u and
+    ?username may differ in case from the stored username and still be "own"."""
+    body = await _ok(client, "/rest/getUser", u="Alice", username="Alice")
+    assert body["user"]["username"] == USERNAME  # the credential's exact spelling
+    await _fail(client, "/rest/getUser", 50, u="Alice", username="Mallory")
 
 
 async def test_get_user_missing_username_param_10(client):

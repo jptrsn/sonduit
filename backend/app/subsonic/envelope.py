@@ -15,6 +15,7 @@ No auth lives here: each ``HANDLERS`` entry owns its credential gate
 """
 
 import json
+import re
 from urllib.parse import parse_qsl
 
 from fastapi import Request
@@ -86,6 +87,7 @@ def _server_url(request: Request) -> str:
     proto = request.headers.get("x-forwarded-proto")
     scheme = proto.split(",")[0].strip() if proto else request.url.scheme
     host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    host = host.split(",")[0].strip()
     prefix = getattr(request.state, "ingress_path", "")
     return f"{scheme}://{host}{prefix}".rstrip("/")
 
@@ -101,10 +103,21 @@ def _envelope(request: Request, status: str) -> dict:
     }
 
 
+_JSONP_CALLBACK = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+
+
 def callback_for(params: Params) -> str | None:
-    """The JSONP callback name when ``f=jsonp`` and one is set, else None (R10)."""
+    """The JSONP callback name when ``f=jsonp`` and one is set, else None (R10).
+
+    Defense-in-depth: a callback that is not a JavaScript identifier yields
+    None — the renderer never wraps a body with a scriptable string, even on
+    the failure path where the router's error-0 rejection is what surfaced.
+    """
     if params.get("f") == "jsonp":
-        return params.get("callback") or None
+        callback = params.get("callback") or None
+        if callback is not None and not _JSONP_CALLBACK.fullmatch(callback):
+            return None
+        return callback
     return None
 
 

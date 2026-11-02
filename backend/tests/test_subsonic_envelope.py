@@ -14,9 +14,10 @@ import failure IS the red run (TDD).
 import inspect
 import json
 
+from starlette.requests import Request
+
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.subsonic.envelope import SubsonicError, ok, params
-from starlette.requests import Request
 
 USERNAME = "alice"
 PASSWORD = "sesame"
@@ -130,6 +131,17 @@ async def test_server_url_forwarded_headers(client):
     assert body["serverUrl"] == "https://example.com:8123/api/x"
 
 
+async def test_server_url_forwarded_host_list_first_value(client):
+    """X-Forwarded-Host is normalised like X-Forwarded-Proto: first list value."""
+    await _seed(client)
+    headers = {
+        "X-Forwarded-Proto": "https, http",
+        "X-Forwarded-Host": "a.example.com:8443, b.example.com",
+    }
+    body = _body(client.get("/rest/ping", params=auth_params(), headers=headers))
+    assert body["serverUrl"].startswith("https://a.example.com:8443")
+
+
 # --- .view parity, f selection, formPost -------------------------------------
 
 
@@ -169,8 +181,19 @@ async def test_f_jsonp_wraps_callback(client):
     assert response.status_code == 200
     text = response.text
     assert text.startswith("cb(") and text.endswith(")")
+    assert response.headers["content-type"].startswith("application/javascript")
     inner = json.loads(text[len("cb(") : -1])
     assert inner["subsonic-response"]["status"] == "ok"
+
+
+async def test_f_jsonp_invalid_callback_name_rejected(client):
+    """Defense-in-depth (R10): a non-identifier callback is refused, error 0."""
+    await _seed(client)
+    _ok_body(client)  # control
+    body = _body(client.get("/rest/ping", params=auth_params(f="jsonp", callback="bad-name(")))
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 0
+    assert body["error"]["message"] == "JSONP callback must be a valid JavaScript identifier"
 
 
 async def test_f_absent_defaults_to_json(client):
@@ -271,6 +294,61 @@ async def test_unauthenticated_unknown_method_gets_auth_error(client):
     response = client.get(
         "/rest/nopeSuchMethod", params={"u": USERNAME, "v": "1.16.1", "c": "test"}
     )
+    body = _body(response)
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 40
+
+
+# --- catch-all exhaustiveness (D1: no /rest/* escapes the envelope) -----------
+
+
+def _assert_envelope_404(response):
+    """The unknown-method 404 must be the subsonic envelope, never FastAPI's
+    {"detail": ...} nor the static mount."""
+    assert response.status_code == 404, response.status_code
+    assert response.headers["content-type"].startswith("application/json")
+    body = response.json()["subsonic-response"]  # absent -> sonduit JSON error model
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 0
+    assert body["error"]["message"] == "Unknown OpenSubsonic API call"
+    return body
+
+
+async def test_multi_segment_path_gets_envelope_404(client):
+    """D1: /rest/a/b reaches the handler-miss branch, not FastAPI's 404 JSON."""
+    await _seed(client)
+    _ok_body(client)  # two-claim control
+    _assert_envelope_404(client.get("/rest/a/b", params=auth_params()))
+
+
+async def test_multi_segment_prefixed_path_gets_envelope_404(client):
+    await _seed(client)
+    _ok_body(client)  # control
+    body = _assert_envelope_404(
+        client.get("/api/sonduit/rest/a/b", params=auth_params(), headers=INGRESS)
+    )
+    assert body["serverUrl"] == "http://testserver/api/sonduit"
+
+
+async def test_trailing_slash_serves_handler(client):
+    """/rest/ping/ is the ping handler (trailing slash stripped), not a 404."""
+    await _seed(client)
+    body = _ok_body(client, "/rest/ping/")
+    assert body["status"] == "ok"
+
+
+async def test_bare_rest_gets_envelope_not_static_404(client):
+    """D1: bare /rest answers the envelope, not the static-mount 404."""
+    await _seed(client)
+    _ok_body(client)  # control
+    _assert_envelope_404(client.get("/rest", params=auth_params()))
+
+
+async def test_unauthenticated_multi_segment_gets_auth_error(client):
+    """R3 holds for multi-segment paths too: auth precedes the unknown 404."""
+    await _seed(client)
+    _ok_body(client)  # control
+    response = client.get("/rest/a/b", params={"u": USERNAME, "v": "1.16.1", "c": "test"})
     body = _body(response)
     assert body["status"] == "failed"
     assert body["error"]["code"] == 40

@@ -9,6 +9,8 @@ _HA_ENV_VARS = ("HA_WS_URL", "HA_BASE_URL", "SUPERVISOR_TOKEN", "HA_ACCESS_TOKEN
 
 _STATIC_ENV_VARS = ("SONDUIT_STATIC_DIR",)
 
+_SUBSONIC_ENV_VARS = ("SUBSONIC_USERNAME", "SUBSONIC_PASSWORD", "SUBSONIC_API_KEYS")
+
 
 @pytest.fixture(autouse=True)
 def _ha_env_scrubbed(monkeypatch):
@@ -33,6 +35,18 @@ def _static_env_scrubbed(monkeypatch):
     after this fixture runs. Pinned by
     test_spa_serving.py::test_host_exported_static_dir_cannot_break_the_panel."""
     for name in _STATIC_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _subsonic_env_scrubbed(monkeypatch):
+    """Keep the suite hermetic (review PR 24, F3): the lifespan credential
+    bootstrap (create_app, D2/R6) reads SUBSONIC_USERNAME/PASSWORD/API_KEYS,
+    so a credential exported on the dev host would silently seed a row into
+    every client-fixture DB — the same leak class _ha_env_scrubbed closes
+    (review PR 8, F1). Tests that need a value (the env-bootstrap tests)
+    delenv/setenv in the test body via _env, after this fixture runs."""
+    for name in _SUBSONIC_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
 
 

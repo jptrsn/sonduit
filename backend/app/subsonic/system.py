@@ -80,7 +80,9 @@ async def token_info(request, p: Params) -> Response:
 async def get_user(request, p: Params) -> Response:
     cred = await authenticate(request, request.app.state.db)
     require(p, "username")
-    if p.get("username") != cred["username"]:
+    # Casefold mirrors the NOCASE credential lookup (subsonic_credentials),
+    # so a differently-cased own-username is "own", not foreign (50).
+    if p.get("username", "").casefold() != cred["username"].casefold():
         raise SubsonicError(50, "Requested user does not exist")
     return ok(request, {"user": {"username": cred["username"], **_ROLES}})
 

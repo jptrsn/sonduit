@@ -12,14 +12,14 @@ red run (TDD).
 
 import hashlib
 
+from fastapi.testclient import TestClient
+
 from app.db.subsonic_credentials import (
     create_api_key_hash,
     get_by_api_key,
     get_by_username,
     upsert_bootstrap,
 )
-from fastapi.testclient import TestClient
-
 from app.main import create_app
 from tests.ma_fixtures import MockMA
 
@@ -269,6 +269,16 @@ async def test_bootstrap_short_api_keys_skipped(tmp_path, monkeypatch):
         rows = await client.app.state.db.query("SELECT * FROM subsonic_credentials")
     assert len(rows) == 1  # username+password valid: row is still created (R6)
     assert not rows[0]["api_key_hash"]
+
+
+async def test_bootstrap_thirty_two_char_api_key_kept(tmp_path, monkeypatch):
+    """Admit side of the ≥32-char boundary (R6): 32 chars is kept, not skipped."""
+    key = "x" * 32
+    _env(monkeypatch, username=USERNAME, password=PASSWORD, keys=key)
+    with _start(tmp_path / "sonduit.db") as client:
+        rows = await client.app.state.db.query("SELECT * FROM subsonic_credentials")
+    assert len(rows) == 1
+    assert rows[0]["api_key_hash"] == create_api_key_hash(key)
 
 
 async def test_bootstrap_username_without_password_no_row(tmp_path, monkeypatch):

@@ -24,12 +24,6 @@ from app.db.database import Database
 from app.db.subsonic_credentials import get_by_api_key, get_by_username
 from app.subsonic.envelope import SubsonicError, params
 
-# Codes defined by the frozen contract but unreachable in this build:
-# 41 (invalid API key) — apiKey failures answer 44 (unknown key) per the
-# matrix, so no path here raises 41.
-CODE_INVALID_API_KEY = 41
-CODE_AUTH_FORBIDDEN = 42
-
 
 def _password_from_param(value: str) -> str:
     """``enc:``+hex-of-utf8 decodes; anything else (bad hex included) is literal."""
@@ -55,6 +49,8 @@ def _check_token(token: str | None, salt: str, secret: str) -> bool:
     return hmac.compare_digest(digest, token.lower())
 
 
+# Frozen-contract codes (fact 3): 41 (token authentication not supported) is defined-unreachable
+# here; 42 (auth method unsupported) is raised by system.token_info per R4. Raises use literals.
 async def authenticate(request: Request, db: Database) -> dict:
     """Verify the request's credentials; return the row or raise SubsonicError.
 
