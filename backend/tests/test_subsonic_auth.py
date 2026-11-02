@@ -126,6 +126,37 @@ async def test_non_ascii_token_40_not_500(client):
     assert body["error"]["code"] == 40
 
 
+# --- blank-secret trap (G4) -----------------------------------------------------
+
+
+async def test_blank_secret_never_authenticates_password_or_token(client):
+    """A row with password_secret == "" (reachable by any future writer of
+    the table — intent 9 — even though lifespan guards blank today) must not
+    authenticate on the public constants md5(""): both the empty-password
+    and the empty-salt+constant-token probes get the 40 envelope, raised
+    BEFORE any comparison. The apiKey path never reads the secret, so it
+    stays open (proof below, plus an ok-control ping)."""
+    key = "d" * 40
+    await upsert_bootstrap(client.app.state.db, "default", "emptyuser", "", [key])
+    empty_md5 = hashlib.md5(b"").hexdigest()
+    for probe in (
+        {"u": "emptyuser", "p": ""},
+        {"u": "emptyuser", "s": "", "t": empty_md5},
+        {"u": "emptyuser", "s": "salt", "t": hashlib.md5(b"salt").hexdigest()},
+    ):
+        response = client.get("/rest/ping", params=_query(**probe))
+        assert response.status_code == 200, (probe, response.status_code)
+        body = response.json()["subsonic-response"]
+        assert body["status"] == "failed", (probe, body)
+        assert body["error"]["code"] == 40, (probe, body["error"])
+    api_key = client.get("/rest/ping", params=_query(apiKey=key))
+    assert api_key.status_code == 200
+    assert api_key.json()["subsonic-response"]["status"] == "ok"
+    await upsert_bootstrap(client.app.state.db, "default", USERNAME, PASSWORD, [KEY_B])
+    control = client.get("/rest/ping", params=_query(u=USERNAME, p=PASSWORD))
+    assert control.json()["subsonic-response"]["status"] == "ok"
+
+
 # --- apiKey --------------------------------------------------------------------
 
 

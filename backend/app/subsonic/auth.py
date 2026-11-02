@@ -85,6 +85,13 @@ async def authenticate(request: Request, db: Database) -> dict:
     if row is None:
         raise SubsonicError(40, "Wrong username or password")
     secret = row["password_secret"] or ""
+    if not secret:
+        # Blank-secret trap: the repo (upsert_bootstrap) stays un-opinionated,
+        # so any future writer (intent 9) can land an empty secret; it would
+        # otherwise authenticate on the public constants md5("") (empty p, or
+        # t == md5(salt)). Refuse before any comparison. The apiKey path above
+        # never reads the secret and is untouched.
+        raise SubsonicError(40, "Wrong username or password")
     if has_password:
         ok = _check_password(p.get("p"), secret)
         method = "password"

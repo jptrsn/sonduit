@@ -82,12 +82,23 @@ def require(params: Params, *names: str) -> None:
             raise SubsonicError(10, f"Required {name} parameter not specified")
 
 
+def _first_header_value(value: str | None) -> str:
+    """First comma-list value of a forwarded header, stripped ('' if absent)."""
+    return value.split(",")[0].strip() if value else ""
+
+
 def _server_url(request: Request) -> str:
-    """Compose ``{scheme}://{host}{ingress_prefix}``, never a trailing slash (R9)."""
-    proto = request.headers.get("x-forwarded-proto")
-    scheme = proto.split(",")[0].strip() if proto else request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
-    host = host.split(",")[0].strip()
+    """Compose ``{scheme}://{host}{ingress_prefix}``, never a trailing slash (R9).
+
+    A forwarded value is honoured only when its first list item is non-blank:
+    a proxy-sent ``X-Forwarded-Proto: " "`` must not yield ``://host``, and
+    an only-blank ``X-Forwarded-Host`` must not yield ``http:`` — each falls
+    back to its request-derived source (URL scheme, then Host header).
+    """
+    scheme = _first_header_value(request.headers.get("x-forwarded-proto")) or request.url.scheme
+    host = _first_header_value(request.headers.get("x-forwarded-host"))
+    if not host:
+        host = _first_header_value(request.headers.get("host"))
     prefix = getattr(request.state, "ingress_path", "")
     return f"{scheme}://{host}{prefix}".rstrip("/")
 
@@ -112,8 +123,9 @@ def callback_for(params: Params) -> str | None:
     Defense-in-depth: a callback that is not a JavaScript identifier yields
     None — the renderer never wraps a body with a scriptable string, even on
     the failure path where the router's error-0 rejection is what surfaced.
+    ``f`` is matched case-insensitively (``f=JSONP`` wraps like ``f=jsonp``).
     """
-    if params.get("f") == "jsonp":
+    if (params.get("f") or "").lower() == "jsonp":
         callback = params.get("callback") or None
         if callback is not None and not _JSONP_CALLBACK.fullmatch(callback):
             return None

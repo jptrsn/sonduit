@@ -11,7 +11,10 @@ name (trailing slashes stripped, then a trailing ``.view`` stripped so both
 spellings hit one handler) in the module-level ``HANDLERS`` table.
 Unknown names answer HTTP-404 with the error-0 "Unknown OpenSubsonic API
 call" envelope (R2); it is the catch-all because no other ``/rest`` route is
-registered.
+registered for GET/POST. The remaining verbs (HEAD/PUT/PATCH/DELETE/OPTIONS)
+hit method-axis fallbacks, registered after those routes, answering HTTP-405
+with the error-0 envelope (D1: no verb on any ``/rest`` shape reaches
+FastAPI's JSON or the static mount).
 
 Auth shape (chosen, A2): dispatch owns only the common-param checks; each
 ``HANDLERS`` entry owns its credential gate — every handler begins with
@@ -53,8 +56,9 @@ def _check_format(p: Params) -> None:
 
     The callback-identifier rule is delegated to ``callback_for`` (one regex,
     envelope.py); a set callback it refuses is not a JavaScript identifier.
+    ``f`` is matched case-insensitively (``f=XML`` gets the same refusal).
     """
-    fmt = p.get("f")
+    fmt = (p.get("f") or "").lower()
     if fmt == "xml":
         raise SubsonicError(0, "XML output not supported")
     if fmt == "jsonp":
@@ -112,6 +116,34 @@ async def dispatch_bare(request: Request) -> Response:
     the static-mount 404 (D1). A separate endpoint so FastAPI never binds a
     defaulted ``method`` as a query parameter."""
     return await _dispatch(request, "")
+
+
+_UNSUPPORTED_METHODS = ("HEAD", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
+def _method_not_allowed(request: Request) -> Response:
+    """HTTP-405 + error-0 envelope for any verb outside GET/POST (D1).
+
+    Without these fallbacks the remaining verbs fall through to FastAPI's
+    ``{"detail": "Method Not Allowed"}`` 405 (PUT/PATCH/DELETE/OPTIONS) or
+    the static mount's 404 (HEAD). JSONP is resolved from query params only,
+    like every other failure renderer (A2 symmetry).
+    """
+    exc = SubsonicError(0, "Only GET and POST are supported")
+    return failure_response(request, exc, status_code=405, callback=callback_for_request(request))
+
+
+@router.api_route("/rest/{method:path}", methods=_UNSUPPORTED_METHODS)
+async def dispatch_method_not_allowed(request: Request, method: str) -> Response:
+    """Method-axis catch-all, registered after the GET+POST routes so those
+    still win their verbs (Starlette takes the first full path+method match)."""
+    return _method_not_allowed(request)
+
+
+@router.api_route("/rest", methods=_UNSUPPORTED_METHODS)
+async def dispatch_bare_method_not_allowed(request: Request) -> Response:
+    """Method-axis fallback for the bare ``/rest`` shape (same D1 reason)."""
+    return _method_not_allowed(request)
 
 
 def include_subsonic(application: FastAPI) -> None:

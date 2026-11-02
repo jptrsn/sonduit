@@ -142,6 +142,24 @@ async def test_server_url_forwarded_host_list_first_value(client):
     assert body["serverUrl"].startswith("https://a.example.com:8443")
 
 
+async def test_server_url_blank_forwarded_proto_falls_back(client):
+    """G3: a whitespace-only X-Forwarded-Proto must not yield "://host" —
+    blank forwarded values fall back to the request URL scheme."""
+    await _seed(client)
+    headers = {"X-Forwarded-Proto": " ", "X-Forwarded-Host": "example.com"}
+    body = _body(client.get("/rest/ping", params=auth_params(), headers=headers))
+    assert body["serverUrl"] == "http://example.com"
+
+
+async def test_server_url_blank_forwarded_host_falls_back(client):
+    """G3: an only-blank/only-comma X-Forwarded-Host must not yield "http:" —
+    it falls back to the Host header."""
+    await _seed(client)
+    headers = {"X-Forwarded-Proto": "https", "X-Forwarded-Host": " , "}
+    body = _body(client.get("/rest/ping", params=auth_params(), headers=headers))
+    assert body["serverUrl"] == "https://testserver"
+
+
 # --- .view parity, f selection, formPost -------------------------------------
 
 
@@ -194,6 +212,29 @@ async def test_f_jsonp_invalid_callback_name_rejected(client):
     assert body["status"] == "failed"
     assert body["error"]["code"] == 0
     assert body["error"]["message"] == "JSONP callback must be a valid JavaScript identifier"
+
+
+async def test_f_uppercase_xml_rejected(client):
+    """G2: ``f`` is matched case-insensitively — ``f=XML`` gets the frozen
+    error-0 refusal, not JSON output."""
+    await _seed(client)
+    _ok_body(client)  # control
+    body = _body(client.get("/rest/ping", params=auth_params(f="XML")))
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 0
+    assert body["error"]["message"] == "XML output not supported"
+
+
+async def test_f_uppercase_jsonp_wraps_callback(client):
+    """G2: ``f=JSONP&callback=cb`` wraps like the lowercase form (R10)."""
+    await _seed(client)
+    response = client.get("/rest/ping", params=auth_params(f="JSONP", callback="cb"))
+    assert response.status_code == 200
+    text = response.text
+    assert text.startswith("cb(") and text.endswith(")")
+    assert response.headers["content-type"].startswith("application/javascript")
+    inner = json.loads(text[len("cb(") : -1])
+    assert inner["subsonic-response"]["status"] == "ok"
 
 
 async def test_f_absent_defaults_to_json(client):
@@ -389,3 +430,50 @@ async def test_unauthenticated_multi_segment_gets_auth_error(client):
     body = _body(response)
     assert body["status"] == "failed"
     assert body["error"]["code"] == 40
+
+
+# --- method-axis exhaustiveness (D1: no verb on /rest/* escapes the envelope) --
+
+
+def _assert_envelope_405(response, verb):
+    """A non-GET/POST verb must answer the envelope at 405, never FastAPI's
+    {"detail": ...} (405) or the static mount (HEAD -> 404)."""
+    assert response.status_code == 405, (verb, response.status_code)
+    assert response.headers["content-type"].startswith("application/json"), (
+        verb,
+        response.headers["content-type"],
+    )
+    body = response.json()["subsonic-response"]  # {"detail": ...} -> KeyError
+    assert body["status"] == "failed", (verb, body)
+    assert body["error"]["code"] == 0, (verb, body["error"])
+    return body
+
+
+async def test_non_get_post_methods_on_catch_all_get_envelope_405(client):
+    """G1: PUT/PATCH/DELETE/OPTIONS on /rest/<name> reached FastAPI's JSON
+    405; HEAD reached the static-mount 404 — both D1 escapes."""
+    await _seed(client)
+    _ok_body(client)  # two-claim control
+    for verb in ("put", "patch", "delete", "options"):
+        _assert_envelope_405(getattr(client, verb)("/rest/ping", params=auth_params()), verb)
+    head = client.head("/rest/ping", params=auth_params())
+    assert head.status_code == 405, head.status_code
+    assert head.headers["content-type"].startswith("application/json")
+    # httpx discards HEAD bodies (RFC 9110): pin the envelope by pinning its
+    # byte-length to the identical PUT answer for the same request.
+    put = client.put("/rest/ping", params=auth_params())
+    assert head.headers["content-length"] == str(len(put.content))
+
+
+async def test_non_get_post_methods_on_bare_rest_get_envelope_405(client):
+    """The bare ``/rest`` shape has its own route pair; its fallbacks must
+    answer the envelope at 405 too."""
+    await _seed(client)
+    _ok_body(client)  # control
+    for verb in ("put", "patch", "delete", "options"):
+        _assert_envelope_405(getattr(client, verb)("/rest", params=auth_params()), verb)
+    head = client.head("/rest", params=auth_params())
+    assert head.status_code == 405, head.status_code
+    assert head.headers["content-type"].startswith("application/json")
+    put = client.put("/rest", params=auth_params())
+    assert head.headers["content-length"] == str(len(put.content))
