@@ -2,19 +2,25 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-01, intent 5 DONE — next: elaborate intent 6 `subsonic-api`)
+## Next up (updated 2026-11-02, intent 6 `subsonic-api` ELABORATED — next: construction flow, U1 first)
 
-Intent 6 `subsonic-api` is **queued, not elaborated** — `.ai-dlc/subsonic-api/`
-does not exist yet. The next step is a human-attended elaboration session
-(same pattern as intents 3–5); the construction playbook below starts only
-after `intent.md` + unit specs land. Elaboration must ground Subsonic /
-OpenSubsonic endpoint behaviour in primary sources (docs-mcp `fetch_url` /
-`scrape_docs`) into a "Verified external facts" section the way intent 5 did
-for MA 2.10.6 — and settle auth (token+salt vs password param, per-user
-credentials), the `/rest/*` path vs Ingress duality (invariant 14), and which
-surfaces are read-only over the existing repos. Carried from intent 5 for the
-human: the `shuffle:false` question (U2 report — a spec change) and B2
-(disposition execution note recorded at U2's merge; blocker stays open).
+Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
+report `.agent/reports/subsonic-api-elaboration-report.md`):
+`.ai-dlc/subsonic-api/` holds `intent.md` (D1–D12 + "Verified external
+facts" 1–12, grounded in subsonic.org, the OpenSubsonic spec repo +
+built OpenAPI, MA 2.10.6 and HA core 2025.10.2 sources) and five unit
+specs (`unit-01-rest-envelope-auth` [tdd] → `unit-05-rest-media`, strict
+serial, backend-only). **Fact 11 was corrected during elaboration:**
+`/rest/stream|download` must 302 to the **signed URL** returned by the
+WS `media_source/resolve_media` command over `app.state.ha_listener` —
+`?token=` query auth does **not** exist on modern HA's `/media` view
+(verified from `http/auth.py`/`helpers/http.py`; human re-approved the
+signed-URL flow). Do not re-litigate it, and do not add a
+`HAConfig.base_url`/`HA_BASE_URL` back. Next step after the human flips
+`intent.md` status: run the construction playbook below. Carried from
+intent 5 for the human: the `shuffle:false` question (U2 report — a spec
+change) and B2 (disposition execution note recorded at U2's merge;
+blocker stays open).
 Intent 5's decisive fact (full-track queue stream URLs are never exposed to
 MA clients — playback resolves by delegating to `player_queues/play_media`,
 option `replace`) is recorded in `.ai-dlc/playback-plan-api/intent.md`
