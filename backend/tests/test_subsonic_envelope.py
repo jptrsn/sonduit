@@ -1,0 +1,276 @@
+"""Subsonic REST envelope (unit-01-rest-envelope-auth, Step 1 red tests).
+
+Pins the frozen envelope contract: the single ``subsonic-response`` success
+and failure shapes, ``serverUrl`` composition (invariant 14 duality +
+X-Forwarded-Proto/Host, R9), ``.view`` suffix parity, ``f`` selection
+(json/jsonp/xml), formPost bodies, ``params()`` merge semantics (R1), and
+unknown-method dispatch (R2/R3: 404/0 only for authenticated callers).
+
+These tests import modules Step 2 creates (``app.subsonic.envelope``,
+``app.subsonic.router``) and the credentials repo Step 3 creates — the
+import failure IS the red run (TDD).
+"""
+
+import inspect
+import json
+
+from app.db.subsonic_credentials import upsert_bootstrap
+from app.subsonic.envelope import SubsonicError, ok, params
+from starlette.requests import Request
+
+USERNAME = "alice"
+PASSWORD = "sesame"
+API_KEYS = ["a" * 40, "b" * 40]
+ENVELOPE_KEYS = {"status", "version", "type", "serverVersion", "serverUrl", "openSubsonic"}
+INGRESS = {"X-Ingress-Path": "/api/sonduit"}
+
+
+async def _seed(client):
+    """Seed the credential the shared client fixture's app will authenticate."""
+    await upsert_bootstrap(client.app.state.db, "default", USERNAME, PASSWORD, API_KEYS)
+
+
+def auth_params(**extra):
+    """Common auth query params (u/v/c/p); a None value drops the key."""
+    merged = {"u": USERNAME, "v": "1.16.1", "c": "test", "p": PASSWORD}
+    merged.update(extra)
+    return {k: v for k, v in merged.items() if v is not None}
+
+
+def _body(response):
+    """Envelope body, pinning the contract's HTTP-200-for-failures rule."""
+    assert response.status_code == 200, response.status_code
+    return response.json()["subsonic-response"]
+
+
+def _ok_body(client, path="/rest/ping", **extra):
+    body = _body(client.get(path, params=auth_params(**extra)))
+    assert body["status"] == "ok", body
+    return body
+
+
+# --- envelope shapes ---------------------------------------------------------
+
+
+async def test_ping_success_envelope_exact_keys(client):
+    await _seed(client)
+    body = _ok_body(client)
+    assert set(body) == ENVELOPE_KEYS
+    assert body["version"] == "1.16.1"
+    assert body["type"] == "sonduit"
+    assert body["serverVersion"] == "1.0.0"
+    assert body["openSubsonic"] is True
+
+
+async def test_failed_envelope_shape(client):
+    await _seed(client)
+    _ok_body(client)  # two-claim control: same harness/route succeeds on valid creds
+    body = _body(client.get("/rest/ping", params=auth_params(p="wrong")))
+    assert body["status"] == "failed"
+    assert set(body) == ENVELOPE_KEYS | {"error"}
+    assert body["version"] == "1.16.1"
+    assert body["type"] == "sonduit"
+    assert body["serverVersion"] == "1.0.0"
+    assert body["openSubsonic"] is True
+    assert isinstance(body["serverUrl"], str) and body["serverUrl"]
+    assert body["error"]["code"] == 40
+    assert isinstance(body["error"]["message"], str) and body["error"]["message"]
+
+
+# --- serverUrl (invariant 14, R9) --------------------------------------------
+
+
+async def test_server_url_bare(client):
+    await _seed(client)
+    assert _ok_body(client)["serverUrl"] == "http://testserver"
+
+
+async def test_server_url_ingress_header_bare_path(client):
+    await _seed(client)
+    body = _body(client.get("/rest/ping", params=auth_params(), headers=INGRESS))
+    assert body["status"] == "ok"
+    assert body["serverUrl"] == "http://testserver/api/sonduit"
+
+
+async def test_server_url_prefixed_path_is_duality(client):
+    """Invariant 14 duality: header + bare path and header + full prefixed
+    path are the same request — identical body and identical serverUrl."""
+    await _seed(client)
+    bare = client.get("/rest/ping", params=auth_params(), headers=INGRESS)
+    prefixed = client.get("/api/sonduit/rest/ping", params=auth_params(), headers=INGRESS)
+    assert _body(bare)["status"] == "ok"
+    assert prefixed.status_code == 200
+    assert prefixed.json() == bare.json()
+    assert prefixed.json()["subsonic-response"]["serverUrl"] == "http://testserver/api/sonduit"
+
+
+async def test_server_url_trailing_slash_normalised(client):
+    await _seed(client)
+    body = _body(
+        client.get("/rest/ping", params=auth_params(), headers={"X-Ingress-Path": "api/sonduit/"})
+    )
+    assert body["status"] == "ok"
+    assert body["serverUrl"] == "http://testserver/api/sonduit"
+    assert not body["serverUrl"].endswith("/")
+
+
+async def test_server_url_forwarded_headers(client):
+    await _seed(client)
+    headers = {"X-Forwarded-Proto": "https", "X-Forwarded-Host": "example.com:8123"}
+    body = _body(client.get("/rest/ping", params=auth_params(), headers=headers))
+    assert body["status"] == "ok"
+    assert body["serverUrl"] == "https://example.com:8123"
+    # First value of a comma-separated forwarded-proto list wins (R9).
+    headers = {"X-Forwarded-Proto": "https, http", "X-Forwarded-Host": "example.com:8123"}
+    body = _body(
+        client.get(
+            "/rest/ping", params=auth_params(), headers={**headers, "X-Ingress-Path": "/api/x"}
+        )
+    )
+    assert body["serverUrl"] == "https://example.com:8123/api/x"
+
+
+# --- .view parity, f selection, formPost -------------------------------------
+
+
+async def test_view_suffix_parity(client):
+    await _seed(client)
+    plain = client.get("/rest/ping", params=auth_params())
+    viewed = client.get("/rest/ping.view", params=auth_params())
+    assert _body(plain)["status"] == "ok"
+    assert viewed.status_code == 200
+    assert viewed.text == plain.text
+    assert (
+        viewed.json()["subsonic-response"]["serverUrl"]
+        == plain.json()["subsonic-response"]["serverUrl"]
+    )
+
+
+async def test_f_xml_rejected(client):
+    await _seed(client)
+    _ok_body(client)  # control
+    body = _body(client.get("/rest/ping", params=auth_params(f="xml")))
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 0
+    assert body["error"]["message"] == "XML output not supported"
+
+
+async def test_f_jsonp_without_callback_rejected(client):
+    await _seed(client)
+    _ok_body(client)  # control
+    body = _body(client.get("/rest/ping", params=auth_params(f="jsonp")))
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 0
+
+
+async def test_f_jsonp_wraps_callback(client):
+    await _seed(client)
+    response = client.get("/rest/ping", params=auth_params(f="jsonp", callback="cb"))
+    assert response.status_code == 200
+    text = response.text
+    assert text.startswith("cb(") and text.endswith(")")
+    inner = json.loads(text[len("cb(") : -1])
+    assert inner["subsonic-response"]["status"] == "ok"
+
+
+async def test_f_absent_defaults_to_json(client):
+    await _seed(client)
+    response = client.get("/rest/ping", params=auth_params())
+    assert response.json()["subsonic-response"]["status"] == "ok"
+
+
+async def test_form_post_urlencoded_body(client):
+    """formPost: urlencoded body params authenticate and dispatch (R1)."""
+    await _seed(client)
+    response = client.post("/rest/ping", data=auth_params())
+    body = _body(response)
+    assert body["status"] == "ok"
+
+
+# --- params() unit (R1) -------------------------------------------------------
+
+
+async def test_params_merges_query_then_form_last_wins():
+    body = b"id=1&id=2"
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/rest/getPlaylist",
+        "headers": [
+            (b"content-type", b"application/x-www-form-urlencoded"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+        "query_string": b"id=3&u=alice",
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    merged = params(Request(scope, receive))
+    if inspect.isawaitable(merged):
+        merged = await merged
+    assert callable(ok)  # the frozen success-builder is exported
+    assert merged.getlist("id") == ["3", "1", "2"]  # query pairs first, then body order
+    assert merged.get("id") == "2"  # scalar access is last-wins
+    assert merged.get("u") == "alice"
+    assert merged.get("nope") is None
+
+
+def test_subsonic_error_carries_code_message_help():
+    err = SubsonicError(40, "Wrong username or password")
+    assert err.code == 40
+    assert err.message == "Wrong username or password"
+    assert err.help_url is None
+    err = SubsonicError(0, "x", "https://sonduit.example/help")
+    assert err.help_url == "https://sonduit.example/help"
+
+
+# --- unknown method dispatch (R2/R3) ------------------------------------------
+
+
+def _assert_failure(client, method, *, status, code, message=None):
+    _ok_body(client)  # two-claim: the harness answers ping before we claim absence
+    response = client.get(f"/rest/{method}", params=auth_params())
+    assert response.status_code == status, (method, response.status_code)
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == code, (method, body["error"])
+    if message is not None:
+        assert body["error"]["message"] == message
+    return body
+
+
+async def test_unknown_method_authenticated_404_code0(client):
+    await _seed(client)
+    _assert_failure(
+        client, "nopeSuchMethod", status=404, code=0, message="Unknown OpenSubsonic API call"
+    )
+
+
+async def test_unimplemented_exemplars_404_code0(client):
+    await _seed(client)
+    for method in ("jukeboxControl", "getPodcasts", "createUser", "getLyrics"):
+        _assert_failure(client, method, status=404, code=0, message="Unknown OpenSubsonic API call")
+
+
+async def test_start_scan_stub_is_200_code0(client):
+    await _seed(client)
+    _assert_failure(client, "startScan", status=200, code=0)
+
+
+async def test_get_avatar_stub_is_200_code70(client):
+    await _seed(client)
+    _assert_failure(client, "getAvatar", status=200, code=70)
+
+
+async def test_unauthenticated_unknown_method_gets_auth_error(client):
+    """R3: an unauthenticated unknown-method request gets the auth error (40),
+    not the 404 — auth check precedes dispatch."""
+    await _seed(client)
+    _ok_body(client)  # control
+    response = client.get(
+        "/rest/nopeSuchMethod", params={"u": USERNAME, "v": "1.16.1", "c": "test"}
+    )
+    body = _body(response)
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 40
