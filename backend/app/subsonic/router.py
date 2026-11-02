@@ -31,6 +31,7 @@ from app.subsonic.envelope import (
     Params,
     SubsonicError,
     callback_for,
+    callback_for_request,
     failure_response,
     params,
     require,
@@ -93,7 +94,9 @@ async def _dispatch(request: Request, method: str) -> Response:
     if handler is None:
         await authenticate(request, request.app.state.db)
         exc = SubsonicError(0, "Unknown OpenSubsonic API call")
-        return failure_response(request, exc, status_code=404, callback=callback_for(p))
+        return failure_response(
+            request, exc, status_code=404, callback=callback_for_request(request)
+        )
     return await handler(request, p)
 
 
@@ -121,10 +124,13 @@ def register_subsonic_error_handlers(application: FastAPI) -> None:
 
     Registered for the specific ``SubsonicError`` class only (invariant 23),
     never a base class, mirroring ``register_scope_error_handlers``. JSONP
-    wraps the failure body too (R10).
+    wraps the failure body too (R10), resolved from query params only
+    (``callback_for_request``) so every renderer treats a body-callback as
+    plain JSON (A2 symmetry).
     """
 
     @application.exception_handler(SubsonicError)
     async def subsonic_failure(request: Request, exc: SubsonicError) -> Response:
-        p = await params(request)
-        return failure_response(request, exc, status_code=200, callback=callback_for(p))
+        return failure_response(
+            request, exc, status_code=200, callback=callback_for_request(request)
+        )

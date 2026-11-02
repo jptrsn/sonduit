@@ -112,6 +112,20 @@ async def test_wrong_token_40(client):
     await _fail(client, 40, u=USERNAME, s="x9zK3", t=_token("other-salt"))
 
 
+async def test_non_ascii_token_40_not_500(client):
+    """F9 (D1): a non-ASCII ``t`` must answer the 40 envelope, not escape as a
+    raw 500 (hmac.compare_digest raises TypeError on non-ASCII str)."""
+    await _seed(client)
+    control = client.get("/rest/ping", params=_query(u=USERNAME, s="salt", t=_token("salt")))
+    assert control.status_code == 200
+    assert control.json()["subsonic-response"]["status"] == "ok"
+    response = client.get("/rest/ping", params=_query(u=USERNAME, s="salt", t="café"))
+    assert response.status_code == 200, response.status_code
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == 40
+
+
 # --- apiKey --------------------------------------------------------------------
 
 

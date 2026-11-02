@@ -46,7 +46,7 @@ def _check_token(token: str | None, salt: str, secret: str) -> bool:
     if token is None:
         return False
     digest = hashlib.md5(f"{secret}{salt}".encode()).hexdigest()
-    return hmac.compare_digest(digest, token.lower())
+    return hmac.compare_digest(digest.encode("ascii"), token.lower().encode("utf-8"))
 
 
 # Frozen-contract codes (fact 3): 41 (token authentication not supported) is defined-unreachable

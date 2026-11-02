@@ -70,7 +70,7 @@ async def params(request: Request) -> Params:
     """
     pairs = list(request.query_params.multi_items())
     if _is_form(request):
-        body = (await request.body()).decode("utf-8")
+        body = (await request.body()).decode("utf-8", errors="replace")
         pairs += parse_qsl(body, keep_blank_values=True)
     return Params(pairs)
 
@@ -121,6 +121,14 @@ def callback_for(params: Params) -> str | None:
     return None
 
 
+def callback_for_request(request: Request) -> str | None:
+    """JSONP callback resolved from QUERY params only (A2: jsonp is a
+    browser-GET technique) — symmetric across every renderer, so a formPost
+    body asking ``f=jsonp`` renders plain JSON on success and failure alike.
+    """
+    return callback_for(Params(list(request.query_params.multi_items())))
+
+
 def _render(body: dict, callback: str | None, status_code: int) -> Response:
     document = json.dumps(body)
     if callback:
@@ -139,8 +147,7 @@ def ok(request: Request, payload: dict) -> Response:
     query params only.
     """
     body = {"subsonic-response": {**_envelope(request, "ok"), **payload}}
-    query = Params(list(request.query_params.multi_items()))
-    return _render(body, callback_for(query), 200)
+    return _render(body, callback_for_request(request), 200)
 
 
 def failure_response(

@@ -210,6 +210,43 @@ async def test_form_post_urlencoded_body(client):
     assert body["status"] == "ok"
 
 
+async def test_form_post_invalid_utf8_body_gets_envelope(client):
+    """F10 (D1): a raw invalid-UTF-8 byte in a formPost body must fail inside
+    the envelope (code 10/40), never as a raw 500 from strict decoding."""
+    await _seed(client)
+    control = client.post("/rest/ping", data=auth_params())  # two-claim control
+    assert control.status_code == 200
+    assert control.json()["subsonic-response"]["status"] == "ok"
+    response = client.post(
+        "/rest/ping",
+        content=b"u=ali\xffce&v=1.16.1&c=test&p=sesame",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert response.status_code == 200, response.status_code
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "failed"
+    assert body["error"]["code"] in (10, 40), body["error"]
+
+
+async def test_body_jsonp_callback_not_wrapped(client):
+    """F11 (A2): JSONP is a query-param (browser-GET) technique. A formPost
+    body asking f=jsonp+callback renders plain JSON on BOTH success and
+    failure (symmetric); a query-param callback still wraps (GET test above)."""
+    await _seed(client)
+    success = client.post("/rest/ping", data={**auth_params(), "f": "jsonp", "callback": "cb"})
+    assert success.status_code == 200
+    assert success.headers["content-type"].startswith("application/json")
+    assert not success.text.startswith("cb(")
+    assert success.json()["subsonic-response"]["status"] == "ok"
+    failure = client.post(
+        "/rest/ping", data={**auth_params(p="wrong"), "f": "jsonp", "callback": "cb"}
+    )
+    assert failure.status_code == 200
+    assert failure.headers["content-type"].startswith("application/json")
+    assert not failure.text.startswith("cb(")
+    assert failure.json()["subsonic-response"]["status"] == "failed"
+
+
 # --- params() unit (R1) -------------------------------------------------------
 
 
