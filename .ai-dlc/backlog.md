@@ -2,85 +2,90 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-10-31, intent 5 ELABORATED — construction of U1→U5 is next)
+## Next up (updated 2026-11-01, intent 5 DONE — next: elaborate intent 6 `subsonic-api`)
 
-Intent 5 `playback-plan-api` is **elaborated** (human-attended design
-session 2026-10-31; report `.agent/reports/playback-plan-api-elaboration-report.md`).
-`.ai-dlc/playback-plan-api/` holds `intent.md` — spec §6.3 (LOCKED) honoured,
-B2's disposition executed, §7's "quality/source preferences" line discharged
-with quality recorded as MA-owned by design — plus five unit specs.
-**Decisive verified fact (MA 2.10.6 source, cited in `intent.md` "Verified
-external facts"):** full-track queue-session stream URLs are **never
-exposed to MA's API clients** (`PlayerQueue` has no session field;
-`StreamDetails.path`/`queue_session_id` are `serialize="omit"`; no
-stream-start event) — so the plan seam resolves full playback by
-**delegating to MA's queue** (`player_queues/play_media`, option `replace`
-fixed) on an explicitly requested player, while `stream_url` carries only
-the 60 s preview (null in plan items; lazily resolved). Do not "improve"
-this back into per-item full-track URL assumptions — that is invariant 18 /
-blocker B2 territory (B2's disposition updates at U2's merge report; the
-blockers file is pipeline-updated, not elaboration-updated).
-Unit chain (strict serial, sized so **one build step = one fresh
-flash-class sub-agent session**): U1 `unit-01-ma-queue-seam` (tdd — its
-tests are the intent's contract; red runs recorded) → U2
-`unit-02-playback-plan-api` (`app/playback/` + the six routes; intent 7
-reuses `app/playback/session.start_playback`) → U3
-`unit-03-provider-priority` (schema v3 + the single re-rank consumer;
-`track_id` pins and playlist rows are NEVER re-ranked) → U4
-`unit-04-playback-launch-ui` ("Play on…" + picker; context menu keeps BOTH
-U6 actions — invariant 29) → U5 `unit-05-now-playing-bar` (5 s poll + the
-three whitelisted commands — the whitelist IS the control surface).
+Intent 6 `subsonic-api` is **queued, not elaborated** — `.ai-dlc/subsonic-api/`
+does not exist yet. The next step is a human-attended elaboration session
+(same pattern as intents 3–5); the construction playbook below starts only
+after `intent.md` + unit specs land. Elaboration must ground Subsonic /
+OpenSubsonic endpoint behaviour in primary sources (docs-mcp `fetch_url` /
+`scrape_docs`) into a "Verified external facts" section the way intent 5 did
+for MA 2.10.6 — and settle auth (token+salt vs password param, per-user
+credentials), the `/rest/*` path vs Ingress duality (invariant 14), and which
+surfaces are read-only over the existing repos. Carried from intent 5 for the
+human: the `shuffle:false` question (U2 report — a spec change) and B2
+(disposition execution note recorded at U2's merge; blocker stays open).
+Intent 5's decisive fact (full-track queue stream URLs are never exposed to
+MA clients — playback resolves by delegating to `player_queues/play_media`,
+option `replace`) is recorded in `.ai-dlc/playback-plan-api/intent.md`
+("Verified external facts") and its five phase reports; do not "improve" it
+back into per-item full-track URL assumptions (invariant 18 / B2 territory).
 
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for intent 4, re-instantiated per intent):**
-branch `ai-dlc/playback-plan-api/unit-01-ma-queue-seam` from `main`; read
-the U1 spec + `intent.md` (D1–D9 **and the "Verified external facts"
-citations** — MA behaviour is grounded there, not in fixtures) +
-`.agent/invariants.md` (esp. 2, 4, 8, 9, 18, 19, 23, 25, 28, 29) first;
-delegate build steps **serially** (pipeline invariant 1) to fresh-context
-sub-agents — **one unit-spec step per agent**, strict file-ownership lists
-and the frozen interfaces (models, command names, fixture ids) quoted
-verbatim in the brief (no question tool — unattended); if a step needs two
-modules' design decisions at once it was mis-specified — stop, don't split
-mid-flight. Orchestrator owns contracts, integration fixes, gate re-runs
-(personally: backend trio for U1–U3, all seven for U4–U5), per-step commits
-(no sub-agent commits), `gh pr create`, the fresh-agent review loop
+branch `ai-dlc/<intent-slug>/unit-01-<unit>` from `main`; read the unit
+spec + `intent.md` (all D-decisions **and the "Verified external facts"
+citations** — external behaviour is grounded there, not in fixtures or
+memory) + `.agent/invariants.md` (all of it; the intent's spec names the
+load-bearing ones) first; delegate build steps **serially** (pipeline
+invariant 1) to fresh-context **opencode `task` sub-agents** — the qwen
+orchestrator is an entirely different thing and is NOT authorized here —
+**one unit-spec step per agent**, strict file-ownership lists and the
+frozen interfaces (models, command names, route shapes, fixture ids)
+quoted verbatim in the brief (no question tool — unattended; no git
+operations; build files in ≤~120-line increments — single huge writes get
+the session killed); if a step needs two modules' design decisions at once
+it was mis-specified — stop, don't split mid-flight. Orchestrator owns
+contracts (spec-vs-code conflicts and criterion-over-scope-list rulings are
+recorded in the ledger BEFORE spawning the brief, as in U2/U3/U4),
+integration fixes, gate re-runs (personally: backend trio for backend
+units, all seven for frontend-touching units), per-step commits (no
+sub-agent commits), `gh pr create`, the fresh-agent review loop
 (`agentic-code-review` skill reviewer per round, diff via `gh pr diff`,
-read-only to GitHub, `VERDICT:` line, round cap 3, findings fixed by
-orchestrator + disposition posted via `gh pr comment`), CI via
+read-only to GitHub, `VERDICT:` line, round cap 3, findings fixed by a
+fresh fix-sub-agent + disposition posted via `gh pr comment`), CI via
 `gh pr checks --watch`, merge `gh pr merge --merge`, then the
 unit-frontmatter `pending→completed` sync commit + backlog + ledger
-(`.agent/reports/overnight-ledger-playback-plan-api.md`, gitignored, host-
+(`.agent/reports/overnight-ledger-<intent-slug>.md`, gitignored, host-
 persistent). Never: new dependencies (D8.6 — none planned; `package.json`
 edits forbidden), commits outside this flow, work outside the repo dir (use
-tool `workdir`), container checks of build units (manual (human) per the
-tests-only device policy — N/A expected anyway, no Dockerfile change).
+the bash tool's `workdir` parameter — never `cd` elsewhere, never `$HOME`/
+glob paths), container checks of build units (manual (human) per the
+tests-only device policy — N/A expected anyway, no Dockerfile change),
+silent blocker edits.
 e2e gotchas that cost real time in intent 4 (still true): Playwright kills
 its own webServer at run end, so a true reuse-server check needs
 `node scripts/start-e2e.mjs` held across runs; all spec seeds use STABLE
 track identities + stamped playlist names (invariant 28); MUI Rating
 clear-clicks need explicit clientX/Y.
 
-What the merged surface gives U1: `app/ma/client.py`'s `_command` transport
-+ typed error taxonomy, the `MockMA` + track/provider fixtures in
-`tests/ma_fixtures.py` (U1 **extends** — existing commands' behaviour is a
-regression criterion), `tests/mock_ma_server.py` (standalone e2e server,
-must gain command parity), the httpx-`MockTransport` test pattern in
-`test_ma_client.py`, `conftest.client` (temp DB + mocked MA + HA scrub).
-U4/U5 build on U2/U3's frozen D6 routes + intent-4 surfaces: `api.ts`
-(`apiFetch`, invariant 25), `TrackContextMenu` (invariant 29), the
-Snackbar/Alert conventions, the `VirtualTable`/`PlaylistView` seams.
-
-What the merged surface gives the whole intent: the D7 REST contract +
-structured error model (`playlist_not_found` reuse), the browse/search/scope
-API (invariant 19 — priority/re-rank is in-scope-only), lazy insertion
-(invariant 2 — plan reads never write `tracks`; un-indexed play indexes via
-the telemetry (c)-trigger only), Ingress duality (10/14), the SPA rules
-(25/26/27/28/29), the D7 playlist + rule-compiler surface (smart plan
-membership flows through `get_items`). Standing: container verification
-remains the manual (human) item.
+What the merged surface gives the next intent: the full intent 1–5 stack —
+`app/ma/` client + queue seam (U1) and `MockMA`/`mock_ma_server` (both
+extendable; existing commands' behaviour is a regression criterion),
+`app/playback/plan.build_plan` (read-only plan; zero writes — invariant 2)
+and `session.start_playback` (intent 7's reuse point; its docstring pins the
+seam), the D6 route contract + U2's frozen `PlanItem`/queue-snapshot shapes,
+`app/db/` repos incl. `priorities` (schema v3) and the invariant-4 dedup key
+(`find_sibling_tracks`), the rule compiler + `get_items` (smart membership),
+provider scope (invariant 19), Ingress duality (10/14), the structured
+error model (specific-class handlers only — invariant 23), the whole SPA
+(library/browse/search/playlists + launch + now-playing), and the e2e
+harness (uvicorn + standalone mock MA, both Ingress shapes).
 
 ## Prior runs
+
+Intent 5 `playback-plan-api` was **done**: U1–U5 merged as PRs #19–#23
+(2026-11-01) under the per-build-step flow (ledger
+`.agent/reports/overnight-ledger-playback-plan-api.md`, ends INTENT 5 DONE)
+plus five phase reports. Final gates at merge: backend 660 passed/3-skip,
+ruff check + format clean; frontend 305 unit + lint + build + 38 e2e (both
+Ingress shapes). Notable review-loop catches: U4's criterion-1 Search-row
+coverage claim was unbacked (SearchView wired, criterion-over-scope-list
+ruling) and U5's IDLE guard was dead code (wire value is `'idle'`).
+Carried for the human: B2 open (disposition note at U2 merge), the
+`shuffle:false` spec question (U2 report), the suggested e2e search-row
+journey (backlog candidate); `intent.md status` left `pending` per
+precedent (intents 2–4 likewise — the human closes it).
 
 Intent 4 `ingress-ui` was **done**: U1–U6 merged as PRs #12–#18
 (2026-10-30) under the per-build-step flow (ledger
@@ -122,7 +127,7 @@ already exist from intent 1 (schema v2), verified during elaboration.
 | 2 | `lazy-indexing-telemetry` | HA playback event listener, metrics pipeline, lazy-insertion routine | **done** (PRs #6–#8 merged, 2026-10-16) |
 | 3 | `playlist-engine` | Static playlist CRUD + smart playlist JSON→SQL rule compiler | **done** (PRs #9–#11 merged, 2026-10-20) |
 | 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **done** (PRs #12–#18 merged, 2026-10-30; manual container item closed) |
-| 5 | `playback-plan-api` | Provider-agnostic playback plan + MA queue delegation (stream-URL resolution), per-user source preference | **elaborated** (D1–D9 + U1–U5, 2026-10-31) — construction next |
+| 5 | `playback-plan-api` | Provider-agnostic playback plan + MA queue delegation (stream-URL resolution), per-user source preference | **done** (PRs #19–#23 merged, 2026-11-01) |
 | 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
 | 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | queued |
 | 8 | `local-file-sync` | Manifest-based offline sync of local-library files to clients | queued |
