@@ -1,0 +1,92 @@
+"""Subsonic REST router: the single ``/rest/{method}`` dispatcher (R2/R3).
+
+One ``APIRouter``, one catch-all route. Dispatch merges params (R1), then
+checks in the frozen precedence: ``f`` (xml -> 0, jsonp-without-callback -> 0)
+first, then the common params (``v``/``c`` required, ``u``-or-``apiKey``
+required -> 10), then a lookup of the method name (trailing ``.view`` stripped
+so both spellings hit one handler) in the module-level ``HANDLERS`` table.
+Unknown names answer HTTP-404 with the error-0 "Unknown OpenSubsonic API
+call" envelope (R2); it is the catch-all because no other ``/rest`` route is
+registered.
+
+Auth shape (chosen, A2): dispatch owns only the common-param checks; each
+``HANDLERS`` entry owns its credential gate — every handler begins with
+``cred = await authenticate(request, db)`` (Step 3/4), so an unauthenticated
+call fails inside the handler before it can touch a payload. ``HANDLERS`` is
+empty at this step; later units merge per-domain handler dicts into it with
+one line each.
+"""
+
+from collections.abc import Awaitable, Callable
+
+from fastapi import APIRouter, FastAPI, Request
+from starlette.responses import Response
+
+from app.subsonic.envelope import (
+    Params,
+    SubsonicError,
+    callback_for,
+    failure_response,
+    params,
+    require,
+)
+
+router = APIRouter()
+
+# Method name -> async handler(request, params) -> Response. Populated by
+# later units (system, browsing, playlists, ...); empty at this step, so
+# every reachable method currently answers the unknown-method 404/0.
+Handler = Callable[[Request, Params], Awaitable[Response]]
+HANDLERS: dict[str, Handler] = {}
+
+
+def _check_format(p: Params) -> None:
+    """Reject ``f`` values this build does not serve (error 0, frozen message)."""
+    fmt = p.get("f")
+    if fmt == "xml":
+        raise SubsonicError(0, "XML output not supported")
+    if fmt == "jsonp" and not p.get("callback"):
+        raise SubsonicError(0, "JSONP output requires a callback parameter")
+
+
+def _strip_view(method: str) -> str:
+    return method[: -len(".view")] if method.endswith(".view") else method
+
+
+@router.api_route("/rest/{method}", methods=["GET", "POST"])
+async def dispatch(request: Request, method: str) -> Response:
+    """Merge params, enforce common-param checks, then look up the handler.
+
+    Each ``HANDLERS`` value owns its own ``await authenticate(...)`` gate as
+    its first statement (A2), so no auth call lives here — Step 4 adds it
+    inside each handler rather than at the table lookup.
+    """
+    p = await params(request)
+    _check_format(p)
+    require(p, "v", "c")
+    if not p.get("u") and not p.get("apiKey"):
+        raise SubsonicError(10, "Required username parameter not specified")
+    handler = HANDLERS.get(_strip_view(method))
+    if handler is None:
+        exc = SubsonicError(0, "Unknown OpenSubsonic API call")
+        return failure_response(request, exc, status_code=404, callback=callback_for(p))
+    return await handler(request, p)
+
+
+def include_subsonic(application: FastAPI) -> None:
+    """Mount the subsonic router on the app (before the static mount)."""
+    application.include_router(router)
+
+
+def register_subsonic_error_handlers(application: FastAPI) -> None:
+    """Render ``SubsonicError`` as the HTTP-200 failure envelope.
+
+    Registered for the specific ``SubsonicError`` class only (invariant 23),
+    never a base class, mirroring ``register_scope_error_handlers``. JSONP
+    wraps the failure body too (R10).
+    """
+
+    @application.exception_handler(SubsonicError)
+    async def subsonic_failure(request: Request, exc: SubsonicError) -> Response:
+        p = await params(request)
+        return failure_response(request, exc, status_code=200, callback=callback_for(p))

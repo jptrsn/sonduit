@@ -28,6 +28,7 @@ from app.ha.listener import HAEventListener
 from app.ma.client import MAError, MusicAssistantClient
 from app.ma.config import MAConfig
 from app.providers import scope
+from app.subsonic.router import include_subsonic, register_subsonic_error_handlers
 from app.telemetry.pipeline import TelemetryPipeline
 
 INGRESS_PATH_HEADER = "X-Ingress-Path"
@@ -132,6 +133,7 @@ def create_app(
     register_playlist_error_handlers(application)
     register_scope_error_handlers(application)
     register_track_error_handlers(application)
+    register_subsonic_error_handlers(application)
 
     @application.middleware("http")
     async def resolve_ingress_path(
@@ -152,6 +154,7 @@ def create_app(
     application.include_router(providers_router, prefix="/api")
     application.include_router(telemetry_router, prefix="/api")
     application.include_router(tracks_router, prefix="/api")
+    include_subsonic(application)
     static_dir = resolve_static_dir()
     if static_dir.is_dir():
         # "Which dir won" must be answerable from container logs (an
