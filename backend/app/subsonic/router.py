@@ -12,9 +12,9 @@ registered.
 Auth shape (chosen, A2): dispatch owns only the common-param checks; each
 ``HANDLERS`` entry owns its credential gate — every handler begins with
 ``cred = await authenticate(request, db)`` (Step 3/4), so an unauthenticated
-call fails inside the handler before it can touch a payload. ``HANDLERS`` is
-empty at this step; later units merge per-domain handler dicts into it with
-one line each.
+call fails inside the handler before it can touch a payload. ``HANDLERS``
+starts empty; each unit merges its per-domain handler dict into it with one
+line (Step 4 merges the system handlers).
 """
 
 from collections.abc import Awaitable, Callable
@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from fastapi import APIRouter, FastAPI, Request
 from starlette.responses import Response
 
+from app.subsonic.auth import authenticate
 from app.subsonic.envelope import (
     Params,
     SubsonicError,
@@ -30,6 +31,7 @@ from app.subsonic.envelope import (
     params,
     require,
 )
+from app.subsonic.system import HANDLERS as SYSTEM_HANDLERS
 
 router = APIRouter()
 
@@ -38,6 +40,7 @@ router = APIRouter()
 # every reachable method currently answers the unknown-method 404/0.
 Handler = Callable[[Request, Params], Awaitable[Response]]
 HANDLERS: dict[str, Handler] = {}
+HANDLERS.update(SYSTEM_HANDLERS)
 
 
 def _check_format(p: Params) -> None:
@@ -58,8 +61,11 @@ async def dispatch(request: Request, method: str) -> Response:
     """Merge params, enforce common-param checks, then look up the handler.
 
     Each ``HANDLERS`` value owns its own ``await authenticate(...)`` gate as
-    its first statement (A2), so no auth call lives here — Step 4 adds it
-    inside each handler rather than at the table lookup.
+    its first statement (A2), so no auth call lives on the handler path —
+    Step 4 adds it inside each handler rather than at the table lookup. The
+    handler-miss branch is the one exception (R3): with no handler to own the
+    gate, authentication runs before the 404, so unauthenticated callers get
+    the auth failure envelope (40), not the unknown-method 404.
     """
     p = await params(request)
     _check_format(p)
@@ -68,6 +74,7 @@ async def dispatch(request: Request, method: str) -> Response:
         raise SubsonicError(10, "Required username parameter not specified")
     handler = HANDLERS.get(_strip_view(method))
     if handler is None:
+        await authenticate(request, request.app.state.db)
         exc = SubsonicError(0, "Unknown OpenSubsonic API call")
         return failure_response(request, exc, status_code=404, callback=callback_for(p))
     return await handler(request, p)
