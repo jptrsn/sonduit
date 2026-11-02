@@ -29,7 +29,19 @@ options:
   MA_BASE_URL: http://homeassistant:2291
   MA_ACCESS_TOKEN: ""
   SONDUIT_DATA_DIR: /data
+  # Subsonic credential bootstrap (subsonic-api intent, D2): the lifespan
+  # in app/main.py reads these three env vars after migrate() and upserts
+  # the single subsonic_credentials row. The invariant-20 options->env
+  # bridge (app/ha_options.py) already applies them, so the entrypoint
+  # needs no change. Empty (the default) -> no credential row -> every
+  # /rest call answers error 40 (wrong username or password).
+  SUBSONIC_USERNAME: ""
+  SUBSONIC_PASSWORD: ""
+  SUBSONIC_API_KEYS: ""
 schema:
   MA_BASE_URL: str
   MA_ACCESS_TOKEN: password
   SONDUIT_DATA_DIR: str
+  SUBSONIC_USERNAME: str
+  SUBSONIC_PASSWORD: password
+  SUBSONIC_API_KEYS: password

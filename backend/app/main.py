@@ -23,6 +23,8 @@ from app.api.telemetry import router as telemetry_router
 from app.api.tracks import register_track_error_handlers
 from app.api.tracks import router as tracks_router
 from app.db.database import Database, resolve_db_path
+from app.db.subsonic_credentials import upsert_bootstrap
+from app.db.users import DEFAULT_USER_ID
 from app.ha.config import HAConfig
 from app.ha.listener import HAEventListener
 from app.ma.client import MAError, MusicAssistantClient
@@ -67,6 +69,48 @@ def resolve_static_dir() -> Path:
     return STATIC_DIR
 
 
+async def _bootstrap_subsonic_credentials(database: Database) -> None:
+    """Upsert the Subsonic credential row from the SUBSONIC_* env (D2/R6).
+
+    The row is written only when SUBSONIC_USERNAME and SUBSONIC_PASSWORD
+    are both non-blank (password_secret is NOT NULL — the recoverable
+    secret is the point, fact 2). SUBSONIC_API_KEYS is split on ",",
+    entries are stripped, and entries shorter than 32 characters are
+    skipped with a warning (D2's admission rule); a row is still created
+    without an api_key_hash when no key survives. Nothing here raises:
+    credential bootstrap must never block app start (unit-03 criterion 6
+    shape). Logs names and counts only — the password and the key hashes
+    are secrets (the names-only precedent: app/ha_options.py's options log).
+    """
+    username = os.environ.get("SUBSONIC_USERNAME", "").strip()
+    password = os.environ.get("SUBSONIC_PASSWORD", "")
+    if not username or not password.strip():
+        if username or password.strip():
+            logger.warning(
+                "subsonic credential bootstrap skipped: SUBSONIC_USERNAME and "
+                "SUBSONIC_PASSWORD must both be set (the row needs the recoverable secret)"
+            )
+        return
+    keys: list[str] = []
+    for raw in os.environ.get("SUBSONIC_API_KEYS", "").split(","):
+        entry = raw.strip()
+        if not entry:
+            continue
+        if len(entry) < 32:
+            logger.warning(
+                "SUBSONIC_API_KEYS entry for %s is shorter than 32 characters; skipped",
+                username,
+            )
+            continue
+        keys.append(entry)
+    try:
+        await upsert_bootstrap(database, DEFAULT_USER_ID, username, password, keys)
+    except Exception as exc:
+        logger.warning("subsonic credential bootstrap failed for %s: %s", username, exc)
+        return
+    logger.info("subsonic credentials bootstrapped for %s (api_keys: %d)", username, len(keys))
+
+
 def create_app(
     db_path: str | Path | None = None,
     ma_client: MusicAssistantClient | None = None,
@@ -100,6 +144,13 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await database.open()
         await database.migrate()
+        try:
+            await _bootstrap_subsonic_credentials(database)
+        except Exception as exc:
+            # Belt on braces (the helper guards internally): credentials
+            # are optional and must never block start, the same shape as
+            # the scope reconcile below (unit-03 criterion 6).
+            logger.warning("subsonic credential bootstrap failed at startup: %s", exc)
         try:
             await scope.reconcile_with_ma(database, ma)
         except MAError as exc:

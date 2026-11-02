@@ -33,6 +33,12 @@ from .repositories import (
     update_playback_stats,
 )
 from .schema import SCHEMA_VERSION
+from .subsonic_credentials import (
+    create_api_key_hash,
+    get_by_api_key,
+    get_by_username,
+    upsert_bootstrap,
+)
 from .users import DEFAULT_USER_ID, REMOTE_USER_HEADER, resolve_user_id
 
 __all__ = [
@@ -47,9 +53,12 @@ __all__ = [
     "SCHEMA_VERSION",
     "TRACK_FIELDS",
     "add_items",
+    "create_api_key_hash",
     "create_playlist",
     "delete_playlist",
     "find_sibling_tracks",
+    "get_by_api_key",
+    "get_by_username",
     "get_items",
     "get_or_insert_track",
     "get_playlist",
@@ -68,5 +77,6 @@ __all__ = [
     "set_user_rating",
     "update_playback_stats",
     "update_rules",
+    "upsert_bootstrap",
     "validate_rules",
 ]

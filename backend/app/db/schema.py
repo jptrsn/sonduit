@@ -7,13 +7,17 @@
 - user_provider_priority stores per-user provider preference order
   (playback-plan unit 03, intent D4); its one consumer is the un-indexed
   single-track re-rank.
+- subsonic_credentials stores the single Subsonic bootstrap credential row
+  (subsonic-api unit 01, D2); it arrives through MIGRATIONS, not the base
+  STATEMENTS (R7), so base-only files keep their shape until migrate()
+  applies the version-4 tuple.
 - schema_version records which schema version a file has been migrated to.
 
 Every statement is idempotent (IF NOT EXISTS); migrate() may run on every
 startup.
 """
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 STATEMENTS: tuple[str, ...] = (
     """
@@ -106,4 +110,32 @@ STATEMENTS: tuple[str, ...] = (
         applied_at DATETIME NOT NULL
     )
     """,
+)
+
+# Versioned migrations (R7): (version, statements) tuples that Database.
+# migrate() applies once each, iff that version's schema_version row is
+# absent — unlike the base STATEMENTS, which run every start. Deliberately
+# NOT in STATEMENTS: a pre-MIGRATIONS check (test_db_migrate) pins that base
+# STATEMENTS alone never create the v4 table. U1 ships only version 4; the
+# v5 starred_at entry arrives with unit-03 (R7).
+MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    # Subsonic credential bootstrap row (subsonic-api unit 01, D2): one row,
+    # keyed by the UNIQUE username; password_secret is recoverable by design
+    # (fact 2), api_key_hash stores sha256 hexdigests at rest (A1).
+    # created_at/updated_at are stamped by app.db.now_utc() (invariant 16).
+    (
+        4,
+        (
+            """
+            CREATE TABLE IF NOT EXISTS subsonic_credentials (
+                user_id TEXT NOT NULL,
+                username TEXT NOT NULL UNIQUE,
+                password_secret TEXT NOT NULL,
+                api_key_hash TEXT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """,
+        ),
+    ),
 )
