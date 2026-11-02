@@ -66,14 +66,14 @@ UNIT 05 (now-playing-bar): COMPLETE
 - Main content gets bottom padding while a session exists (fixed bar
   cannot hide rows); preventive, no pre-existing e2e changed.
 
-## GATES (orchestrator's own final verbatim runs)
+## GATES (orchestrator's own final verbatim runs, after round-1 fixes)
 
 ```
-frontend: npm run test:unit   301 passed (301) [22 files]
+frontend: npm run test:unit   305 passed (305) [22 files]
           npm run lint        exit 0 (clean)
-          npm run build       ✓ built in 1.35s (chunk advisory pre-existing)
-          npm run test:e2e    38 passed (1.2m) — 36 baseline + 2 new
-backend:  uv run pytest -q    660 passed, 3 skipped, 1 warning in 36.50s
+          npm run build       ✓ built in 1.84s (chunk advisory pre-existing)
+          npm run test:e2e    38 passed (1.4m) — 36 baseline + 2 new
+backend:  uv run pytest -q    660 passed, 3 skipped, 1 warning in 38.21s
           uv run ruff check . All checks passed!
           ruff format --check 78 files already formatted
 ```
