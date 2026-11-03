@@ -17,11 +17,16 @@ own clients (mirroring conftest's ``client`` and the catalog ``ma_app``)
 and the ``status_code == 302`` assertion itself proves the setting stuck.
 """
 
+import asyncio
+import threading
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.db.repositories import get_or_insert_track
 from app.db.subsonic_credentials import upsert_bootstrap
+from app.ha.config import HAConfig
 from app.main import create_app
 from app.subsonic import media_api
 from app.subsonic.ids import (
@@ -32,7 +37,9 @@ from app.subsonic.ids import (
     cover_song_id,
     song_id,
 )
-from tests.ma_fixtures import MockMA
+from tests import ma_fixtures
+from tests.ha_ws_mock import DEFAULT_RESOLVE_MEDIA_RESULT, RESOLVE_MEDIA, MockHAServer
+from tests.ma_fixtures import LOCAL, SPOTIFY, MockMA
 
 USERNAME = "alice"
 PASSWORD = "sesame"
@@ -389,3 +396,362 @@ def test_media_api_imports_no_counter_writer():
     touch the playback counters (the dump equality above is the behavioural
     twin — this guards the module's import surface against a future edit)."""
     assert not hasattr(media_api, "update_playback_stats")
+
+
+# =================================================================================
+# Step 3: stream/download — the WS-signed-URL redirect (D8, facts 7/9/10/11).
+# =================================================================================
+
+HELP_URL = "https://github.com/jptrsn/sonduit"
+NOT_SERVED = (
+    "this file is not served by Home Assistant — playback of this item is "
+    "delegated to Music Assistant"
+)
+NOT_CONNECTED = "Home Assistant is not connected — file playback requires it"
+MA_UNREACHABLE = "Music Assistant is not reachable"
+HA_SIGNED_URL = DEFAULT_RESOLVE_MEDIA_RESULT["url"]
+RESOLVED_CONTENT_ID = "media-source://media_source/local/Music/daft-punk/one.flac"
+
+
+@pytest.fixture(autouse=True)
+def _media_caches_cleared():
+    """Module caches are process-global; every test starts and ends empty
+    (criterion 4's counts are per-test claims)."""
+    media_api._ITEM_CACHE.clear()
+    media_api._SIGNED_CACHE.clear()
+    yield
+    media_api._ITEM_CACHE.clear()
+    media_api._SIGNED_CACHE.clear()
+
+
+class _HAServerThread:
+    """MockHAServer on a dedicated event-loop thread.
+
+    The app's HA listener runs on TestClient's portal thread and the request
+    handler awaits its ``media_source/resolve_media`` reply INSIDE a blocking
+    ``client.get`` — a same-loop server would be starved exactly then (the
+    hang shape AGENTS.md/the unit brief warn about). Off-loop, both sides
+    progress while the test thread blocks. Teardown runs in EVERY path.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        self.server = MockHAServer(**kwargs)
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+
+    def start(self) -> "_HAServerThread":
+        self._thread.start()
+        asyncio.run_coroutine_threadsafe(self.server.start(), self._loop).result(timeout=5)
+        return self
+
+    def stop(self) -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(self.server.stop(), self._loop).result(timeout=5)
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=5)
+            self._loop.close()
+
+    @property
+    def uri(self) -> str:
+        return self.server.uri
+
+
+@pytest.fixture()
+def ha_app(tmp_path):
+    """App wired to MockHA (HAConfig idiom of test_ha_listener.py:41) on its
+    own MockMA; the listener is CONNECTED before yield (the resolve calls
+    must not race the handshake), MockMA's reconcile requests cleared once
+    (catalog precedent)."""
+    thread = _HAServerThread(token="tok")
+    try:
+        thread.start()
+        mock = MockMA()
+        app = create_app(
+            db_path=tmp_path / "sonduit.db",
+            ma_client=mock.client(),
+            ha_config=HAConfig(ws_url=thread.uri, token="tok", enabled=True),
+        )
+        with TestClient(app, follow_redirects=False) as client:
+            listener = app.state.ha_listener
+            deadline = time.monotonic() + 10.0
+            while not listener.connected:
+                if time.monotonic() > deadline:
+                    raise AssertionError("HA listener never connected")
+                time.sleep(0.02)
+            mock.requests.clear()
+            yield client, mock, thread.server
+    finally:
+        thread.stop()
+
+
+def _ma_command_count(mock, command):
+    return sum(1 for _, body in mock.requests if body.get("command") == command)
+
+
+def _resolve_frames(server):
+    return [
+        frame
+        for received in server.received
+        for frame in received
+        if frame.get("type") == RESOLVE_MEDIA
+    ]
+
+
+async def _moved_media(client, path, **auth):
+    await _seed(client)
+    response = client.get(path, params=_query(**auth))
+    assert response.status_code == 302, (response.status_code, response.content)
+    assert response.content == b""
+    return response.headers["location"]
+
+
+async def _fail_media(client, path, code, **auth):
+    await _seed(client)
+    control = client.get("/rest/ping", params=_query())
+    assert control.json()["subsonic-response"]["status"] == "ok"  # two-claim control
+    response = client.get(path, params=_query(**auth))
+    assert response.status_code == 200  # invariant 23: failures ride HTTP 200
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == code, body["error"]
+    return body
+
+
+def _media_row_uri(row):
+    return f"{row['provider']}://track/{row['provider_item_id']}"
+
+
+# --- criterion 1: the /media success — 302 verbatim to the HA-signed URL ---------------
+
+
+async def test_stream_media_item_redirects_to_ha_signed_url(ha_app):
+    client, mock, server = ha_app
+    row = await _track(client, LOCAL, "f-1", "Midnight City")
+    assert _media_row_uri(row) == ma_fixtures.LOCAL_TRACK["uri"]  # seed hits the fixture
+    location = await _moved_media(client, "/rest/stream", id=song_id(row["id"]))
+    assert location == HA_SIGNED_URL  # byte-equal, no sonduit-composed query
+    assert "token" not in location.lower()
+    frames = _resolve_frames(server)
+    assert len(frames) == 1
+    frame = frames[0]
+    assert {k: v for k, v in frame.items() if k != "id"} == {
+        "type": RESOLVE_MEDIA,
+        "media_content_id": RESOLVED_CONTENT_ID,
+    }
+    assert isinstance(frame["id"], int)
+    # Harness control (two-claim rule): the MA item lookup really happened.
+    assert _ma_command_count(mock, "music/item_by_uri") == 1
+
+
+async def test_download_media_item_matches_the_stream_redirect(ha_app):
+    client, _, server = ha_app
+    row = await _track(client, LOCAL, "f-1", "Midnight City")
+    location = await _moved_media(client, "/rest/download", id=song_id(row["id"]))
+    assert location == HA_SIGNED_URL
+    assert "token" not in location.lower()
+    assert _resolve_frames(server)[0]["media_content_id"] == RESOLVED_CONTENT_ID
+
+
+async def test_stream_transcoding_params_are_accepted_and_ignored(ha_app):
+    """The four transcoding params (``maxBitRate``/``format``/``timeOffset``/
+    ``estimateContentLength``) are read by no code path (no transcoding
+    exists), so none of them can change the 302."""
+    client, _, server = ha_app
+    row = await _track(client, LOCAL, "f-1", "Midnight City")
+    plain = await _moved_media(client, "/rest/stream", id=song_id(row["id"]))
+    loaded = await _moved_media(
+        client,
+        "/rest/stream",
+        id=song_id(row["id"]),
+        maxBitRate=128000,
+        format="mp3",
+        timeOffset=42,
+        estimateContentLength="true",
+    )
+    assert loaded == plain == HA_SIGNED_URL
+    # The signed cache kept the second call off the listener entirely.
+    assert len(_resolve_frames(server)) == 1
+
+
+# --- criterion 2/3: the honest 0s, the 70s, and the listener-None arm ------------------
+
+
+async def test_stream_outside_media_share_answers_honest_zero(ha_app):
+    """``/share/...`` (LOCAL_TRACK_OUTSIDE): not HA-servable — the delegated
+    playback message, byte-equal, with helpUrl, at HTTP 200. Control in the
+    same state: the /media row of the SAME app 302s (two-claim rule), and
+    the honest arm touched the listener (the branch gate is the url, and
+    only the url)."""
+    client, _, server = ha_app
+    outside = await _track(client, "local", "f-2", "Share Mount")  # local://track/f-2
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(outside["id"]))
+    assert body["error"]["message"] == NOT_SERVED
+    assert body["error"]["helpUrl"] == HELP_URL
+    assert _resolve_frames(server) == []  # never consulted for a non-/media url
+    media = await _track(client, LOCAL, "f-1", "Midnight City")
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+
+
+async def test_stream_smb_url_answers_same_honest_zero(ma_app, monkeypatch):
+    """``smb://`` arm via a test-local registration in the mock's own dispatch
+    dict (monkeypatch.setitem: zero new machinery, restored after the test):
+    same byte-equal 0 as the /share arm."""
+    client, _ = ma_app
+    monkeypatch.setitem(
+        ma_fixtures._TRACKS_BY_URI,
+        "smb--share://track/s1",
+        {"uri": "smb--share://track/s1", "media_type": "track", "url": "smb://nas/share/x.flac"},
+    )
+    row = await _track(client, "smb--share", "s1", "SMB")
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(row["id"]))
+    assert body["error"]["message"] == NOT_SERVED
+    assert body["error"]["helpUrl"] == HELP_URL
+
+
+async def test_stream_streaming_provider_url_none_answers_honest_zero(ma_app):
+    """SPOTIFY_TRACK (fact 10: ``url: None``) — delegated to MA, error 0,
+    and the 302-vs-0 discriminator is the url, not the provider name."""
+    client, mock = ma_app
+    row = await _track(client, SPOTIFY, "T1", "Get Lucky")
+    body = await _fail_media(client, "/rest/download", 0, id=song_id(row["id"]))
+    assert body["error"]["message"] == NOT_SERVED
+    assert _ma_command_count(mock, "music/item_by_uri") == 1  # the item was really consulted
+
+
+async def test_stream_ma_404_answers_70_after_the_ma_call(ma_app):
+    """Row present, MA 404 (unknown uri): 70 — and the MA call HAPPENED
+    (contrast the missing-row pin). Two calls answer 70 twice: a None item
+    is NOT cached (MA-recovery re-query; documented judgment)."""
+    client, mock = ma_app
+    row = await _track(client, "gone", "x1", "Ghost")
+    assert _media_row_uri(row) == "gone://track/x1"
+    await _fail_media(client, "/rest/stream", 70, id=song_id(row["id"]))
+    await _fail_media(client, "/rest/stream", 70, id=song_id(row["id"]))
+    assert _ma_command_count(mock, "music/item_by_uri") == 2
+
+
+async def test_stream_ma_down_answers_not_reachable_zero(ma_app):
+    """MA-down call-site mapping (U5-C2 ruling-extension — checked: the
+    subsonic dispatcher registers a SubsonicError handler ONLY; the app-wide
+    MA handler would render an OFF-envelope JSON 502/503): the API-error arm
+    (HTTP 500 → MAAPIError) and the unreachable arm (ConnectError →
+    MAConnectionError) both answer the SAME byte-equal error 0 at HTTP 200.
+    ok-ping controls inside _fail_media (ping answers despite MA being down).
+    """
+    client, mock = ma_app
+    media = await _track(client, LOCAL, "f-1", "Midnight City")
+    mock.fail = "http500"
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(media["id"]))
+    assert body["error"]["message"] == MA_UNREACHABLE
+    assert body["error"]["helpUrl"] == HELP_URL
+    mock.fail = "connect"
+    assert await _fail_media(client, "/rest/download", 0, id=song_id(media["id"])) == body
+
+
+async def test_stream_missing_row_answers_70_without_any_ma_call(ma_app):
+    """The row-missing 70 fires BEFORE any MA call (U5 contract step 1):
+    the MockMA request list stays EMPTY across the probe (and its ok-ping)."""
+    client, mock = ma_app
+    await _track(client, LOCAL, "f-1", "Midnight City")  # non-empty library control
+    assert mock.requests == []
+    await _fail_media(client, "/rest/stream", 70, id="tr-999999")
+    assert mock.requests == []
+
+
+async def test_stream_listener_none_answers_not_connected_zero(media_client):
+    """No HA (HA-less app: ``app.state.ha_listener is None``, U5-C9): even a
+    fully-resolved /media item answers the not-connected 0, byte-equal.
+    Control: the same item's coverArt still 302s (the app is healthy)."""
+    client = media_client
+    row = await _track(client, LOCAL, "f-1", "Midnight City")
+    assert client.app.state.ha_listener is None
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(row["id"]))
+    assert body["error"]["message"] == NOT_CONNECTED
+    assert body["error"]["helpUrl"] == HELP_URL
+    arted = await _track(client, "local", "nc-a", "Art", artwork_url="http://ma.test/a.png")
+    assert await _moved_media(client, "/rest/getCoverArt", id=cover_song_id(arted["id"])) == (
+        "http://ma.test/a.png"
+    )
+
+
+# --- criterion 4: the two bounded caches ------------------------------------------------
+
+
+async def test_caches_collapse_repeat_calls_to_one_ma_and_one_resolve(ha_app):
+    """stream+download+stream on one item: ONE ``music/item_by_uri`` (item
+    cache, U5-C3) and ONE ``media_source/resolve_media`` (signed cache).
+    A SECOND, different item is uncached: its own MA call (and its own
+    honest-0, so its own zero resolves — the item cache never crosses uris)."""
+    client, mock, server = ha_app
+    media = await _track(client, LOCAL, "f-1", "Midnight City")
+    spotify = await _track(client, SPOTIFY, "T1", "Get Lucky")
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+    assert await _moved_media(client, "/rest/download", id=song_id(media["id"])) == HA_SIGNED_URL
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+    assert _ma_command_count(mock, "music/item_by_uri") == 1
+    assert len(_resolve_frames(server)) == 1
+    await _fail_media(client, "/rest/stream", 0, id=song_id(spotify["id"]))
+    assert _ma_command_count(mock, "music/item_by_uri") == 2  # uncached second uri
+    assert len(_resolve_frames(server)) == 1  # and it never reached the listener
+
+
+async def test_signed_cache_expiry_re_resolves_without_re_querying_ma(ha_app, monkeypatch):
+    """U5-C11/C3: TTL 0.0 makes a stored signature stale on arrival — the
+    next call re-resolves through the listener (second resolve frame) while
+    the ITEM cache hit keeps ``music/item_by_uri`` at exactly one."""
+    client, mock, server = ha_app
+    media = await _track(client, LOCAL, "f-1", "Midnight City")
+    monkeypatch.setattr(media_api, "_SIGNED_URL_TTL_SECONDS", 0.0)
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+    assert len(_resolve_frames(server)) == 2
+    assert _ma_command_count(mock, "music/item_by_uri") == 1
+
+
+# --- criterion 5: counters byte-identical on EVERY branch (fact 7) ----------------------
+
+
+async def test_stream_and_download_never_touch_the_counters_across_all_branches(ha_app):
+    client, _, _ = ha_app
+    media = await _track(client, LOCAL, "f-1", "Midnight City")
+    outside = await _track(client, "local", "f-2", "Share Mount")
+    spotify = await _track(client, SPOTIFY, "T1", "Get Lucky")
+    before = await _dump(client)
+    for path in ("/rest/stream", "/rest/download"):
+        assert await _moved_media(client, path, id=song_id(media["id"])) == HA_SIGNED_URL  # success
+        await _fail_media(client, path, 0, id=song_id(outside["id"]))  # honest 0
+        await _fail_media(client, path, 0, id=song_id(spotify["id"]))  # honest 0 (url None)
+        await _fail_media(client, path, 70, id="tr-999999")  # missing row
+        await _fail_media(client, path, 70, id="garbage")  # malformed id
+    assert await _dump(client) == before  # play_count/last_played byte-identical
+
+
+# --- criterion 5b: id guards (70) and the auth gate (40) --------------------------------
+
+
+async def test_stream_malformed_and_oversized_ids_answer_70(ha_app):
+    """ "tr-<n>" guards mirrored from _song_redirect (U4 precedent): shape
+    garbage and the ~4300-digit int() cap (ValueError arm) and a
+    huge-but-parsable id whose bind OverflowErrors (OverflowError arm —
+    the 500 the guard exists to prevent) all answer 70, byte-equal."""
+    client, mock, _ = ha_app
+    media = await _track(client, LOCAL, "f-1", "Midnight City")
+    for bad in ("abc", "tr-abc", "tr--1", "7", "ca-tr-1", "tr-" + "3" * 5000, "tr-" + "9" * 19):
+        await _fail_media(client, "/rest/stream", 70, id=bad)
+    assert await _fail_media(client, "/rest/stream", 70, id="garbage") == await _fail_media(
+        client, "/rest/stream", 70, id="tr-999999"
+    )
+    assert _ma_command_count(mock, "music/item_by_uri") == 0  # guards fire pre-MA
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+
+
+async def test_stream_unauthenticated_answers_40(ha_app):
+    """The handler's own gate (invariant 25): authenticate runs FIRST —
+    before require(id), before any row/MA/HA touch. ok-ping control inside
+    _fail_media; authenticated 302 control on the same endpoint before it."""
+    client, _, _ = ha_app
+    row = await _track(client, LOCAL, "f-1", "Midnight City")
+    assert await _moved_media(client, "/rest/stream", id=song_id(row["id"])) == HA_SIGNED_URL
+    await _fail_media(client, "/rest/stream", 40, p=None, id=song_id(row["id"]))
+    await _fail_media(client, "/rest/download", 40, p=None, id=None)

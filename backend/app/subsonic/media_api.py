@@ -1,13 +1,31 @@
 """Subsonic media methods (subsonic-api unit-05, D8 + facts 7/9).
 
-Step 1 is ``getCoverArt`` only — ``stream``/``download`` (the WS-signed-URL
-redirect) land in Steps 2-3. Redirect-only (invariant 9's literal, fact 7):
-sonduit never touches bytes, so this module imports no HTTP client and no
-``update_playback_stats`` (media answers are counter-free; U3 pinned the
-rule, U5 re-pins it over the redirect). Success is a bare 302 — the only
-non-envelope response a handler issues; every failure is a ``SubsonicError``
-rendered as the HTTP-200 envelope by the registered handler (invariant 23:
-call-site mapping, no new exception handlers).
+Redirect-only (invariant 9's literal, fact 7): sonduit never touches bytes,
+so this module imports no HTTP client and no ``update_playback_stats``
+(media answers are counter-free; U3 pinned the rule, U5 re-pins it over the
+redirect). Success is a bare 302 — the only non-envelope response a handler
+issues; every failure is a ``SubsonicError`` rendered as the HTTP-200
+envelope by the registered handler (invariant 23: call-site mapping, no new
+exception handlers).
+
+``stream``/``download`` (Step 3, one shared impl) are the WS-signed-URL
+redirect: ``maxBitRate``/``format``/``timeOffset``/``estimateContentLength``
+accepted-and-ignored (no transcoding exists). Order is frozen: authenticate,
+require+parse ``id`` (malformed/oversized → 70, the ``_song_redirect`` U4
+guards), row missing → 70 BEFORE any MA call, ``{provider}://track/
+{provider_item_id}`` → MA item (item cache; MA 404 → 70; MA-down mapped at
+the call site — the app-wide MA handler renders off-envelope JSON 502s,
+never protocol for ``/rest``), and the item's ``url`` (fact 10) decides the
+branch: only a ``/media/`` path is HA-servable →
+``media-source://media_source/<rest>`` → listener ``media_source/resolve_media``
+(signed cache; U5-C10: HACommandError AND raw send-window exceptions all map
+to the not-connected 0 — nothing from HA surfaces as 500; U5-C9: no listener
+is the same 0) → 302 with HA's ``Location`` VERBATIM (sonduit adds no query,
+no token). Anything else (None/empty/``/share/``/``smb://``/streaming item)
+is the honest error 0 delegating playback to MA. Both caches are bounded,
+insertion-ordered, and success-only (a None item is not cached: MA recovery
+re-queries — documented judgment); the signed TTL sits well under HA's
+CONTENT_AUTH_EXPIRY_TIME (fact 11).
 
 ``id`` is a coverArt id (fact 7). ``ca-tr-<n>`` → the tracks row's own
 ``artwork_url`` under U2's key-present predicate (``is not None`` — an empty
@@ -27,12 +45,14 @@ pre-OS clients sending entity ids (subsonic.org). ``size`` is
 accepted-and-ignored: it is never read, so it cannot affect resolution.
 """
 
+import time
 from collections.abc import Awaitable, Callable
 
 from fastapi import Request
 from starlette.responses import Response
 
 from app.db.repositories import get_track_by_id
+from app.ma.client import MAError
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, fetch_albums, fetch_artists
 from app.subsonic.catalog_api import ALBUM_ID_PREFIX, ARTIST_ID_PREFIX, WRONG_ID
@@ -137,6 +157,128 @@ async def get_cover_art(request, p: Params) -> Response:
     raise SubsonicError(70, WRONG_ID)
 
 
+_REPO_URL = "https://github.com/jptrsn/sonduit"
+_NOT_SERVED = (
+    "this file is not served by Home Assistant — playback of this item is "
+    "delegated to Music Assistant"
+)
+_NOT_CONNECTED = "Home Assistant is not connected — file playback requires it"
+_MA_UNREACHABLE = "Music Assistant is not reachable"
+
+_MEDIA_URL_PREFIX = "/media/"
+_MEDIA_SOURCE_PREFIX = "media-source://media_source/"
+_RESOLVE_MEDIA_TYPE = "media_source/resolve_media"
+
+# Module caches (U5-C3): plain dicts are insertion-ordered, so eviction is
+# always the FIRST-inserted entry. Success-only — a None item (MA 404) is
+# never cached: an MA recovery must re-query (documented judgment). The
+# signed TTL sits well under HA's CONTENT_AUTH_EXPIRY_TIME of 24h (fact 11);
+# tests read/patch the module-level names.
+_ITEM_CACHE: dict[str, dict] = {}
+_SIGNED_CACHE: dict[str, tuple[str, float]] = {}
+_CACHE_MAX_ENTRIES = 256
+_SIGNED_URL_TTL_SECONDS = 3600.0
+
+
+def _cache_put(cache: dict, key: str, value: object) -> None:
+    """Bounded insertion-ordered put: over capacity, evict the FIRST-
+    inserted entry (``popitem(last=False)`` — the dict's order is the
+    insertion order)."""
+    cache[key] = value
+    while len(cache) > _CACHE_MAX_ENTRIES:
+        cache.popitem(last=False)
+
+
+def _media_content_id(url: str) -> str:
+    """The exact fact-10 derivation: ``/media/<rest>`` →
+    ``media-source://media_source/<rest>`` (MockHA's recorded frame asserts
+    this byte-equal)."""
+    return f"{_MEDIA_SOURCE_PREFIX}{url[len(_MEDIA_URL_PREFIX) :]}"
+
+
+async def _signed_url(request: Request, uri: str, media_content_id: str) -> str:
+    """The signed leg: no listener (U5-C9) or any listener failure —
+    HACommandError AND the raw ws send-window exceptions (U5-C10) — is the
+    not-connected 0 (nothing from HA surfaces as 500); a malformed SUCCESS
+    result is an HA-side contract break, so the same 0 (documented). A fresh
+    signed-cache entry answers without touching the listener."""
+    listener = request.app.state.ha_listener
+    if listener is None:
+        raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL)
+    cached = _SIGNED_CACHE.get(uri)
+    if cached is not None:
+        signed_url, expires_at = cached
+        if time.monotonic() < expires_at:
+            return signed_url
+    try:
+        result = await listener.call(
+            {"type": _RESOLVE_MEDIA_TYPE, "media_content_id": media_content_id}
+        )
+    except Exception as exc:
+        raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL) from exc
+    signed_url = result.get("url") if isinstance(result, dict) else None
+    if not isinstance(signed_url, str) or not signed_url:
+        raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL)
+    _cache_put(_SIGNED_CACHE, uri, (signed_url, time.monotonic() + _SIGNED_URL_TTL_SECONDS))
+    return signed_url
+
+
+async def _stream_or_download(request: Request, p: Params) -> Response:
+    """One shared impl for stream/download (they differ in nothing sonduit
+    can observe — no transcoding exists, so the four transcoding params are
+    accepted-and-ignored by never being read). Frozen order: authenticate
+    FIRST (invariant 25), require+parse ``id`` (U4's ValueError/OverflowError
+    guards → 70), missing row → 70 BEFORE any MA call, then the item cache /
+    MA lookup (MA 404 → None → 70; MA-down → the call-site-mapped 0 — the
+    dispatcher maps only SubsonicError, and the app-wide MA handler would
+    render an off-envelope JSON 502, never protocol for ``/rest``; ruling-
+    extension, unit-05 report). Then the item's ``url`` (fact 10) alone
+    decides: only ``/media/`` is HA-servable; everything else is the honest
+    error 0 delegating playback to Music Assistant. Success is the 302 with
+    HA's Location VERBATIM — sonduit composes no query and carries no token.
+    Counter-free on every branch (fact 7): no import, no call."""
+    await authenticate(request, request.app.state.db)
+    require(p, "id")
+    try:
+        track_id = parse_song_id(p.get("id"))
+    except ValueError:
+        raise SubsonicError(70, WRONG_ID) from None
+    try:
+        row = await get_track_by_id(request.app.state.db, track_id)
+    except OverflowError:
+        raise SubsonicError(70, WRONG_ID) from None
+    if row is None:
+        raise SubsonicError(70, WRONG_ID)
+    uri = f"{row['provider']}://track/{row['provider_item_id']}"
+    item = _ITEM_CACHE.get(uri)
+    if item is None:
+        try:
+            item = await request.app.state.ma.get_item_by_uri(uri)
+        except MAError as exc:
+            raise SubsonicError(0, _MA_UNREACHABLE, help_url=_REPO_URL) from exc
+        if item is None:
+            raise SubsonicError(70, WRONG_ID)
+        _cache_put(_ITEM_CACHE, uri, item)
+    url = item.get("url")
+    if not isinstance(url, str) or not url.startswith(_MEDIA_URL_PREFIX):
+        raise SubsonicError(0, _NOT_SERVED, help_url=_REPO_URL)
+    signed_url = await _signed_url(request, uri, _media_content_id(url))
+    return Response(status_code=302, headers={"Location": signed_url})
+
+
+async def stream(request: Request, p: Params) -> Response:
+    """stream: the signed-URL redirect (accepted-and-ignored transcoding
+    params; zero counter writes — fact 7)."""
+    return await _stream_or_download(request, p)
+
+
+async def download(request: Request, p: Params) -> Response:
+    """download: byte-identical to stream (one shared impl, U5 contract)."""
+    return await _stream_or_download(request, p)
+
+
 HANDLERS: dict[str, Handler] = {
     "getCoverArt": get_cover_art,
+    "stream": stream,
+    "download": download,
 }
