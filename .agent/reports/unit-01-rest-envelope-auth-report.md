@@ -138,3 +138,89 @@ UNKNOWN — behaviour you could not explain
   - none. (Process note, not behaviour: the Step-2 sub-agent's first
     session died with zero writes; resumed via task_id and delivered.
     Logged in the run ledger.)
+
+## Review round 1
+Fresh reviewer (docs-mcp-grounded, read-only); diff via `gh pr diff 24`.
+Verdict: request-changes. 8 findings, all adjudicated FIXED by the
+orchestrator and re-verified in round 2.
+- FINDING F1 (major): `/rest/{method}` bound one segment — `/rest/a/b`
+  answered FastAPI `{"detail"}` JSON, `/rest/ping/` the static-mount 404;
+  D1 "no /rest/* escapes" violated. Fixed (commit e5201f9): `:path`
+  catch-all + bare `/rest`, trailing-slash strip, R3 intact on multi-segment;
+  5 new two-claim tests. Orchestrator re-observed all shapes via TestClient.
+- FINDING F2 (minor): dead `CODE_INVALID_API_KEY=41` mislabelled (41 is
+  "token auth not supported" per fact 3). Fixed — removed, docstring states
+  41/42 meanings.
+- FINDING F3 (minor): conftest scrubbed HA + static env but not SUBSONIC_*,
+  the same host-leak class (the new lifespan bootstrap reopened it). Fixed —
+  autouse `_subsonic_env_scrubbed`; env-bootstrap tests delenv/setenv in-body.
+- FINDING F4 (minor): getUser own/foreign compared case-sensitively vs the
+  NOCASE credential lookup. Fixed — casefold; test added.
+- FINDING F5 (nit): jsonp `application/javascript` unpinned. Fixed — asserted.
+- FINDING F6 (nit): ≥32-char key boundary tested only on reject side. Fixed —
+  32-char admit-side added.
+- FINDING F7 (nit): X-Forwarded-Host used verbatim (comma-list) vs Proto's
+  first-value. Fixed — first-list-value; test added.
+- FINDING F8 (nit): JSONP callback reflected without validation. Fixed —
+  JS-identifier regex, error-0 refusal + renderer never wraps a bad one.
+- GATES re-run tails (orchestrator, post-fix): `735 passed, 3 skipped,
+  1 warning`; `All checks passed!`; `87 files already formatted`.
+- OBSERVED additions: `/rest/a/b`→404 envelope (bare + prefixed, serverUrl
+  carries prefix), `/rest/ping/`→ok, bare `/rest`→404 envelope, unauth
+  multi-segment→40, bad callback→error-0 plain JSON.
+
+## Review round 2
+Fresh reviewer; round-1 fixes verified fixed (F1–F8). Verdict:
+request-changes — two fresh majors, both D1 non-envelope 500s.
+- FINDING F9 (major): `hmac.compare_digest(digest, token.lower())` raises
+  TypeError for non-ASCII `t` → raw 500 (valid username + `t=café`). Fixed
+  (commit abf41b0): byte-compare both sides → 40 envelope; red test first.
+  Orchestrator re-observed `t=café` → 200/40.
+- FINDING F10 (major): strict `.decode("utf-8")` of the urlencoded body →
+  UnicodeDecodeError 500 on raw 0xFF (credential-free anonymous POST).
+  Fixed — `errors="replace"` (matches parse_qsl/unquote); malformed value
+  fails 40/10 in-envelope; red test first. Re-observed 200/40.
+- FINDING F11 (nit): JSONP resolved from merged params on failure vs query-
+  only on success (A2 asymmetry). Fixed — `callback_for_request` (query-
+  only) used by every renderer; body-callback POST is plain JSON on ok and
+  fail. Re-observed both directions.
+- GATES re-run tails (orchestrator): `738 passed, 3 skipped, 1 warning`;
+  `All checks passed!`; `87 files already formatted`. CI (gates/frontend/
+  e2e) green.
+
+## Review round 3 (final; cap 3)
+Fresh reviewer; F1–F11 all independently re-verified (hold, no regressions).
+Verdict: approve-with-nits — 4 new findings, all fixed by the orchestrator
+with the backend trio re-run (cap reached, so orchestrator-verified rather
+than a 4th reviewer round).
+- FINDING G1 (minor): method axis escaped the envelope — HEAD/PUT/PATCH/
+  DELETE/OPTIONS on `/rest` and `/rest/*` reached the static-mount 404
+  (HEAD) or FastAPI's 405 JSON. Fixed (commit 15252fe): method-axis
+  fallbacks registered after the GET+POST routes answer 405 + error-0
+  envelope. Orchestrator observed every verb → 405 + error-0 envelope.
+- FINDING G2 (nit): `f=XML` silently served JSON, `f=JSONP` didn't wrap
+  (case-sensitive `f`). Fixed — `f` compared case-insensitively; `f=XML`
+  now gets the frozen "XML output not supported" refusal.
+- FINDING G3 (nit): blank `X-Forwarded-Proto`/`-Host` malformed serverUrl
+  (`://host`, `http:`). Fixed — forwarded value honoured only when its
+  first list value is non-blank, else request-derived fallback.
+- FINDING G4 (minor): a `password_secret=""` row (reachable by any future
+  writer from intent 9 — lifespan guards blank today, but the repo is
+  un-opinionated) authenticated on the public constant `md5("")` via empty
+  `p=`/`t`. Fixed — `authenticate` refuses a blank secret before comparing
+  (frozen repo surface untouched; apiKey path unaffected). Orchestrator
+  observed blank p / `md5("")` token → 40; apiKey → ok; ping control → ok.
+- GATES re-run tails (orchestrator): `745 passed, 3 skipped, 1 warning in
+  37.65s`; `All checks passed!`; `87 files already formatted`.
+- OBSERVED additions (round 3): 5 verbs × `/rest/ping` + OPTIONS `/rest` →
+  405 envelope; `f=XML`→frozen refusal; `f=JSONP&callback=cb`→`cb(` wrap
+  (application/javascript); blank forwarded headers → well-formed serverUrl;
+  blank-secret row → 40 on p and token, apiKey still ok.
+
+## Final gates (at PR head `15252fe`)
+  uv run pytest -q:            `745 passed, 3 skipped, 1 warning`
+  uv run ruff check .:         `All checks passed!`
+  uv run ruff format --check .: `87 files already formatted`
+  Frontend gates: N/A (no frontend/ file in the diff); full seven run at
+  intent close. CI (GitHub Actions gates + frontend + e2e) green on the
+  earlier head; re-run on the final head is the merge gate.
