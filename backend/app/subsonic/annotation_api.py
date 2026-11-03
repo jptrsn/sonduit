@@ -1,4 +1,4 @@
-"""Subsonic search + star/rating family (subsonic-api unit-03, Steps 1-2).
+"""Subsonic search + star/rating + scrobble family (subsonic-api unit-03, Steps 1-3).
 
 Step 2 adds the annotation pair over the same read model plus
 ``user_ratings``: ``star``/``unstar`` (song ids only — any albumId/artistId
@@ -11,6 +11,16 @@ carrying their ``starred`` stamp), and ``setRating`` (0-5 stars ->
 non-int/out-of-range -> error 0 with the row untouched, unknown id -> 70
 without an insert). Writes land only in ``user_ratings``: ``tracks`` stays
 byte-identical (invariant 2) and Music Assistant is never touched (NFR-1).
+
+Step 3 adds the play-event pair: ``scrobble`` (song ids only — the same
+refusal discipline as star; all-or-nothing existence before ANY effect;
+``submission`` default true → ``update_playback_stats(db, id, "played")``
+per id, invariant 2's sanctioned (c)-trigger and the documented boundary
+against parked invariant 13's inbound-scrobble ingestion, and false →
+append the Child to the in-memory now-playing ring with counters frozen;
+``time`` accepted-and-ignored, the stamp is always ``now_utc()``,
+invariant 16, the recorded deviation) and ``getNowPlaying`` (auth-gated
+render of ``nowplaying``'s ring, newest-first, ``minutesAgo`` floored).
 
 Three search endpoints over the ``tracks`` read model (invariants 2/4):
 ``search3`` and its thin alias ``search2`` (identical payload under a
@@ -42,17 +52,28 @@ Every handler begins with its own ``authenticate`` gate (A2/D3 — the
 credential row is the identity, invariant 25's generalisation; the
 credential's own ``user_ratings`` are the only rating source, invariant
 6), never touches Music Assistant (NFR-1), and never writes ``tracks``
-(invariant 2: browsing/searching must not bloat the catalog).
+(invariant 2: browsing/searching must not bloat the catalog) — the one
+sanctioned exception being ``scrobble``'s (c)-trigger counter update via
+``update_playback_stats``, which moves only ``play_count``/``last_played``
+and inserts nothing.
 ``SubsonicError`` propagates uncaught; the registered handler renders it.
 """
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Request
 from starlette.responses import Response
 
-from app.db.repositories import _like_escape, get_track_by_id, set_starred, set_user_rating
+from app.db.repositories import (
+    _like_escape,
+    get_track_by_id,
+    set_starred,
+    set_user_rating,
+    update_playback_stats,
+)
+from app.subsonic import nowplaying
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, build_artist_groups, fetch_albums
 from app.subsonic.catalog_api import (
@@ -75,6 +96,7 @@ DEFAULT_PARTITION_SIZE = 20
 ANY_COLUMNS = ("title", "artist", "album")
 STAR_UNSUPPORTED = "starring albums and artists is not supported"
 RATING_UNSUPPORTED = "rating albums and artists is not supported"
+SCROBBLE_UNSUPPORTED = "scrobbling albums and artists is not supported"
 INVALID_RATING = "Invalid rating parameter"
 MAX_STARS = 5
 NON_SONG_ID_PREFIXES = ("al-", "ar-")
@@ -291,6 +313,62 @@ async def set_rating(request, p: Params) -> Response:
     return ok(request, {})
 
 
+async def scrobble(request, p: Params) -> Response:
+    """scrobble (fact 8, D6, U3-C4): repeated ``id`` song ids act; an
+    al-/ar-shaped id is the error-0 refusal (song-only, star's discipline
+    mirrored), any other non-tr shape -> 70 through ``parse_song_id``. The
+    list is all-or-nothing (star's idiom): every track exists (via
+    ``get_track_by_id``) BEFORE any effect, so a mixed valid+invalid list
+    writes nothing — the valid row's counters stay put and the foreign id
+    inserts no tracks row (invariant 2: the 70 is not a lazy insert).
+    ``submission`` (default "true", case-insensitive; anything but
+    "false" takes the counter path): true ->
+    ``update_playback_stats(db, id, "played")`` per id — invariant 2's
+    sanctioned (c)-trigger, the documented boundary against parked
+    invariant 13's inbound-scrobble ingestion (own-client events, no
+    external pull) — and the ring is NOT touched; false -> counters frozen
+    (fact 7) and each Child is appended to the now-playing ring under the
+    credential's username, the ring NOT fed on the counter path (mutually
+    exclusive). ``time`` is accepted and IGNORED: last_played is always
+    ``now_utc()`` (invariant 16, the recorded spec deviation — a
+    client-supplied stamp never lands). The response is the empty success
+    payload (fact 8) — no extra envelope keys."""
+    cred = await authenticate(request, request.app.state.db)
+    db = request.app.state.db
+    raw_ids = p.getlist("id")
+    if any(raw.startswith(NON_SONG_ID_PREFIXES) for raw in raw_ids):
+        raise SubsonicError(0, SCROBBLE_UNSUPPORTED)
+    track_ids = [parse_song_id(raw) for raw in raw_ids]
+    for track_id in track_ids:
+        if await get_track_by_id(db, track_id) is None:
+            raise SubsonicError(70, WRONG_ID)
+    if (p.get("submission") or "true").strip().lower() == "false":
+        ratings = await _user_ratings(request, cred)
+        albums = await fetch_albums(db)
+        by_track = {row["id"]: (row, album) for album in albums for row in album.tracks}
+        for track_id in track_ids:
+            row, album = by_track[track_id]
+            nowplaying.append(cred["username"], _child(row, album, ratings))
+    else:
+        for track_id in track_ids:
+            try:
+                await update_playback_stats(db, track_id, "played")
+            except LookupError as exc:  # deleted between the check and the write
+                raise SubsonicError(70, WRONG_ID) from exc
+    return ok(request, {})
+
+
+async def get_now_playing(request, p: Params) -> Response:
+    """getNowPlaying (U3-C5): ``nowplaying``'s ring rendered newest-first
+    under the credential gate — ``{"nowPlaying": {"entry": [...]}}``, each
+    entry the Child's fields plus ``username`` and ``minutesAgo`` (floored
+    whole minutes since the append stamp). Strictly read-only: no counter
+    moves, no write of any kind (invariant 2); an empty ring is the empty
+    list, never an omitted key (fact 6's empty-value rule)."""
+    await authenticate(request, request.app.state.db)
+    return ok(request, {"nowPlaying": {"entry": nowplaying.entries(datetime.now(UTC))}})
+
+
 HANDLERS: dict[str, Handler] = {
     "search": search,
     "search2": search2,
@@ -300,4 +378,6 @@ HANDLERS: dict[str, Handler] = {
     "getStarred": get_starred,
     "getStarred2": get_starred2,
     "setRating": set_rating,
+    "scrobble": scrobble,
+    "getNowPlaying": get_now_playing,
 }

@@ -25,10 +25,23 @@ every partition entry, the handler-owned 40 gate, zero MA calls
 (NFR-1), and ``tracks`` byte-identical pre/post (invariant 2).
 
 Seeding/auth/ma_app idioms are the test_subsonic_catalog.py ones.
+
+Step 3 adds the scrobble/now-playing pair: the (c)-trigger counters
+(invariant 2(c), with the parked-invariant-13 boundary cited — this is the
+app's own client events, not a Last.fm pull), ``time`` accepted-and-ignored
+(the recorded deviation: last_played is ``now_utc()``, never the client
+stamp), ``submission=false`` freezing counters (fact 7) while feeding the
+in-memory ring (U3-C5: newest-first, ``minutesAgo`` floor, maxlen 100,
+username from the credential), all-or-nothing existence (mixed list writes
+nothing, the 70 is not a lazy insert — invariant 2), the song-only error-0
+refusal / malformed-70 split, empty-ring and auth-40 shapes, zero MA calls
+and byte-identical tracks on every non-counter path (U3-C8/C9). The ring is
+module-level: an autouse fixture resets it around every test here.
 """
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,6 +49,7 @@ from fastapi.testclient import TestClient
 from app.db.repositories import get_or_insert_track
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.main import create_app
+from app.subsonic import nowplaying
 from app.subsonic.ids import song_id
 from tests.ma_fixtures import MockMA
 
@@ -813,3 +827,258 @@ async def test_annotation_step2_touches_no_ma_and_leaves_tracks_untouched(ma_app
     assert failure.json()["subsonic-response"]["error"]["code"] == 70  # no insert
     assert mock.requests == []  # every step-2 path, incl. the 70, is MA-silent
     assert await _dump(client) == before  # byte-identical rows pre/post
+
+
+# =============================================================================
+# Step 3 — scrobble + now-playing (facts 7/8, D6; invariant 2(c) with the
+# parked invariant 13 boundary cited; U3-C4/C5/C8/C9)
+# =============================================================================
+
+
+@pytest.fixture(autouse=True)
+def _isolate_now_playing_ring():
+    """The now-playing ring is module-level deque shared process-wide: reset
+    it on BOTH sides of every test so Step-3 assertions never leak ring
+    state into (or read state from) a neighbouring test."""
+    nowplaying.clear()
+    yield
+    nowplaying.clear()
+
+
+async def _stats(client, track_id):
+    rows = await client.app.state.db.query(
+        "SELECT play_count, last_played FROM tracks WHERE id = ?", (track_id,)
+    )
+    return rows[0]
+
+
+def _stamp_ago(minutes=0, seconds=0):
+    """A fresh invariant-16 fixed-width stamp shifted back N minutes/seconds
+    (strftime is the same formatter now_utc uses)."""
+    moment = datetime.now(UTC) - timedelta(minutes=minutes, seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _rewind_ring(index, **kwargs):
+    """Test-only manipulation of the ring entry's stamp (the module owns
+    no settable-stamp API on purpose — appends always stamp now_utc())."""
+    username, _stamp, child = nowplaying._RING[index]
+    nowplaying._RING[index] = (username, _stamp_ago(**kwargs), child)
+
+
+# --- scrobble: the (c)-trigger counters (invariant 2(c); invariant 13 boundary:
+#     this is the app's OWN scrobble events, sanctioned — not parked ingestion) --
+
+
+async def test_scrobble_increments_play_count_and_stamps_last_played(client):
+    """submission absent -> true (fact 8): play_count +1 and last_played
+    stamped in the invariant-16 fixed-width UTC-ISO shape; empty success
+    payload (fact 8) — no extra envelope keys."""
+    row = await _track(client, "local", "x0", "Scrobble Song", artist="Ann", album="Alpha")
+    body = await _ok(client, "/rest/scrobble", id=song_id(row["id"]))
+    assert set(body) == ENVELOPE_KEYS
+    stats = await _stats(client, row["id"])
+    assert stats["play_count"] == 1
+    assert STAR_SHAPE.match(stats["last_played"]), stats
+
+
+async def test_scrobble_time_param_accepted_and_ignored(client):
+    """The recorded deviation (fact 8): ``time`` is accepted but NEVER lands
+    — last_played is now_utc(), not the client stamp. Teeth: 100000 ms is
+    1970-01-01T00:01:40Z, so a ``time``-honouring implementation fails both
+    the ~now bound and the not-1970 assertion."""
+    row = await _track(client, "local", "x0b", "Timed Song", artist="Ann", album="Alpha")
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), time="100000")
+    played = (await _stats(client, row["id"]))["last_played"]
+    assert STAR_SHAPE.match(played), played
+    assert not played.startswith("1970")  # the supplied time did not land
+    moment = datetime.fromisoformat(played.replace("Z", "+00:00"))
+    assert abs((datetime.now(UTC) - moment).total_seconds()) < 60  # ... it is ~now
+
+
+async def test_scrobble_multi_id_updates_all_rows(client):
+    """Repeated ids scrobble ALL rows (parallel ``time`` accepted-and-ignored
+    too — the count mismatch is not even looked at)."""
+    a = await _track(client, "local", "x3", "Multi One", artist="Ann", album="A")
+    b = await _track(client, "local", "x4", "Multi Two", artist="Bob", album="B")
+    await _ok(
+        client,
+        "/rest/scrobble",
+        id=[song_id(a["id"]), song_id(b["id"])],
+        time=["100000", "200000"],
+    )
+    for row in (a, b):
+        stats = await _stats(client, row["id"])
+        assert stats["play_count"] == 1 and STAR_SHAPE.match(stats["last_played"]), stats
+
+
+async def test_scrobble_mixed_valid_invalid_list_writes_nothing(client):
+    """All-or-nothing (star's idiom): existence is checked for EVERY id
+    before the first write — the valid row's counters stay at baseline and
+    the foreign id inserts NO tracks row (invariant 2: the 70 is not a
+    lazy insert)."""
+    good = await _track(client, "local", "x2", "Good Scrobble", artist="Ann", album="Alpha")
+    baseline = await _stats(client, good["id"])
+    body = await _fail(client, "/rest/scrobble", 70, id=[song_id(good["id"]), "tr-999999"])
+    assert body["error"]["message"] == "Wrong ID sent from the client"
+    assert await _stats(client, good["id"]) == baseline
+    assert await client.app.state.db.scalar("SELECT COUNT(*) FROM tracks WHERE id = 999999") == 0
+
+
+@pytest.mark.parametrize("bad", ["tr-x", "7", "ca-tr-1", "tr-"])
+async def test_scrobble_malformed_song_id_70(client, bad):
+    await _track(client, "local", "x1", "Ok Scrobble", artist="Ann", album="Alpha")
+    await _fail(client, "/rest/scrobble", 70, id=bad)
+
+
+@pytest.mark.parametrize("album_artist", ["al-mb-a", "ar-mb-a"])
+async def test_scrobble_album_artist_id_gets_the_error_0_refusal(client, album_artist):
+    """Scrobble is song-only (D6): like star, an al-/ar-shaped id is the
+    error-0 refusal (the honest reason), not the malformed-id 70 — and it
+    lands before any write."""
+    row = await _track(client, "local", "x1b", "Album Scrobble", artist="Ann", album="Alpha")
+    body = await _fail(client, "/rest/scrobble", 0, id=album_artist)
+    assert body["error"]["message"] == "scrobbling albums and artists is not supported"
+    assert await _stats(client, row["id"]) == {"play_count": 0, "last_played": None}
+
+
+async def test_scrobble_submission_true_does_not_feed_the_ring(client):
+    """Counter path and ring are mutually exclusive (U3-C4): the
+    submission-true scrobble moves counters and leaves the ring empty."""
+    row = await _track(client, "local", "x5", "Exclusive One", artist="Ann", album="A")
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="true")
+    stats = await _stats(client, row["id"])
+    assert stats["play_count"] == 1 and STAR_SHAPE.match(stats["last_played"])
+    assert (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"] == {"entry": []}
+
+
+# --- submission=false: counters frozen (fact 7) + the ring (U3-C5) ------------------
+
+
+async def test_scrobble_submission_false_freezes_counters_and_feeds_ring(client):
+    """U3-C9 (fact 7): play_count/last_played do NOT move; the entry rides
+    getNowPlaying with minutesAgo 0 (just submitted), the credential's
+    username, and the U2-frozen Child key set plus exactly the two ring
+    keys. "FALSE" is the case-insensitive spelling (also frozen)."""
+    row = await _rich_track(client)
+    await _rate(client, row["id"], 100)
+    baseline = await _stats(client, row["id"])
+    assert baseline == {"play_count": 7, "last_played": "2026-03-01T00:00:00.000000Z"}
+    body = await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="false")
+    assert set(body) == ENVELOPE_KEYS  # empty success (fact 8)
+    assert await _stats(client, row["id"]) == baseline  # counters frozen
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="FALSE")
+    result = (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"]
+    assert list(result) == ["entry"]
+    assert len(result["entry"]) == 2  # both spellings appended
+    for entry in result["entry"]:
+        assert entry["id"] == song_id(row["id"])
+        assert entry["minutesAgo"] == 0  # just-submitted (floor of ~0s)
+        assert entry["username"] == USERNAME  # the credential's username
+        assert entry["playCount"] == 7  # the frozen counter rides along
+        assert entry["userRating"] == 5
+        assert set(entry) == CHILD_RICH_KEYS | {"username", "minutesAgo"}
+
+
+async def test_getnowplaying_empty_ring_is_empty_entry_list(client):
+    await _track(client, "local", "n0", "Never Played", artist="Ann", album="A")
+    body = await _ok(client, "/rest/getNowPlaying")
+    assert set(body) == ENVELOPE_KEYS | {"nowPlaying"}
+    assert body["nowPlaying"] == {"entry": []}  # fact 6: present-but-empty, never omitted
+
+
+async def test_getnowplaying_lists_newest_first(client):
+    a = await _track(client, "local", "n1", "Now One", artist="Ann", album="Alpha")
+    b = await _track(client, "local", "n2", "Now Two", artist="Bob", album="Beta")
+    await _ok(client, "/rest/scrobble", id=song_id(a["id"]), submission="false")
+    await _ok(client, "/rest/scrobble", id=song_id(b["id"]), submission="false")
+    entry = (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"]["entry"]
+    assert [e["id"] for e in entry] == [song_id(b["id"]), song_id(a["id"])]  # B then A
+    assert all(e["minutesAgo"] == 0 and e["username"] == USERNAME for e in entry)
+
+
+async def test_getnowplaying_minutes_ago_is_the_floor(client):
+    """minutesAgo = the pinned formula ``int((now - stamp).total_seconds()
+    // 60)`` (elapsed WHOLE minutes): 120 min back -> 120; the floor itself
+    is pinned by 150 s -> 2 (2.500000x minutes: round or ceil would answer
+    3). The brief's "120 min -> 2" example contradicts its own formula and
+    the ledger's U3-C5 restatement — the formula wins; reported."""
+    row = await _track(client, "local", "n3", "Aged Entry", artist="Ann", album="A")
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="false")
+    _rewind_ring(0, minutes=120)
+    (entry,) = (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"]["entry"]
+    assert entry["minutesAgo"] == 120
+    _rewind_ring(0, seconds=150)
+    (entry,) = (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"]["entry"]
+    assert entry["minutesAgo"] == 2
+
+
+def test_nowplaying_ring_evicts_past_maxlen():
+    """maxlen=100 (U3-C5): 105 appends leave exactly the newest 100, the
+    oldest five gone (newest-first order through the public API)."""
+    for index in range(105):
+        nowplaying.append("roster", {"id": f"tr-{index}"})
+    entry = nowplaying.entries(datetime.now(UTC))
+    assert nowplaying.RING_SIZE == 100
+    assert len(entry) == 100
+    assert [e["id"] for e in entry] == [f"tr-{index}" for index in range(104, 4, -1)]
+
+
+def test_nowplaying_never_persists_and_clear_empties():
+    """Honest restart-clears pin (no fake restart): the ring module has NO
+    DB surface to persist through — no sqlite import, no Database class,
+    no app.db module object bound (the lone app.db import is the now_utc
+    function). clear() empties, which is exactly the fresh-process state."""
+    for name, value in vars(nowplaying).items():
+        if name.startswith("__") or (callable(value) and not isinstance(value, type)):
+            continue  # functions (now_utc) may cross the app.db boundary
+        origin = getattr(value, "__name__", "")
+        assert not origin.startswith(("aiosqlite", "sqlite3", "app.db")), (name, origin)
+    nowplaying.append("u", {"id": "tr-1"})
+    assert len(nowplaying.entries(datetime.now(UTC))) == 1
+    nowplaying.clear()
+    assert nowplaying.entries(datetime.now(UTC)) == []
+
+
+# --- zero MA (U3-C8, NFR-1) + tracks integrity (invariant 2 / fact 7) ----------------
+
+
+async def test_scrobble_and_getnowplaying_zero_ma_and_counter_discipline(ma_app):
+    """submission=false and getNowPlaying leave ``tracks`` BYTE-IDENTICAL
+    (U3-C9/fact 7 — getNowPlaying itself is read-only); submission=true
+    moves ONLY play_count/last_played (the sanctioned (c)-trigger — the one
+    U3 path where counters are EXPECTED to move) and inserts nothing.
+    Every step-3 path, the 70 included, is MA-silent (startup
+    providers-clear precedent)."""
+    client, mock = ma_app
+    row = await _track(client, "local", "z1", "Scrobble MA", artist="Ann", album="A")
+    sid = song_id(row["id"])
+    before = await _dump(client)
+    await _assert_clean(client, mock, "/rest/scrobble", id=sid, submission="false")
+    await _assert_clean(client, mock, "/rest/getNowPlaying")
+    assert await _dump(client) == before  # byte-identical (invariant 2, fact 7)
+    await _assert_clean(client, mock, "/rest/scrobble", id=sid, submission="true")
+    failure = client.get("/rest/scrobble", params=_query(id="tr-999999"))
+    assert failure.json()["subsonic-response"]["error"]["code"] == 70  # no insert
+    assert mock.requests == []  # every step-3 path, incl. the 70, is MA-silent
+    after = await _dump(client)
+    counters = ("play_count", "last_played")
+    for was, now in zip(before, after, strict=True):
+        assert {k: v for k, v in now.items() if k not in counters} == {
+            k: v for k, v in was.items() if k not in counters
+        }
+    (after_row,) = [r for r in after if r["id"] == row["id"]]
+    assert after_row["play_count"] == 1 and STAR_SHAPE.match(after_row["last_played"])
+
+
+# --- handler-owned auth gate: 40 (Step 3 methods) ------------------------------------
+
+
+@pytest.mark.parametrize("method", ["scrobble", "getNowPlaying"])
+async def test_annotation_step3_unauthenticated_40(client, method):
+    """u/v/c valid, NO credential: 40 before any param check (the requests
+    carry id/submission, so 40 is only producible by the gate); _fail's
+    ok-ping control pins the route itself works authenticated."""
+    await _track(client, "local", "g3", "Gated Three", artist="Ann", album="A")
+    await _fail(client, f"/rest/{method}", 40, p=None, id="tr-1", submission="false")
+    await _fail(client, f"/rest/{method}", 40, p="wrong-password", id="tr-1")
