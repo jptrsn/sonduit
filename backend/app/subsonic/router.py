@@ -52,6 +52,9 @@ HANDLERS.update(SYSTEM_HANDLERS)
 from app.subsonic.catalog_api import HANDLERS as CATALOG_HANDLERS  # noqa: E402
 
 HANDLERS.update(CATALOG_HANDLERS)
+from app.subsonic.annotation_api import HANDLERS as ANNOTATION_HANDLERS  # noqa: E402
+
+HANDLERS.update(ANNOTATION_HANDLERS)
 
 
 def _check_format(p: Params) -> None:
