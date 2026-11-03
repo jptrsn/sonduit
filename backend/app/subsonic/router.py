@@ -49,6 +49,9 @@ router = APIRouter()
 Handler = Callable[[Request, Params], Awaitable[Response]]
 HANDLERS: dict[str, Handler] = {}
 HANDLERS.update(SYSTEM_HANDLERS)
+from app.subsonic.catalog_api import HANDLERS as CATALOG_HANDLERS  # noqa: E402
+
+HANDLERS.update(CATALOG_HANDLERS)
 
 
 def _check_format(p: Params) -> None:
