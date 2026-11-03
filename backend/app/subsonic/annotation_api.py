@@ -24,6 +24,8 @@ frozen, ambiguity never triggering the (c)-trigger;
 ``time`` accepted-and-ignored, the stamp is always ``now_utc()``,
 invariant 16, the recorded deviation) and ``getNowPlaying`` (auth-gated
 render of ``nowplaying``'s ring, newest-first, ``minutesAgo`` floored).
+Ring Children ride with the credential's ``starred`` stamp too (R3: the
+``_starred`` map loads once per submission=false request).
 
 Three search endpoints over the ``tracks`` read model (invariants 2/4):
 ``search3`` and its thin alias ``search2`` (identical payload under a
@@ -44,7 +46,10 @@ ASCII-case-insensitive LIKE is the ILIKE behaviour. The hit-set is one
 SELECT ordered ``tracks.id`` ASC (the pinned song order); the album and
 artist partitions are the DISTINCT ``catalog.py`` groups with >=1
 matching member row, rendered by the SAME ``catalog_api`` builders as
-the ID3 family, so payloads are byte-equal to ``getAlbum``/``getArtist``.
+the ID3 family, so payloads are byte-equal to ``getAlbum``/``getArtist``
+— song Children incl. the credential's ``starred`` stamp, the same map
+the ID3 routes load (R3). The deprecated ``search`` keeps the U2 key set:
+it was outside the R3 mandate, so its thread leaves the map out.
 Partitions keep the read model's deterministic orders (albums/artists:
 first_seen-``tracks.id`` order — no clock, no randomness). Ids are read
 BEFORE the views (both autocommit reads, invariant 17, the
@@ -140,17 +145,25 @@ async def _hit_ids(request: Request, terms: list[tuple[str, str]]) -> list[int]:
 
 
 async def _paged_children(
-    request: Request, hit_ids: list[int], offset: int, count: int, ratings: dict[int, int]
+    request: Request,
+    hit_ids: list[int],
+    offset: int,
+    count: int,
+    ratings: dict[int, int],
+    starred: dict[int, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[AlbumGroup]]:
     """The page's Child payloads (hit order = ``tracks.id`` ASC) plus the
     album groups behind them — the partition engine reuses the groups for
-    its album/artist side, the legacy ``search`` discards them."""
+    its album/artist side, the legacy ``search`` discards them. ``starred``
+    is the caller's one-per-request star map (R3: the search3/search2 song
+    partitions carry the stamp); left unset, Children stay U2-key-identical
+    (the legacy ``search`` shape)."""
     albums = await fetch_albums(request.app.state.db)
     by_track = {row["id"]: (row, album) for album in albums for row in album.tracks}
     songs = []
     for track_id in hit_ids[offset : offset + count]:
         row, album = by_track[track_id]
-        songs.append(_child(row, album, ratings))
+        songs.append(_child(row, album, ratings, starred))
     return songs, albums
 
 
@@ -169,9 +182,12 @@ async def _search_partitions(request: Request, p: Params, envelope_key: str) -> 
     artist_count = _parse_count(p.get("artistCount"), "artistCount")
     artist_offset = _parse_offset(p.get("artistOffset"), "artistOffset")
     ratings = await _user_ratings(request, cred)
+    starred = await _starred(request, cred)  # one map per request for the whole song page (R3)
     hit_ids = await _hit_ids(request, [(column, p.get("query") or "") for column in ANY_COLUMNS])
     hits = set(hit_ids)
-    songs, albums = await _paged_children(request, hit_ids, song_offset, song_count, ratings)
+    songs, albums = await _paged_children(
+        request, hit_ids, song_offset, song_count, ratings, starred
+    )
     # Each partition pages independently over its own ordered list; the
     # group payloads are full (every member contributes), matching rows
     # only decide membership.
@@ -387,11 +403,12 @@ async def scrobble(request, p: Params) -> Response:
                     raise SubsonicError(70, WRONG_ID) from exc
     else:  # "false"/"0" and every unrecognized spelling: ring, counters frozen
         ratings = await _user_ratings(request, cred)
+        starred = await _starred(request, cred)  # one map per request for the whole id list (R3)
         albums = await fetch_albums(db)
         by_track = {row["id"]: (row, album) for album in albums for row in album.tracks}
         for track_id in track_ids:
             row, album = by_track[track_id]
-            nowplaying.append(cred["username"], _child(row, album, ratings))
+            nowplaying.append(cred["username"], _child(row, album, ratings, starred))
     return ok(request, {})
 
 

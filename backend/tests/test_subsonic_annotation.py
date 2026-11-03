@@ -37,6 +37,16 @@ nothing, the 70 is not a lazy insert — invariant 2), the song-only error-0
 refusal / malformed-70 split, empty-ring and auth-40 shapes, zero MA calls
 and byte-identical tracks on every non-counter path (U3-C8/C9). The ring is
 module-level: an autouse fixture resets it around every test here.
+
+R3 (review round 3, sanctioned pin change): ``starred`` is no longer a
+blanket-banned key on Children — the frozen unit-03 mandate is that U2's
+catalog Child gains ``starred`` (the stored ``starred_at``) wherever the
+credential's star map reaches: getAlbum/getSong/getRandomSongs/
+getMusicDirectory's album-dir child list, the search3/search2 song
+partitions, and the scrobble submission=false ring Child. The absence
+direction stays pinned for UNSTARRED tracks (key-set equality against
+``CHILD_RICH_KEYS`` + the explicit ``not in`` checks below), so U2's
+byte-exact catalog pins (which star nothing) remain green unchanged.
 """
 
 import json
@@ -103,7 +113,13 @@ FORBIDDEN_KEYS = {
     "bitRate",
     "discNumber",
     "position",
-    "starred",
+    # R3 (sanctioned expectation change, round-3 finding): "starred" left
+    # this blanket-ban set — the frozen unit-03 mandate is that the key
+    # RIDES starred Children on every Child-producing handler, so a ban
+    # contradicts the spec. Absence for UNSTARRED tracks is pinned instead:
+    # exact key-set equality above (CHILD_RICH_KEYS) plus the explicit
+    # `"starred" not in child` check in the frozen-key-set test and the
+    # per-endpoint R3 tests below. "starredAt" stays banned: never emitted.
     "starredAt",
     "tracking",
 }
@@ -490,6 +506,7 @@ async def test_search3_partition_payloads_carry_frozen_key_sets(client):
     (album,) = result["album"]
     (artist,) = result["artist"]
     assert set(child) == CHILD_RICH_KEYS
+    assert "starred" not in child  # unstarred (R3): gated on non-NULL starred_at
     assert set(album) == ALBUM_RICH_KEYS  # the plain AlbumID3: no "song" key
     assert set(artist) == ARTIST_RICH_KEYS  # the plain ArtistID3: no "album" key
     assert child["type"] == "music" and child["mediaType"] == "song"  # mediaType pairing
@@ -1234,3 +1251,91 @@ async def test_annotation_step3_unauthenticated_40(client, method):
     await _track(client, "local", "g3", "Gated Three", artist="Ann", album="A")
     await _fail(client, f"/rest/{method}", 40, p=None, id="tr-1", submission="false")
     await _fail(client, f"/rest/{method}", 40, p="wrong-password", id="tr-1")
+
+
+# =============================================================================
+# R3 (review round 3) — ``starred`` rides every Child-producing handler
+# (frozen unit-03 mandate: "U2's catalog Child gains starred here by reading
+# the column"; OpenSubsonic reference responses show starred on song/
+# searchResult2 Children). One starred + one unstarred song per album: the
+# key appears ONLY on the starred Child's map, == its stored starred_at.
+# =============================================================================
+
+
+async def _seed_star_pair(client, item="p"):
+    """Two songs in one album (same artist/album -> one album group): the
+    first starred with stamp S2 (raw rewrite, so assertions are exact),
+    the second never starred. Returns (starred_row, unstarred_row)."""
+    star = await _track(client, "local", f"{item}1", "Pair Star", artist="Ann", album="Pair")
+    plain = await _track(client, "local", f"{item}2", "Pair Plain", artist="Ann", album="Pair")
+    await _ok(client, "/rest/star", id=song_id(star["id"]))
+    await _stamp(client, star["id"], S2)
+    return star, plain
+
+
+async def test_r3_getalbum_child_carries_starred_stamp(client):
+    """U2's catalog Child gains ``starred`` on getAlbum (the mandate's
+    primary endpoint): the starred member's Child carries the stored stamp,
+    the unstarred sibling's stays key-identical to U2."""
+    star, plain = await _seed_star_pair(client)
+    album_id = (await _ok(client, "/rest/getSong", id=song_id(star["id"])))["song"]["albumId"]
+    result = (await _ok(client, "/rest/getAlbum", id=album_id))["album"]
+    (child,) = [s for s in result["song"] if s["id"] == song_id(star["id"])]
+    (sibling,) = [s for s in result["song"] if s["id"] == song_id(plain["id"])]
+    assert child["starred"] == S2
+    assert child["starred"] == (await _starred_row(client, star["id"]))["starred_at"]
+    assert "starred" not in sibling
+
+
+async def test_r3_getsong_child_carries_starred_stamp(client):
+    star, plain = await _seed_star_pair(client)
+    child = (await _ok(client, "/rest/getSong", id=song_id(star["id"])))["song"]
+    sibling = (await _ok(client, "/rest/getSong", id=song_id(plain["id"])))["song"]
+    assert child["starred"] == S2
+    assert "starred" not in sibling
+
+
+async def test_r3_getrandomsongs_children_carry_starred_stamp(client):
+    """size=2 over exactly the two seeded rows draws both (no pool beyond
+    them): the map rides the drawn starred Child, the unstarred one's keys
+    stay U2's."""
+    star, plain = await _seed_star_pair(client)
+    result = (await _ok(client, "/rest/getRandomSongs", size="2"))["randomSongs"]
+    by_id = {s["id"]: s for s in result["song"]}
+    assert by_id[song_id(star["id"])]["starred"] == S2
+    assert "starred" not in by_id[song_id(plain["id"])]
+
+
+async def test_r3_getmusicdirectory_album_children_carry_starred(client):
+    star, plain = await _seed_star_pair(client)
+    album_id = (await _ok(client, "/rest/getSong", id=song_id(star["id"])))["song"]["albumId"]
+    directory = (await _ok(client, "/rest/getMusicDirectory", id=album_id))["directory"]
+    by_id = {c["id"]: c for c in directory["child"]}
+    assert by_id[song_id(star["id"])]["starred"] == S2
+    assert "starred" not in by_id[song_id(plain["id"])]
+
+
+async def test_r3_search3_song_partition_carries_starred(client):
+    """The song partition of search3 (and the search2 alias — same engine):
+    the starred hit's Child carries the stamp, the unstarred hit's does
+    not; the album/artist partitions (non-Child builders) gain nothing."""
+    star, plain = await _seed_star_pair(client)
+    result = (await _ok(client, "/rest/search3", query="Pair"))["searchResult3"]
+    by_id = {s["id"]: s for s in result["song"]}
+    assert by_id[song_id(star["id"])]["starred"] == S2
+    assert "starred" not in by_id[song_id(plain["id"])]
+    for album in result["album"]:
+        assert "starred" not in album
+
+
+async def test_r3_scrobble_submission_false_ring_child_carries_starred(client):
+    """The submission=false ring Child rides the map too (the finding's
+    list): the starred track's now-playing entry carries its stamp; the
+    unstarred entry keeps U2's ring key set."""
+    star, plain = await _seed_star_pair(client)
+    await _ok(client, "/rest/scrobble", id=song_id(star["id"]), submission="false")
+    await _ok(client, "/rest/scrobble", id=song_id(plain["id"]), submission="false")
+    entries = (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"]["entry"]
+    by_id = {e["id"]: e for e in entries}
+    assert by_id[song_id(star["id"])]["starred"] == S2
+    assert "starred" not in by_id[song_id(plain["id"])]

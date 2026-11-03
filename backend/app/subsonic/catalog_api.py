@@ -14,9 +14,14 @@ credential's own ``user_ratings`` rows — Music Assistant is never touched
 (invariant 6's owner-join ruling). Columnless Subsonic fields (track, year,
 genre, size, suffix, bitRate, discNumber, position) are absent, never
 fabricated (D5); NULL-able optionals (``duration``, ``played``) are omitted
-when NULL; ``starred`` (U3-C7) appears only on Children built with the
-credential's starred map loaded (``_starred`` — the getStarred family), and
-is the stored ``starred_at`` stamp then.
+when NULL; ``starred`` (U3-C7, R3) appears on Children built with the
+credential's starred map loaded (``_starred``, one query per request): the
+getStarred family plus every Child-producing handler of the credential's
+star state — getAlbum/getSong/getRandomSongs/getMusicDirectory here and the
+search3/search2 song partitions + scrobble ring in ``annotation_api`` — and
+is then the stored ``starred_at`` stamp. The key stays gated on non-NULL:
+unstarred Children are key-identical to U2 (the byte-exact catalog pins
+hold; the legacy ``search`` deliberately keeps the U2 shape).
 
 Every handler begins with its own ``authenticate`` gate (A2/D3) and reads
 the DB through ``request.app.state.db``. ``SubsonicError`` propagates
@@ -288,7 +293,8 @@ async def get_album(request, p: Params) -> Response:
     album = next((a for a in await fetch_albums(request.app.state.db) if a.id == wanted), None)
     if album is None:
         raise SubsonicError(70, WRONG_ID)
-    songs = [_child(row, album, ratings) for row in album.tracks]
+    starred = await _starred(request, cred)
+    songs = [_child(row, album, ratings, starred) for row in album.tracks]
     return ok(request, {"album": {**_album(album, ratings), "song": songs}})
 
 
@@ -297,10 +303,11 @@ async def get_song(request, p: Params) -> Response:
     require(p, "id")
     track_id = parse_song_id(p.get("id"))
     ratings = await _user_ratings(request, cred)
+    starred = await _starred(request, cred)
     for album in await fetch_albums(request.app.state.db):
         for row in album.tracks:
             if row["id"] == track_id:
-                return ok(request, {"song": _child(row, album, ratings)})
+                return ok(request, {"song": _child(row, album, ratings, starred)})
     raise SubsonicError(70, WRONG_ID)
 
 
@@ -321,6 +328,7 @@ async def get_random_songs(request, p: Params) -> Response:
         raise SubsonicError(0, "Genre and year filtering are not supported")
     size = _parse_size(p.get("size"))
     ratings = await _user_ratings(request, cred)
+    starred = await _starred(request, cred)
     # Draw ids BEFORE reading the views (both autocommit reads, invariant
     # 17): a lazy-insert row landing between the two reads is then simply
     # not eligible (absent from the draw) instead of drawn-but-missing
@@ -335,7 +343,7 @@ async def get_random_songs(request, p: Params) -> Response:
     for row in picked:
         entry = by_track.get(row["id"])
         if entry is not None:
-            songs.append(_child(entry[0], entry[1], ratings))
+            songs.append(_child(entry[0], entry[1], ratings, starred))
     return ok(request, {"randomSongs": {"song": songs}})
 
 
@@ -368,11 +376,12 @@ async def get_music_directory(request, p: Params) -> Response:
         album = next((a for a in await fetch_albums(request.app.state.db) if a.id == wanted), None)
         if album is None:
             raise SubsonicError(70, WRONG_ID)
+        starred = await _starred(request, cred)
         directory = {
             "id": album.id,
             "name": album.name or "",
             "parent": album.artist_id,
-            "child": [_child(row, album, ratings) for row in album.tracks],
+            "child": [_child(row, album, ratings, starred) for row in album.tracks],
         }
     elif wanted.startswith(ARTIST_ID_PREFIX):
         artist = next(
