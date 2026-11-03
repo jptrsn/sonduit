@@ -41,6 +41,10 @@ DEFAULT_MAX_DELAY = 30.0
 DEFAULT_AUTH_FAILED_DELAY = 60.0
 DEFAULT_OPEN_TIMEOUT = 10.0
 
+# Bound on the public call() wait (review round 1 F4): a half-open session
+# (alive socket, answers never arriving) must not hang the caller forever.
+_CALL_TIMEOUT_SECONDS = 30.0
+
 _TASK_NAME = "ha-event-listener"
 
 
@@ -138,8 +142,12 @@ class HAEventListener:
         cannot starve ``_dispatch``. A ``success: false`` reply raises
         ``HACommandError`` to the caller only — unlike the bootstrap
         commands, a failed public call does not end the session. Not
-        connected, no live websocket, or stopping raises ``HACommandError``
-        immediately (callers map it to the Subsonic error 0).
+        connected (including the whole bootstrap window — the property is
+        only true once the subscribe loop owns the socket), no live
+        websocket, or stopping raises ``HACommandError`` immediately
+        (callers map it to the Subsonic error 0). The wait is bounded by
+        ``_CALL_TIMEOUT_SECONDS``: a half-open session (answers never
+        arriving) raises ``HACommandError`` instead of hanging forever.
         """
         ws = self._ws
         if not self._connected or ws is None or self._stop.is_set():
@@ -151,7 +159,13 @@ class HAEventListener:
         self._pending_types[message_id] = message.get("type")
         try:
             await ws.send(json.dumps({**message, "id": message_id}))
-            return await fut
+            try:
+                return await asyncio.wait_for(fut, _CALL_TIMEOUT_SECONDS)
+            except TimeoutError:
+                raise HACommandError(
+                    f"HA WS command {message.get('type')!r} timed out"
+                    f" after {_CALL_TIMEOUT_SECONDS}s"
+                ) from None
         finally:
             self._pending.pop(message_id, None)
             self._pending_types.pop(message_id, None)
@@ -212,8 +226,14 @@ class HAEventListener:
                         return "auth_invalid"
                     logger.warning("HA WS auth handshake failed: %r", reply)
                     return "error"
-                self._connected = True
+                # Only AFTER bootstrap completes: during bootstrap the
+                # private _call is the sole reader and its ignore-arm
+                # discards public-call result frames, so a public call()
+                # accepted in that window would hang until teardown. The
+                # property means "authenticated session READING THE EVENT
+                # BUS" — true only once the subscribe loop owns the socket.
                 await self._bootstrap(ws)
+                self._connected = True
                 async for raw in ws:
                     await self._dispatch(raw)
                 return "connected"

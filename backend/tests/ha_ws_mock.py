@@ -13,6 +13,7 @@ import json
 import time
 from contextlib import suppress
 from typing import Any
+from urllib.parse import quote
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 
@@ -54,6 +55,7 @@ class MockHAServer:
         fail_commands: set[str] | None = None,
         resolve_media_result: dict[str, Any] | None = None,
         black_hole_commands: set[str] | None = None,
+        resolve_media_echo: bool = False,
     ) -> None:
         self.token = token
         self.states = states if states is not None else []
@@ -69,6 +71,9 @@ class MockHAServer:
         # Command types whose frame is recorded but never answered (the
         # same convention as unknown commands today: silence).
         self.black_hole_commands = black_hole_commands if black_hole_commands is not None else set()
+        # When True, the resolve_media answer's url embeds the requested
+        # media_content_id (unit-05 review F6: per-call correlation teeth).
+        self.resolve_media_echo = resolve_media_echo
         self._server: Server | None = None
         self._connections: list[_Connection] = []
         # One received-message list per accepted connection, in order.
@@ -196,11 +201,18 @@ class MockHAServer:
                         # convention: silence). Tests drive teardown.
                         continue
                     else:
+                        answer = self.resolve_media_result
+                        if self.resolve_media_echo:
+                            cid = message.get("media_content_id", "")
+                            answer = {
+                                **self.resolve_media_result,
+                                "url": f"http://ha.local:8123/media/signed?cid={quote(str(cid))}&sign=x",
+                            }
                         result = {
                             "id": message.get("id"),
                             "type": "result",
                             "success": True,
-                            "result": self.resolve_media_result,
+                            "result": answer,
                         }
                     await ws.send(json.dumps(result))
         finally:

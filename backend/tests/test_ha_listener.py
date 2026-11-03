@@ -9,9 +9,14 @@ device (tests-only verification policy).
 """
 
 import asyncio
+import json
+from typing import Any
+from urllib.parse import quote
 
 import pytest
+from websockets.exceptions import ConnectionClosedOK
 
+import app.ha.listener as listener_module
 from app.ha.config import HAConfig
 from app.ha.listener import HACommandError, HAEventListener
 from tests.ha_ws_mock import RESOLVE_MEDIA, BlackHoleServer, MockHAServer, make_state
@@ -540,3 +545,159 @@ async def test_concurrent_public_calls_correlate_results_per_session() -> None:
     finally:
         await server_a.stop()
         await server_b.stop()
+
+
+# ---------------------------------------------------------------------------
+# Review round 1: F2 (connected only after bootstrap), F4 (bounded public
+# wait), F6 (per-call correlation teeth).
+# ---------------------------------------------------------------------------
+
+
+class _HeldConnection:
+    """ServerConnection proxy: holds the get_states RESULT send on a gate.
+
+    The request frames flow untouched (MockHA still records them byte-
+    identical — the gate is send-side only), so the bootstrap window stays
+    open with everything else about the session live.
+    """
+
+    def __init__(self, ws, gate: asyncio.Event, seen: asyncio.Event) -> None:
+        self._ws = ws
+        self._gate = gate
+        self._seen = seen
+        self._get_states_ids: set[Any] = set()
+
+    async def __aiter__(self):
+        # Mirrors websockets' Connection.__aiter__ (recv-loop, ConnectionClosedOK
+        # ends iteration) while inspecting each frame for the gated get_states.
+        try:
+            while True:
+                raw = await self._ws.recv()
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    yield raw
+                    continue
+                if isinstance(message, dict) and message.get("type") == "get_states":
+                    self._get_states_ids.add(message.get("id"))
+                    self._seen.set()
+                yield raw
+        except ConnectionClosedOK:
+            return
+
+    async def send(self, data):
+        try:
+            message = json.loads(data)
+        except (TypeError, ValueError):
+            message = None
+        if (
+            isinstance(message, dict)
+            and message.get("type") == "result"
+            and message.get("id") in self._get_states_ids
+        ):
+            await self._gate.wait()
+        return await self._ws.send(data)
+
+    def __getattr__(self, name):
+        return getattr(self._ws, name)
+
+
+class _GatedServer(MockHAServer):
+    """MockHAServer whose get_states answer is gated until release."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.gate = asyncio.Event()
+        self.get_states_seen = asyncio.Event()
+
+    async def _handler(self, ws) -> None:
+        await super()._handler(_HeldConnection(ws, self.gate, self.get_states_seen))
+
+
+async def test_public_call_refused_until_bootstrap_completes() -> None:
+    # Review round 1 (F2): _connected must flip only AFTER _bootstrap
+    # (get_states + subscribe_events) completes — the private _call is the
+    # sole reader during bootstrap and its ignore-arm DISCARDS a public
+    # call's result frame, so a call() issued in the window would hang
+    # until teardown. In the window: connected is False and call() answers
+    # HACommandError("not connected") promptly (media_api maps it to the
+    # not-connected 0); after release: subscribed, connected, call works.
+    server = await _GatedServer(token="tok").start()
+    try:
+        recorder = Recorder()
+        listener = _listener(server.uri, recorder)
+        await listener.start()
+        try:
+            await wait_for(lambda: server.get_states_seen.is_set())  # in flight, held
+            assert listener.connected is False
+            with pytest.raises(HACommandError, match="not connected"):
+                await asyncio.wait_for(listener.call(dict(RESOLVE)), timeout=2.0)
+            assert listener._pending == {}  # refused, never registered a future
+            server.gate.set()
+            await wait_for(lambda: server.subscribed_count >= 1)
+            assert listener.connected is True
+            result = await asyncio.wait_for(listener.call(dict(RESOLVE)), timeout=2.0)
+            assert result == server.resolve_media_result
+        finally:
+            server.gate.set()  # idempotent: never strand the gated handler on failure
+            await listener.stop()
+    finally:
+        await server.stop()
+
+
+async def test_public_call_times_out_on_a_half_open_session(monkeypatch) -> None:
+    # Review round 1 (F4): black-hole command WITHOUT a drop — the session
+    # is alive but the answer never arrives (half-open). The public wait is
+    # bounded by _CALL_TIMEOUT_SECONDS: HACommandError mentioning the
+    # timeout, pending drained, session still connected, and a subsequent
+    # well-formed call still works (timeout monkeypatched back).
+    tv = make_state("media_player.tv", "playing", media_content_id="spotify--s://track/1")
+    server = await MockHAServer(
+        token="tok", states=[tv], black_hole_commands={RESOLVE_MEDIA}
+    ).start()
+    try:
+        listener = _listener(server.uri, Recorder())
+        await listener.start()
+        try:
+            await wait_for(lambda: server.subscribed_count >= 1)
+            monkeypatch.setattr(listener_module, "_CALL_TIMEOUT_SECONDS", 0.2, raising=False)
+            with pytest.raises(HACommandError, match="timed out"):
+                await asyncio.wait_for(listener.call(dict(RESOLVE)), timeout=2.0)
+            assert listener._pending == {}  # the timed-out future was popped
+            assert listener.connected is True  # only the call died, not the session
+            monkeypatch.setattr(listener_module, "_CALL_TIMEOUT_SECONDS", 30.0, raising=False)
+            # Known-present control: the session still answers commands.
+            result = await asyncio.wait_for(listener.call({"type": "get_states"}), timeout=2.0)
+            assert result == [tv]
+        finally:
+            await listener.stop()
+    finally:
+        await server.stop()
+
+
+async def test_concurrent_calls_answer_with_their_own_media_content_id() -> None:
+    # Review round 1 (F6): correlation teeth — the echo server embeds the
+    # REQUESTED media_content_id into the answer url, so an id-ignoring
+    # (LIFO/FIFO) pending table cannot pass: each of four gathered calls
+    # must receive the result carrying its OWN cid.
+    server = await MockHAServer(token="tok", resolve_media_echo=True).start()
+    try:
+        listener = _listener(server.uri, Recorder())
+        await listener.start()
+        try:
+            await wait_for(lambda: server.subscribed_count >= 1)
+            cids = [
+                f"media-source://media_source/local/{name}.flac"
+                for name in ("one", "two", "three", "four")
+            ]
+            results = await asyncio.gather(
+                *(listener.call({"type": RESOLVE_MEDIA, "media_content_id": cid}) for cid in cids)
+            )
+            for cid, result in zip(cids, results, strict=True):
+                expected = f"http://ha.local:8123/media/signed?cid={quote(cid)}&sign=x"
+                assert result["url"] == expected
+            assert all(r["mime_type"] == "audio/flac" for r in results)
+        finally:
+            await listener.stop()
+    finally:
+        await server.stop()

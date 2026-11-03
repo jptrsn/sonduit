@@ -408,7 +408,7 @@ NOT_SERVED = (
     "delegated to Music Assistant"
 )
 NOT_CONNECTED = "Home Assistant is not connected — file playback requires it"
-MA_UNREACHABLE = "Music Assistant is not reachable"
+MA_UNAVAILABLE = "Music Assistant is not available"
 HA_SIGNED_URL = DEFAULT_RESOLVE_MEDIA_RESULT["url"]
 RESOLVED_CONTENT_ID = "media-source://media_source/local/Music/daft-punk/one.flac"
 
@@ -631,7 +631,7 @@ async def test_stream_ma_404_answers_70_after_the_ma_call(ma_app):
     assert _ma_command_count(mock, "music/item_by_uri") == 2
 
 
-async def test_stream_ma_down_answers_not_reachable_zero(ma_app):
+async def test_stream_ma_down_answers_not_available_zero(ma_app):
     """MA-down call-site mapping (U5-C2 ruling-extension — checked: the
     subsonic dispatcher registers a SubsonicError handler ONLY; the app-wide
     MA handler would render an OFF-envelope JSON 502/503): the API-error arm
@@ -643,7 +643,7 @@ async def test_stream_ma_down_answers_not_reachable_zero(ma_app):
     media = await _track(client, LOCAL, "f-1", "Midnight City")
     mock.fail = "http500"
     body = await _fail_media(client, "/rest/stream", 0, id=song_id(media["id"]))
-    assert body["error"]["message"] == MA_UNREACHABLE
+    assert body["error"]["message"] == MA_UNAVAILABLE
     assert body["error"]["helpUrl"] == HELP_URL
     mock.fail = "connect"
     assert await _fail_media(client, "/rest/download", 0, id=song_id(media["id"])) == body
@@ -694,6 +694,73 @@ async def test_caches_collapse_repeat_calls_to_one_ma_and_one_resolve(ha_app):
     await _fail_media(client, "/rest/stream", 0, id=song_id(spotify["id"]))
     assert _ma_command_count(mock, "music/item_by_uri") == 2  # uncached second uri
     assert len(_resolve_frames(server)) == 1  # and it never reached the listener
+
+
+def test_cache_put_evicts_first_inserted_at_capacity():
+    """Review round 1 (F1): the eviction line must actually run. 257
+    distinct puts → bound 256, the FIRST-inserted key gone, the last
+    present. (Pre-fix this raised TypeError: plain dict.popitem() takes
+    no keyword arguments — the line had never executed in any test.)"""
+    cache: dict[str, int] = {}
+    for i in range(media_api._CACHE_MAX_ENTRIES + 1):
+        media_api._cache_put(cache, f"k{i}", i)
+    assert len(cache) == media_api._CACHE_MAX_ENTRIES
+    assert "k0" not in cache
+    assert f"k{media_api._CACHE_MAX_ENTRIES}" in cache
+    assert "k1" in cache  # only the first-inserted was evicted
+
+
+def test_cache_put_reput_at_capacity_keeps_original_position():
+    """Review round 1 (F1), position semantics pinned: a re-put of an
+    EXISTING key at capacity leaves the count unchanged and keeps the
+    key's ORIGINAL insertion position (plain-dict semantics — fine for a
+    count bound), so the NEXT overflow put still evicts the original
+    first-inserted key, not the re-put one."""
+    n = media_api._CACHE_MAX_ENTRIES
+    cache: dict[str, int] = {}
+    for i in range(n):
+        media_api._cache_put(cache, f"k{i}", i)
+    media_api._cache_put(cache, "k0", 999)  # re-put at capacity
+    assert len(cache) == n  # count unchanged
+    assert cache["k0"] == 999
+    media_api._cache_put(cache, "k-new", 1)  # one over -> evict ORIGINAL first
+    assert len(cache) == n
+    assert "k0" not in cache  # re-put did NOT move it behind k1..k{n-1}
+    assert "k1" in cache
+    assert "k-new" in cache
+
+
+async def test_stream_survives_item_cache_at_capacity(ha_app):
+    """Review round 1 (F1) LIVE: 256 poison entries in the ITEM cache +
+    one real stream → 302 (not 500, not an envelope) and the cache stays
+    bounded. Pre-fix the eviction raised TypeError inside the handler."""
+    client, mock, _ = ha_app
+    media_api._ITEM_CACHE.update({f"poison://{i}": {"url": "/media/poison"} for i in range(256)})
+    row = await _track(client, LOCAL, "f-1", "Midnight City")
+    location = await _moved_media(client, "/rest/stream", id=song_id(row["id"]))
+    assert location == HA_SIGNED_URL
+    assert len(media_api._ITEM_CACHE) == media_api._CACHE_MAX_ENTRIES
+    assert _media_row_uri(row) in media_api._ITEM_CACHE
+    assert _ma_command_count(mock, "music/item_by_uri") == 1  # the real lookup happened
+
+
+async def test_stream_survives_signed_cache_at_capacity(ha_app):
+    """Review round 1 (F1) LIVE over _SIGNED_CACHE: warm ITEM cache (the
+    stream never touches MA), 256 poison signed entries → the signed put
+    evicts one and the 302 still happens. Pre-fix: TypeError → 500."""
+    client, mock, server = ha_app
+    row = await _track(client, LOCAL, "f-1", "Midnight City")
+    uri = _media_row_uri(row)
+    media_api._ITEM_CACHE[uri] = ma_fixtures.LOCAL_TRACK  # warm item cache
+    media_api._SIGNED_CACHE.update(
+        {f"poison://{i}": ("http://ha.local/poison", time.monotonic() + 3600.0) for i in range(256)}
+    )
+    location = await _moved_media(client, "/rest/stream", id=song_id(row["id"]))
+    assert location == HA_SIGNED_URL
+    assert len(media_api._SIGNED_CACHE) == media_api._CACHE_MAX_ENTRIES
+    assert uri in media_api._SIGNED_CACHE
+    assert _ma_command_count(mock, "music/item_by_uri") == 0  # warm item cache honored
+    assert len(_resolve_frames(server)) == 1  # the signed leg went through the listener
 
 
 async def test_signed_cache_expiry_re_resolves_without_re_querying_ma(ha_app, monkeypatch):

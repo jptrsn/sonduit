@@ -145,3 +145,145 @@ UNKNOWN — behaviour you could not explain
     zero output; immediate and repeated reruns completed in ~43s with
     identical state (16 listener tests alone in 1.43s). Unreproducible;
     recorded rather than hidden.
+
+## U5 adjudications (frozen rulings cited by media_api/listener)
+
+The overnight ledger (`overnight-ledger-subsonic-api.md`) is gitignored
+BY POLICY (orchestrator-local), so the U5 contract-check rulings it
+carries — the ones `media_api.py` and `listener.py` cite in comments and
+tests — are reproduced here as the durable record. Copied from the
+ledger's "U5 START + CONTRACT CHECK (unit-05-rest-media)" section.
+
+- U5-C1 public call(): id from `_next_id`, `asyncio.Future` per id in a
+  pending dict; sends `{**message,"id"}`; awaits the future resolved by
+  `_dispatch` on `type=="result"` (success false or error frame ->
+  HACommandError, same message style as `_call`); not connected / no ws /
+  stopped -> raise HACommandError immediately; concurrent callers fine
+  (id-correlated); `_dispatch` never blocked on a reply — it never awaits
+  a read itself (the loop owns the read).
+- U5-C2 derivation VERBATIM: url `"/media/<rest>"` ->
+  `"media-source://media_source/<rest>"`; only url that is a str AND
+  startswith("/media/") takes the resolve branch.
+- U5-C3 caches: two module-level bounded insertion-ordered dicts in
+  media_api, `_CACHE_MAX_ENTRIES=256` (eviction of the FIRST-inserted
+  entry); item cache keyed uri -> MA item (ONLY SUCCESS cached — a MA-404
+  None is not cached so recovery re-queries; criterion 4 pins only the
+  success double-call; documented judgment); signed-url cache keyed uri ->
+  (url, expires_at monotonic), `_SIGNED_URL_TTL_SECONDS=3600` (HA
+  CONTENT_AUTH_EXPIRY_TIME 3600*24, fact 11), expired entry re-resolves
+  (test monkeypatches the TTL constant).
+- U5-C4 getCoverArt: authenticate first; require(id); size
+  accepted-ignored. ca-tr-<id>: parse (malformed -> 70), get_track_by_id,
+  RULE: key PRESENT and non-null (U2 key-present precedent, R2 probe),
+  falsy-but-present ("" -> ca-tr-) follows _child/_cover_of
+  (is-not-None); 302 Location=artwork_url. ca-al-/ca-ar-: resolve through
+  the SAME U2 id space (fetch_albums/fetch_artists match by .id), cover =
+  U2's coverArt computation (album lowest-id member with artwork / artist
+  first album) — import/reuse the exact helper, no restatement; missing
+  entity or null cover -> 70. Lenient entity ids: tr-<id>/al-…/ar-…
+  accepted and resolve the same way (documented tolerance, subsonic.org
+  legacy). 302 = Response(status_code=302, headers={"Location": …}), no
+  body; tests use follow_redirects=False.
+- U5-C4b exact cover rules (catalog.py confirmed): album cover_art =
+  "ca-"+album.id iff any member artwork_url is-not-None; artist
+  cover_art = albums[0].cover_art (so an artist whose FIRST album lacks
+  artwork has cover_art None even if a later album has one — byte-equal
+  U2, so getCoverArt(ca-ar-<that>) is 70 — pin this asymmetry).
+  getCoverArt(ca-al-<X>) -> album.id==X, cover member = LOWEST tracks.id
+  among members with artwork_url is-not-None -> 302 that row's
+  artwork_url; ca-ar-<X> -> artist.id==X -> delegate to its albums[0]
+  (None cover_art -> 70); ca-tr-<n> -> row artwork_url. Strip "ca-" then
+  match the entity id in U2's id space — same predicate as U2; a
+  getCoverArt of any coverArt a catalog endpoint just issued MUST 302,
+  pin round-trip.
+- U5-C5 stream/download single shared impl; params maxBitRate/format/
+  timeOffset/estimateContentLength accepted-ignored; counter-free
+  (tracks dump invariance all branches). Branch order: authenticate ->
+  parse_song_id (malformed -> 70) -> row (missing -> 70 BEFORE any MA
+  call — pin mock.requests empty) -> uri -> item cache or ONE
+  get_item_by_uri (None -> 70) -> url shape: /media/ -> listener None? ->
+  0 "Home Assistant is not connected — file playback requires it"
+  (help_url set; HACommandError from call() ALSO maps here — HA not
+  usefully connected — documented ruling); else signed-cache hit or WS
+  resolve -> 302 Location VERBATIM; anything else (non-str, "", /share/,
+  smb://, nfs://, streaming item) -> 0 "this file is not served by Home
+  Assistant — playback of this item is delegated to Music Assistant".
+  Exact messages verbatim, em dash included; tests assert message
+  equality.
+- U5-C6 fixtures (extend-only, header preserved): LOCAL_TRACK +"url":
+  "/media/local/Music/daft-punk/one.flac"; LOCAL_TRACK_OUTSIDE (copy
+  shape) +"url": "/share/nas/music/two.flac"; SPOTIFY_TRACK +"url": None;
+  _TRACKS_BY_URI registers the new fixture ids; smb-style url covered by
+  per-test instance override; existing consumers byte-identical.
+- U5-C7 MockHAServer: answers media_source/resolve_media with
+  configurable dict (default the spec's signed URL shape, mime
+  audio/flac), records last request payload per type; unknown command ->
+  silence (existing convention).
+- U5-C8 no counter writes: no update_playback_stats import in media_api
+  at all (grep test) + dump pin.
+- U5-C9 help_url value (spec leaves it open, "help_url=…"): no
+  URL-creative freedom taken — both D8 error 0s carry help_url = the
+  project's own repo URL "https://github.com/jptrsn/sonduit" (the known
+  git remote; envelope renders helpUrl). Pinned by test; a spec change
+  can re-point it trivially.
+- U5-C10 listener.call() failures: media_api wraps the
+  `await listener.call(...)` in except Exception (HACommandError AND the
+  step-2 deviation's raw websockets/OSError window between pre-check and
+  send) -> the NOT-CONNECTED error 0 — nothing from HA may surface as a
+  500 (D1). SubsonicError is re-raised (none originate there).
+- U5-C11 caches are module-level dicts in media_api; the test file clears
+  them in an autouse fixture (cross-test isolation); TTL + max-size
+  module constants so tests can monkeypatch.
+- U5-C12 fixtures: add "url" to the LOCAL_TRACK/SPOTIFY_TRACK LITERALS
+  per spec; LOCAL_TRACK copies feed MA listings — if an existing listing
+  pin breaks on the sanctioned key addition, update THAT pin and record
+  it in the report (spec: the whole suite green is the regression
+  criterion; the addition is mandated).
+
+### Round-1 dispositions (review-fix pass, this appendix's second half)
+
+- F1 (BLOCKER, fixed): `_cache_put` evicted with
+  `cache.popitem(last=False)` — OrderedDict API; on plain dicts it raises
+  `TypeError: dict.popitem() takes no keyword arguments` and the
+  eviction line had NEVER executed (no test crossed 256). Now
+  `cache.pop(next(iter(cache)))`; docstring updated (re-putting an
+  EXISTING key keeps its original position — fine for a count bound).
+  Tests: unit (257 puts -> bound, first gone, last present), LIVE
+  item-cache and signed-cache (256 poison entries + a real stream ->
+  302, cache bounded), and the re-put-at-capacity position pin.
+- F2 (MAJOR, fixed): `_connected = True` was set BEFORE
+  `await self._bootstrap(ws)`; the private `_call` is the sole reader
+  during bootstrap and its ignore-arm discards result frames whose id
+  isn't the bootstrap id — a public `call()` issued in the window
+  registered a future whose answer was swallowed (hang until teardown).
+  `_connected = True` now follows a successful `_bootstrap`; the window
+  answers `HACommandError("not connected")` (media_api maps to the
+  not-connected 0). Existing-suite `connected` timing check: every
+  pre-existing assertion polls `connected` or waits on
+  `subscribed_count` — none asserted it before bootstrap completion;
+  `test_telemetry_app.py:91` asserts `connected is True` after polling
+  `counters.plays == 1`, whose write path goes through the aiosqlite
+  thread and therefore trails the local loopback subscribe RTT that now
+  precedes `connected = True` (observed stable, 8x repeat of the
+  listener+telemetry+media trio).
+- F4 (minor, fixed): `return await fut` was unbounded (half-open session
+  = hang forever). Added module constant `_CALL_TIMEOUT_SECONDS = 30.0`;
+  the wait is `asyncio.wait_for(fut, _CALL_TIMEOUT_SECONDS)` and its
+  TimeoutError raises
+  `HACommandError(f"HA WS command {type!r} timed out after {_CALL_TIMEOUT_SECONDS}s")`
+  (finally-pop unchanged; the builtin TimeoutError spelling is required
+  by the repo's ruff UP041). Test: black-hole command without drop,
+  monkeypatched 0.2s -> HACommandError "timed out", session still
+  connected, subsequent well-formed call works.
+- F5 (minor, fixed): the ruling-extension message "Music Assistant is
+  not reachable" also covered MAAPIError(401/403) (MA REACHABLE, auth
+  broken). Reworded the spec-unpinned message to
+  "Music Assistant is not available" (constant `_MA_UNAVAILABLE`);
+  the byte-equal test updated for both arms (http-500 and
+  connect-refused).
+- F6 (nit, fixed): `ha_ws_mock.MockHAServer` extended (extend-only) with
+  `resolve_media_echo: bool = False` — when True the resolve_media
+  answer's url embeds the requested `media_content_id`; test gathers
+  four calls with distinct cids and requires each result to carry its
+  OWN cid (teeth proven by temporarily mutating `_resolve_pending` to
+  LIFO — the test fails on the crossed results — then reverting).

@@ -163,7 +163,7 @@ _NOT_SERVED = (
     "delegated to Music Assistant"
 )
 _NOT_CONNECTED = "Home Assistant is not connected — file playback requires it"
-_MA_UNREACHABLE = "Music Assistant is not reachable"
+_MA_UNAVAILABLE = "Music Assistant is not available"
 
 _MEDIA_URL_PREFIX = "/media/"
 _MEDIA_SOURCE_PREFIX = "media-source://media_source/"
@@ -182,11 +182,14 @@ _SIGNED_URL_TTL_SECONDS = 3600.0
 
 def _cache_put(cache: dict, key: str, value: object) -> None:
     """Bounded insertion-ordered put: over capacity, evict the FIRST-
-    inserted entry (``popitem(last=False)`` — the dict's order is the
-    insertion order)."""
+    inserted entry (``pop(next(iter(cache)))`` — plain dicts are
+    insertion-ordered; ``OrderedDict.popitem(last=False)`` is NOT the
+    plain-dict API and raises TypeError). Re-putting an EXISTING key
+    keeps its original position (plain-dict semantics) — fine for a
+    count bound, which is all the cache promises."""
     cache[key] = value
     while len(cache) > _CACHE_MAX_ENTRIES:
-        cache.popitem(last=False)
+        cache.pop(next(iter(cache)))
 
 
 def _media_content_id(url: str) -> str:
@@ -255,7 +258,7 @@ async def _stream_or_download(request: Request, p: Params) -> Response:
         try:
             item = await request.app.state.ma.get_item_by_uri(uri)
         except MAError as exc:
-            raise SubsonicError(0, _MA_UNREACHABLE, help_url=_REPO_URL) from exc
+            raise SubsonicError(0, _MA_UNAVAILABLE, help_url=_REPO_URL) from exc
         if item is None:
             raise SubsonicError(70, WRONG_ID)
         _cache_put(_ITEM_CACHE, uri, item)
