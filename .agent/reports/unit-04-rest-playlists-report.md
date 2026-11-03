@@ -1,0 +1,134 @@
+# Unit 04 (rest-playlists) — report
+
+UNIT 04 (rest-playlists): COMPLETE
+
+GO/NO-GO CHECK
+  What it was: The unit's point is that the Subsonic playlist surface is a
+    pure mapping over the frozen `app/db/playlists` public surface —
+    getPlaylist's smart `entry` IS the frozen compiler output (byte-equal
+    order with `GET /api/playlists/{id}/items`, zero rule-compiler
+    duplication), the fact-6 payload (id/name/songCount/duration/created/
+    changed + comment/owner/public/readonly) is produced from repo data
+    only, owner scoping makes missing and foreign ids byte-identical (no
+    existence leak), the mutations obey the frozen ordering contract
+    (original-position removals descending, validate-first, smart refused
+    up front, comment/public no-op), nothing calls Music Assistant, and
+    `tracks` rows are never written except through trigger (a).
+  Did you run it: YES
+  What you observed: `uv run pytest -q` → 1008 passed / 3 skipped (20 new
+    unit-04 tests; the 988/3 inherited from U3 untouched), plus personal
+    TestClient probes per step (OBSERVED below). Nothing requires a
+    container (no Dockerfile/config change; frontend untouched — frontend
+    gates N/A). No schema change (v5 unchanged).
+
+STEPS (two fresh sub-agent sessions per the unit's default workflow;
+orchestrator ran the backend trio after each; commits 8e7e067 / 18701e5)
+  - Step 1 reads (playlists_api.py 184 L, test_subsonic_playlists.py 9
+    tests, router.py fourth merge) → `997 passed, 3 skipped`.
+  - Step 2 mutations (playlists_api.py → 393 L, 11 more tests) →
+    `1008 passed, 3 skipped`.
+  Gates at every step and final: trio green, verbatim tails below.
+
+OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA)
+  - Live probe, step 1 (seeded static 3-member playlist, one NULL duration,
+    one starred member): `getPlaylists` payload keys exactly {id,name,
+    comment:"",owner:"alice",public:false,created,changed,songCount:3,
+    duration:310,readonly:false} with `id` str-of-int and created/changed
+    == repo stamps; `getPlaylist` entries in stored position order with
+    `track` 0/1/2, exact U2 Child key sets + `starred` ONLY on the starred
+    member, `duration` 310 with NULL member omitting `duration` → Σ
+    COALESCE proven.
+  - Live probe: `getPlaylist` of unknown id 999999 vs foreign 888888 →
+    response bodies byte-equal `assert r1 == r2` True, code 70; same-harness
+    ok-getPlaylist of own playlist in the same script (two-claim rule — the
+    harness can see a success).
+  - Live probe: `getPlaylists` with `username=` foreign → 50; own in wrong
+    case ("ALICE") → own list (casefold); no credential → 40 on both read
+    endpoints; malformed playlist id `tr-1` → 70; missing `id` → 10.
+  - Test (criterion 2): smart playlist entries equal frozen `get_items` —
+    id-order and `track` asserted equal to `GET /api/playlists/{id}/items`
+    on the same data (same order as the SPA), `readonly: true`; the rules
+    sort contradicts insertion order (teeth against position-order
+    fallback).
+  - Test (criterion 1 cross-endpoint): a playlist entry Child is byte-equal
+    to the same track's `getAlbum` Child modulo the `track` key — entries
+    built from full `tracks` rows via the album-view map, never from the
+    `get_items` dicts (which carry no `mb_*` and would KeyError in `_child`
+    — contract-check trap, avoided and pinned).
+  - Live probe, step 2 (descending-removal teeth): static [A,B,C],
+    `songIndexToRemove=1&songIndexToRemove=0&songIdToAdd=tr-4` → `ok`,
+    entries exactly ["C","D"] at `track` [0,1] — an ascending/live-list
+    implementation answers ["B","D"] (the test has teeth).
+  - Live probe: out-of-range index (5 into 2 members) → 70, list unchanged;
+    mid-mix [valid, 999] → 70 with the VALID index unremoved (`unchanged:
+    True` byte-compare); unknown `songIdToAdd` → 70 with nothing added;
+    negative/`abc`/non-ASCII index → 70 (test).
+  - Live probe: smart playlist with name+songIdToAdd → 0 with
+    `smart_playlist_readonly:` in the message, name intact, no mutation
+    (test additionally pins byte-identical playlists row incl. updated_at,
+    zero new membership rows, and the direct repo assertion that
+    `remove_item` raises `PlaylistKindError` with that `error_type`).
+  - Live probe: `updatePlaylist comment=x&public=true` only → `ok` with the
+    playlists row byte-identical INCLUDING updated_at (no repo call at all);
+    `rename` via `name` works, invalid name → 0 verbatim before mutations
+    (combined `name`+`songIdToAdd` case: add absent afterwards).
+  - Live probe: `createPlaylist name=New songId=tr-1&tr-2&tr-1` → songCount
+    2 (dedup first-wins), `entry` present (1.14 create-returns-playlist);
+    missing name → 10; name "   " → 0 verbatim repo message; unknown/
+    malformed songId → 70 with playlist COUNT unchanged (nothing created);
+    no songId → empty playlist (songCount 0, duration 0, entry []).
+  - Live probe: trigger (a)/invariant 3 — re-add of an existing member
+    leaves the FULL `tracks` dump byte-identical; `deletePlaylist` → empty
+    success (no payload keys), `playlist_items` cascaded, playlists row
+    gone, `tracks` dump byte-identical before/after (`before == after`
+    True); missing vs foreign delete → byte-equal 70s; unauthenticated
+    create/update/delete → 40 with nothing created.
+  - Zero-MA: `mock.requests == []` asserted on all five endpoints (startup
+    providers-clear precedent); `tracks` dumps byte-identical on read paths.
+  - Orchestrator note: an early probe passed bare-int song ids (e.g. "4")
+    and got 70 — re-probed with the canonical `tr-<id>` form (parse_song_id
+    discipline, same as U2/U3 song ids) and everything passed; the 70 was
+    correct behavior, not a defect.
+
+NOT VERIFIED — implemented but not exercised, and why
+  - Real Subsonic client apps (Substreamic/UV Pro etc.) against these
+    endpoints — out of scope for a tests-only device; behavior pinned to
+    the frozen contract + 1.14/1.16 references instead.
+  - Concurrent mutation interleaving (two sessions mutating one playlist) —
+    the repo serializes in its transactions; no criterion demands it.
+  - Docker/compose: untouched by this unit; N/A.
+
+DEVIATIONS — anything not done as the unit specified
+  - `songId`/`songIdToAdd` are `tr-<id>` shape (parse_song_id; malformed →
+    70). The spec calls them "song ids" without pinning the wire form;
+    U2/U3 established the `tr-` id space and clients receive those ids from
+    getAlbum/getPlaylist, so this is the round-trip-correct reading.
+  - `updatePlaylist`/`deletePlaylist` answer 10 for a MISSING `playlistId`
+    (require) — the spec pins only malformed → 70; matches getPlaylist's
+    id-require idiom.
+  - `updatePlaylist` on a smart playlist is refused 0 UNCONDITIONALLY (even
+    `comment`-only), per the frozen "Smart → error 0 UP FRONT" wording.
+  - Cross-phase atomicity: a valid removal followed by an invalid
+    `songIdToAdd` leaves the removal applied (per-phase validate-first,
+    spec's frozen "removals first, then additions" ordering; not an
+    all-or-nothing transaction — the spec does not demand one).
+  - `getPlaylists` static coverArt needs the first member's row, which the
+    pinned SUM scalar doesn't return: one additional LIMIT-1 member read
+    per static playlist (smart needs none — the compiler read serves both).
+    The ban is on N+1 `get_items`; `list_playlists` itself already runs
+    one count query per playlist.
+  - Blank `username=` on getPlaylists → 50 (mirrors getUser's unknown-user
+    idiom); unpinned by spec.
+  - `PlaylistNotFound` never imported in the read paths: `get_playlist`
+    returns None for missing AND foreign, mapped directly to the
+    byte-equal 70.
+  - Test file restates `CHILD_RICH_KEYS` locally (per-file idiom precedent
+    from test_subsonic_annotation).
+
+GATES
+  uv run pytest -q: `1008 passed, 3 skipped, 1 warning in 41.52s`
+  uv run ruff check .: `All checks passed!`
+  uv run ruff format --check .: `97 files already formatted`
+
+UNKNOWN — behaviour you could not explain
+  - none
