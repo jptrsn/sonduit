@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1+U2 DONE (PRs #24, #25), next: U3 `unit-03-rest-annotation`)
+## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1+U2+U3 DONE (PRs #24, #25, #26), next: U4 `unit-04-rest-playlists`)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -36,9 +36,21 @@ read model — MB-union grouping, never storage-merged, invariant 4),
 `catalog_api.py` (twelve read-only endpoints: ID3 family, legacy
 getIndexes/getMusicDirectory aliases, getAlbumList/getAlbumList2 with the
 six fact-8 orders; owner-joined userRating; zero-MA asserted per endpoint).
-U3 `unit-03-rest-annotation` is next (branch
-`ai-dlc/subsonic-api/unit-03-rest-annotation` from main) — it adds the
-`starred`/`starred_at` write side (schema v5) and extends U2's payloads.
+U3 `unit-03-rest-annotation` merged as PR #26 (3 build steps + 3 review
+rounds, 8 findings fixed; final gates 988 backend passed/3-skip, ruff
+clean, U2 catalog byte-exact pins still green; report
+`.agent/reports/unit-03-rest-annotation-report.md`). Its surface:
+`app/subsonic/annotation_api.py` + `nowplaying.py`, `app/db/repositories.py`
+`set_starred`/`starred_tracks`, schema v5 (`user_ratings.starred_at` via a
+PRAGMA-guarded `MIGRATIONS` tuple), search family (search2/search3/
+deprecated search), star/unstar/getStarred(2)/setRating/scrobble/
+getNowPlaying. The `starred` key is now carried by every Child (gated on
+non-NULL); the (c)-trigger (scrobble submission) is the sole sanctioned
+`tracks` write and is fenced to a true-set so ambiguous `submission` never
+counts a playback. Invariant 17 gained a CAVEAT (reentrancy-absorbed
+concurrent writes; latent — gates any future `tracks` deleter/sync-prune on
+pre-validation or owner-token reentrancy). U4 `unit-04-rest-playlists` is
+next (branch `ai-dlc/subsonic-api/unit-04-rest-playlists` from main).
 Carried from intent 5 for the human: the `shuffle:false` question and B2
 (disposition execution note recorded at U2's merge; blocker stays open).
 Two U2 frozen-spec questions escalated to the human for a decision before
