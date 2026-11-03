@@ -100,6 +100,9 @@ LOCAL_TRACK: dict[str, Any] = {
     "media_type": "track",
     "uri": f"{LOCAL}://track/f-1",
     "duration": 245,
+    # unit-05 fact 10: MA's serialized Track.url — the signed-URL redirect
+    # gate. A local-file track carries its /media/ path here.
+    "url": "/media/local/Music/daft-punk/one.flac",
     # A local track carries the full MB set in its own external_ids.
     "external_ids": [
         ["musicbrainz_recordingid", MB_LOCAL_RECORDING],
@@ -136,6 +139,24 @@ LOCAL_TRACK: dict[str, Any] = {
     },
 }
 
+# unit-05: a local-file track whose MA url is OUTSIDE the HA media_source
+# /media/ namespace (/share/...): the honest-error-0 arm of stream/download.
+# The provider is the bare ``local`` (not the ``local--1`` instance id) so
+# its uri cannot collide with the frozen "No Metadata" f-2 dispatch above.
+LOCAL_TRACK_OUTSIDE: dict[str, Any] = {
+    "item_id": "f-2",
+    "provider": "local",
+    "name": "Share Mount",
+    "media_type": "track",
+    "uri": "local://track/f-2",
+    "duration": 201,
+    "external_ids": [],
+    "artists": [],
+    "album": None,
+    "metadata": {"images": []},
+    "url": "/share/nas/music/two.flac",
+}
+
 SPOTIFY_TRACK: dict[str, Any] = {
     "item_id": "T1",
     "provider": SPOTIFY,
@@ -143,6 +164,8 @@ SPOTIFY_TRACK: dict[str, Any] = {
     "media_type": "track",
     "uri": f"{SPOTIFY}://track/T1",
     "duration": 369,
+    # unit-05 fact 10: streaming-provider tracks carry no HA-servable url.
+    "url": None,
     # Streaming tracks anchor on the recording id; album/artist ids live on
     # the nested items (MA listings return full items here, ItemMappings in
     # shallower views).
@@ -451,12 +474,14 @@ _PLAYERS_BY_ID: dict[str, dict[str, Any]] = {p["player_id"]: p for p in PLAYERS}
 
 # Tracks resolvable by music/item_by_uri and used to stamp queue items:
 # the two full fixtures plus the "No Metadata" f-2 track from the local
-# browse listing (reused, not re-declared — single source of fixture truth).
+# browse listing (reused, not re-declared — single source of fixture truth),
+# plus the unit-05 /share-url arm (disjoint uri, dispatch untouched).
 _TRACKS_BY_URI: dict[str, dict[str, Any]] = {
     track["uri"]: track
     for track in (
         LOCAL_TRACK,
         SPOTIFY_TRACK,
+        LOCAL_TRACK_OUTSIDE,
         next(item for item in _BROWSE_LOCAL_TOP if item.get("item_id") == "f-2"),
     )
 }
