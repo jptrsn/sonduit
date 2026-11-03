@@ -6,7 +6,15 @@ rating ruling (user_ratings only, half-up stars), getArtists' (name, id)
 index order, and the code-10/70 failure envelopes. Zero MA calls (NFR-1)
 and byte-identical ``tracks`` (invariant 2) are asserted per endpoint
 group with a dedicated MockMA-injected app.
+
+Step 3 extends the same harness to the legacy family (getIndexes/
+getMusicDirectory, incl. the cross-family id/child agreement with
+getAlbum) and the album lists (six pinned orders with deliberate tie
+fixtures, the error-0/10 type and size/offset envelopes, and the exact
+Child-shaped albumList key set).
 """
+
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +24,7 @@ from app.db.subsonic_credentials import upsert_bootstrap
 from app.main import create_app
 from app.subsonic import catalog_api
 from app.subsonic.envelope import SubsonicError
-from app.subsonic.ids import album_id, cover_album_id, cover_song_id, song_id
+from app.subsonic.ids import album_id, artist_id, cover_album_id, cover_song_id, song_id
 from tests.ma_fixtures import MockMA
 
 USERNAME = "alice"
@@ -538,3 +546,334 @@ async def test_list_and_random_routes_touch_no_ma_and_leave_tracks_untouched(ma_
     await _assert_clean(client, mock, "/rest/getSongsByGenre", genre="jazz")
     await _assert_clean(client, mock, "/rest/getRandomSongs", size=3)
     assert await _dump(client) == before
+
+
+# --- Step 3: one-track album seeding for the order pins ----------------------------
+
+
+async def _album_seed(client, item, album, artist, plays=None, added=None, mb_album_id=None):
+    fields = {"mb_album_id": mb_album_id} if mb_album_id is not None else {}
+    row = await _track(client, "local", item, f"T-{item}", album=album, artist=artist, **fields)
+    stamps = {}
+    if plays is not None:
+        stamps["play_count"] = plays
+    if added is not None:
+        stamps["date_added"] = added
+    if stamps:
+        await _set(client, row["id"], **stamps)
+    return row
+
+
+# --- getIndexes ---------------------------------------------------------------------
+
+
+async def test_get_indexes_letters_grouping_and_ignored_articles(client):
+    await _seed_index_fixture(client)
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
+    assert indexes["ignoredArticles"] == "The An A A "
+    # Letter is the album group's stored artist's first char (non-alpha ->
+    # "#"); letters surface in first-appearance order of the global (name,
+    # id) sort — byte order puts "beta sound"'s "BB" before "Dup"'s "D1".
+    assert [i["name"] for i in indexes["index"]] == ["#", "A", "B", "D"]
+    hashes = indexes["index"][0]["artist"]
+    assert [e["name"] for e in hashes] == ["", ""]  # NULL albums render ""
+    assert [e["id"] for e in hashes] == sorted([album_id("", ""), album_id("", "404")])
+    assert [e["name"] for e in indexes["index"][1]["artist"]] == ["AA"]
+    assert [e["name"] for e in indexes["index"][2]["artist"]] == ["BB"]
+    assert [e["name"] for e in indexes["index"][3]["artist"]] == ["D1", "D2"]
+
+
+async def test_get_indexes_entries_within_letter_sorted_by_name_then_id(client):
+    # Both albums land under "#": non-alpha artists, NULL album names tie
+    # at "" — so the within-letter order is decided by id ASC, and the
+    # seed order deliberately contradicts it.
+    await _track(client, "local", "h1", "One", artist="1")
+    await _track(client, "local", "h2", "Two", artist="11")
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
+    assert [i["name"] for i in indexes["index"]] == ["#"]
+    assert [e["id"] for e in indexes["index"][0]["artist"]] == [
+        album_id("", "11"),  # seeded second; id ASC puts it first
+        album_id("", "1"),
+    ]
+    assert album_id("", "1") > album_id("", "11")  # tie has teeth
+
+
+async def test_get_indexes_entry_is_the_album_id3_builder(client):
+    row = await _rich_track(client)
+    await _rate(client, row["id"], 100)
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
+    # Letter is the ARTIST's first letter: "Greatest" by "Echo" lands under
+    # "E", never "G" (the file-tree spirit keys albums by album-artist).
+    assert [i["name"] for i in indexes["index"]] == ["E"]
+    entry = next(e for i in indexes["index"] for e in i["artist"] if e["id"] == RICH_ALBUM_ID)
+    assert set(entry) == ALBUM_RICH_KEYS
+    album = (await _ok(client, "/rest/getAlbum", id=RICH_ALBUM_ID))["album"]
+    assert entry == {k: v for k, v in album.items() if k != "song"}  # same builder, same values
+
+
+async def test_get_indexes_last_updated_epoch_millis(client):
+    await _rich_track(client)  # date_added 2026-02-01
+    row = await _track(client, "local", "later", "Later", album="Later Album")
+    await _set(client, row["id"], date_added="2026-04-15T12:30:00.000000Z")
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
+    expected = int(datetime(2026, 4, 15, 12, 30, tzinfo=UTC).timestamp() * 1000)
+    assert indexes["lastUpdated"] == expected
+    assert isinstance(indexes["lastUpdated"], int)  # MAX date_added, invariant 16 parse
+
+
+async def test_get_indexes_empty_db_last_updated_zero(client):
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
+    assert indexes["lastUpdated"] == 0
+    assert indexes["index"] == []
+
+
+# --- getMusicDirectory ----------------------------------------------------------------
+
+
+async def test_get_music_directory_album_exact_keys(client):
+    await _rich_track(client)
+    directory = (await _ok(client, "/rest/getMusicDirectory", id=RICH_ALBUM_ID))["directory"]
+    assert set(directory) == {"id", "name", "parent", "child"}  # exactly the frozen four
+    assert directory["id"] == RICH_ALBUM_ID
+    assert directory["name"] == "Greatest"
+    assert directory["parent"] == RICH_ARTIST_ID
+
+
+async def test_get_music_directory_artist_variant_children(client):
+    for item, name in (("m1", "B"), ("m2", "A"), ("m3", "A2")):  # seed order != (name, id)
+        await _album_seed(client, item, name, "Many")
+    directory = (await _ok(client, "/rest/getMusicDirectory", id=artist_id("Many")))["directory"]
+    assert set(directory) == {"id", "name", "child"}
+    assert directory["id"] == artist_id("Many")
+    assert directory["name"] == "Many"
+    assert [c["name"] for c in directory["child"]] == ["A", "A2", "B"]
+    for child in directory["child"]:
+        assert set(child) == {"id", "name", "isDir", "albumCount"}
+        assert child["isDir"] is True
+        assert child["albumCount"] == 1
+
+
+async def test_get_music_directory_unknown_and_malformed_70(client):
+    await _rich_track(client)
+    await _fail(client, "/rest/getMusicDirectory", 70, id="al-nope")
+    await _fail(client, "/rest/getMusicDirectory", 70, id="ar-nope")
+    await _fail(client, "/rest/getMusicDirectory", 70, id=song_id(1))
+    await _fail(client, "/rest/getMusicDirectory", 70, id=f"ca-{RICH_ALBUM_ID}")
+    await _fail(client, "/rest/getMusicDirectory", 70, id="garbage")
+    await _fail(client, "/rest/getMusicDirectory", 10, id=None)
+
+
+# --- cross-family agreement (completion criterion 6) ----------------------------------
+
+
+async def test_cross_family_indexes_to_directory_to_album_agree(client):
+    rich = await _rich_track(client)
+    second = await _track(
+        client,
+        "spotify",
+        "rich-2",
+        "Rich Song 2",
+        artist="Echo",
+        album="Greatest",
+        mb_album_id=RICH_MB_ALBUM,
+        mb_artist_id=RICH_MB_ARTIST,
+    )
+    await _rate(client, rich["id"], 100)
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
+    entries = [e for i in indexes["index"] for e in i["artist"]]
+    # The getIndexes album id feeds getMusicDirectory and getAlbum alike.
+    assert [e["id"] for e in entries] == [RICH_ALBUM_ID]
+    directory = (await _ok(client, "/rest/getMusicDirectory", id=RICH_ALBUM_ID))["directory"]
+    album = (await _ok(client, "/rest/getAlbum", id=RICH_ALBUM_ID))["album"]
+    assert directory["child"] == album["song"]  # Children byte-for-byte equal
+    assert [c["id"] for c in directory["child"]] == [song_id(rich["id"]), song_id(second["id"])]
+
+
+# --- album lists: the six supported orders (fact 8), ties pinned by id ---------------
+
+
+def _list_albums(body, envelope_key):
+    return body[envelope_key]["album"]
+
+
+async def test_album_list2_alphabetical_by_name_id_tiebreak(client):
+    await _album_seed(client, "b1", "Zeta", "Zany")
+    await _album_seed(client, "a1", "Alpha", "Any")
+    await _album_seed(client, "s1", "Same", "Aardvark")  # seeded first; id sorts LAST
+    await _album_seed(client, "s2", "Same", "Zebra")
+    await _album_seed(client, "c1", "beta", "Bee")
+    body = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByName")
+    expected = sorted(
+        [
+            ("Alpha", album_id("Alpha", "Any")),
+            ("Same", album_id("Same", "Aardvark")),
+            ("Same", album_id("Same", "Zebra")),
+            ("Zeta", album_id("Zeta", "Zany")),
+            ("beta", album_id("beta", "Bee")),
+        ]
+    )
+    assert [(a["name"], a["id"]) for a in _list_albums(body, "albumList2")] == expected
+    assert album_id("Same", "Aardvark") > album_id("Same", "Zebra")  # tie has teeth
+
+
+async def test_album_list2_alphabetical_by_artist_name_then_id(client):
+    await _album_seed(client, "y1", "Y", "Adam")
+    await _album_seed(client, "w1", "W", "Adam")  # same artist: name ASC beats seed order
+    await _album_seed(client, "t1", "Twin", "Adam", mb_album_id="mbT2")  # id sorts LAST
+    await _album_seed(client, "t2", "Twin", "Adam", mb_album_id="mbT1")
+    await _album_seed(client, "v1", "V", "adam2")
+    await _album_seed(client, "x1", "X", "Zoe")
+    body = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByArtist")
+    expected = sorted(
+        [
+            ("Adam", "W", album_id("W", "Adam")),
+            ("Adam", "Y", album_id("Y", "Adam")),
+            ("Adam", "Twin", album_id("Twin", "Adam", "mbT2")),
+            ("Adam", "Twin", album_id("Twin", "Adam", "mbT1")),
+            ("adam2", "V", album_id("V", "adam2")),
+            ("Zoe", "X", album_id("X", "Zoe")),
+        ]
+    )
+    actual = [(a["artist"], a["name"], a["id"]) for a in _list_albums(body, "albumList2")]
+    assert actual == expected
+    twin = album_id("Twin", "Adam", "mbT1")  # tie has teeth (id ASC != seed order)
+    assert twin < album_id("Twin", "Adam", "mbT2")
+
+
+async def test_album_list2_newest_created_desc_id_desc(client):
+    await _album_seed(client, "n2", "N2", "New", added="2026-02-01T00:00:00.000000Z")
+    await _album_seed(client, "n3", "N3", "New", added="2026-02-01T00:00:00.000000Z")
+    await _album_seed(client, "n4", "N4", "New", added="2026-03-01T00:00:00.000000Z")
+    await _album_seed(client, "n1", "N1", "New", added="2026-01-01T00:00:00.000000Z")
+    body = await _ok(client, "/rest/getAlbumList2", type="newest")
+    assert [a["id"] for a in _list_albums(body, "albumList2")] == [
+        album_id("N4", "New"),
+        album_id("N3", "New"),  # created tie broken by id DESC (N3 seeded second)
+        album_id("N2", "New"),
+        album_id("N1", "New"),
+    ]
+    assert album_id("N2", "New") < album_id("N3", "New")  # tie has teeth (DESC != seed)
+
+
+async def test_album_list2_frequent_sum_desc_id_asc(client):
+    await _album_seed(client, "f2", "F2", "Freq", plays=7)
+    await _album_seed(client, "f3", "F3", "Freq", plays=7)  # id sorts FIRST of the tie
+    await _album_seed(client, "f1a", "F1", "Freq", plays=3)
+    await _album_seed(client, "f1b", "F1", "Freq", plays=2)  # SUM over members == 5
+    await _album_seed(client, "f4", "F4", "Freq")  # never played (SUM 0)
+    body = await _ok(client, "/rest/getAlbumList2", type="frequent")
+    albums = _list_albums(body, "albumList2")
+    assert [a["id"] for a in albums] == [
+        album_id("F3", "Freq"),
+        album_id("F2", "Freq"),
+        album_id("F1", "Freq"),
+        album_id("F4", "Freq"),
+    ]
+    assert albums[2]["songCount"] == 2  # the SUM was over both members
+    assert album_id("F2", "Freq") > album_id("F3", "Freq")  # tie has teeth
+
+
+async def test_album_list2_highest_avg_desc_unrated_last(client):
+    b1 = await _album_seed(client, "h3b1", "HThree2", "High")  # seeded first; id sorts LAST
+    b2 = await _album_seed(client, "h3b2", "HThree2", "High")
+    t1 = await _album_seed(client, "h3a", "HThree1", "High")
+    f = await _album_seed(client, "h5", "HFive", "High")
+    o = await _album_seed(client, "h1", "HOne", "High")
+    await _album_seed(client, "hn", "HNone", "High")
+    await _rate(client, f["id"], 100)  # -> 5
+    await _rate(client, t1["id"], 60)  # -> 3
+    await _rate(client, b1["id"], 40)  # member stars (2, 3) -> half-up mean 2.5 -> 3
+    await _rate(client, b2["id"], 60)
+    await _rate(client, o["id"], 20)  # -> 1 (banker's-rounding discriminator)
+    body = await _ok(client, "/rest/getAlbumList2", type="highest")
+    albums = _list_albums(body, "albumList2")
+    assert [a["id"] for a in albums] == [
+        album_id("HFive", "High"),
+        album_id("HThree1", "High"),  # tied at 3 with HThree2: id ASC (seeded after it)
+        album_id("HThree2", "High"),
+        album_id("HOne", "High"),
+        album_id("HNone", "High"),  # unrated last
+    ]
+    assert [a.get("userRating") for a in albums] == [5, 3, 3, 1, None]  # order == listed value
+    assert album_id("HThree1", "High") < album_id("HThree2", "High")  # tie has teeth
+
+
+async def test_album_list2_random_membership_and_count(client):
+    for index in range(1, 13):
+        await _album_seed(client, f"r{index}", f"R{index}", "Rand")
+    all_ids = {album_id(f"R{index}", "Rand") for index in range(1, 13)}
+    body = await _ok(client, "/rest/getAlbumList2", type="random", size=5)
+    ids = [a["id"] for a in _list_albums(body, "albumList2")]
+    assert len(ids) == 5 and set(ids) <= all_ids  # ORDER BY RANDOM(): count + membership only
+    body = await _ok(client, "/rest/getAlbumList2", type="random")
+    assert len({a["id"] for a in _list_albums(body, "albumList2")}) == 10  # default size
+
+
+# --- album lists: envelopes, entry key set, size/offset -------------------------------
+
+
+async def test_album_list_child_shaped_entry_exact_keys(client):
+    row = await _rich_track(client)
+    await _rate(client, row["id"], 100)
+    body = await _ok(client, "/rest/getAlbumList", type="alphabeticalByName")
+    entry = _list_albums(body, "albumList")[0]
+    assert set(entry) == ALBUM_RICH_KEYS | {"isDir", "title"}
+    assert "album" not in entry and "path" not in entry  # the frozen absence pair
+    assert entry["isDir"] is True
+    assert entry["title"] == entry["name"] == "Greatest"
+    for node in _walk(body["albumList"]):
+        assert not FORBIDDEN_KEYS & set(node)
+
+
+@pytest.mark.parametrize("path", ["/rest/getAlbumList", "/rest/getAlbumList2"])
+async def test_album_list_unsupported_types_zero_missing_type_10(client, path):
+    await _rich_track(client)
+    for bad in ("starred", "recent", "byYear", "byGenre", "quantic-fusion"):
+        await _fail(client, path, 0, type=bad)
+    await _fail(client, path, 10, type=None)
+    await _fail(client, path, 10, type="")
+
+
+async def test_album_lists_size_default_zero_clamp_and_offset(client):
+    for index in range(12):
+        await _album_seed(client, f"a{index}", f"AL{index:02d}", "Padded")
+    ordered = [album_id(f"AL{index:02d}", "Padded") for index in range(12)]
+    body = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByName")
+    assert [a["id"] for a in _list_albums(body, "albumList2")] == ordered[:10]  # size absent -> 10
+    legacy = await _ok(client, "/rest/getAlbumList", type="alphabeticalByName")
+    assert len(_list_albums(legacy, "albumList")) == 10
+    body = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByName", size=0)
+    assert _list_albums(body, "albumList2") == []  # HTTP 200 empty (pinned by _ok)
+    body = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByName", size=9999)
+    assert [a["id"] for a in _list_albums(body, "albumList2")] == ordered  # clamped, all 12
+    body = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByName", size=1, offset=1)
+    assert [a["id"] for a in _list_albums(body, "albumList2")] == [ordered[1]]  # second album
+    body = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByName", size=5, offset=99)
+    assert _list_albums(body, "albumList2") == []
+    await _fail(client, "/rest/getAlbumList2", 10, type="alphabeticalByName", size="abc")
+    await _fail(client, "/rest/getAlbumList2", 10, type="alphabeticalByName", size="-1")
+    await _fail(client, "/rest/getAlbumList2", 10, type="alphabeticalByName", size="")
+    await _fail(client, "/rest/getAlbumList", 10, type="alphabeticalByName", offset="-1")
+    await _fail(client, "/rest/getAlbumList", 10, type="alphabeticalByName", offset="x")
+    await _fail(client, "/rest/getAlbumList", 10, type="alphabeticalByName", offset="")
+
+
+# --- Step 3 gates: 40 without a credential, zero MA, tracks untouched -----------------
+
+
+async def test_unauthenticated_step3_routes_40(client):
+    for method in ("getIndexes", "getMusicDirectory", "getAlbumList", "getAlbumList2"):
+        await _fail(client, f"/rest/{method}", 40, p=None)
+
+
+async def test_step3_routes_touch_no_ma_and_leave_tracks_untouched(ma_app):
+    client, mock = ma_app
+    rows = await _seed_pool(client, 4)
+    await _rate(client, rows[0]["id"], 60)
+    before = await _dump(client)
+    await _assert_clean(client, mock, "/rest/getIndexes")
+    await _assert_clean(client, mock, "/rest/getMusicDirectory", id=album_id("Pool", "P"))
+    await _assert_clean(client, mock, "/rest/getMusicDirectory", id=artist_id("P"))
+    await _assert_clean(client, mock, "/rest/getAlbumList2", type="highest")
+    await _assert_clean(client, mock, "/rest/getAlbumList", type="random", size=1)
+    assert await _dump(client) == before  # byte-identical rows pre/post

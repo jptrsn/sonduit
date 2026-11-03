@@ -1,6 +1,13 @@
-"""Subsonic ID3 catalog methods (subsonic-api unit-02, Step 2).
+"""Subsonic ID3 catalog methods (subsonic-api unit-02, Steps 2-3).
 
-Eight read-only endpoints over the ``tracks`` read model (invariants 2/4):
+Step 3 adds the legacy family (``getIndexes``/``getMusicDirectory`` — thin
+aliases over the same rows and the same builders as the ID3 family, so
+cross-family ids agree by construction) and the album lists
+(``getAlbumList``/``getAlbumList2`` share one engine: ``type`` required ->
+10, present-but-unsupported (``starred``/``recent``/``byYear``/``byGenre``
+or unknown) -> 0 per D5, ``size``/``offset`` per the frozen ruling).
+
+Twelve read-only endpoints over the ``tracks`` read model (invariants 2/4):
 the whole payload is built from ``catalog.py``'s query-time views plus the
 credential's own ``user_ratings`` rows — Music Assistant is never touched
 (NFR-1), and the legacy ``tracks.rating`` column is never consulted
@@ -18,6 +25,7 @@ contract (facts 1/6/8): required keys always present, ``userRating`` a
 """
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 
 from fastapi import Request
 from starlette.responses import Response
@@ -36,6 +44,17 @@ IGNORED_ARTICLES = "The An A A "
 DEFAULT_RANDOM_SIZE = 10
 MAX_RANDOM_SIZE = 500
 WRONG_ID = "Wrong ID sent from the client"
+ALBUM_ID_PREFIX = "al-"
+ARTIST_ID_PREFIX = "ar-"
+ISO_FIXED_WIDTH = "%Y-%m-%dT%H:%M:%S.%fZ"
+LIST_TYPES = {
+    "alphabeticalByName",
+    "alphabeticalByArtist",
+    "newest",
+    "frequent",
+    "highest",
+    "random",
+}
 
 
 def _stars(rating: int) -> int:
@@ -96,6 +115,19 @@ def _child(row: dict, album: AlbumGroup, ratings: dict[int, int]) -> dict:
     return child
 
 
+def _album_avg_rating(album: AlbumGroup, ratings: dict[int, int]) -> int | None:
+    """Per-user album rating: half-up mean of the rounded member stars.
+
+    ``None`` when no member is rated. One computation serves both the
+    AlbumID3 ``userRating`` key and ``highest``'s order (frozen fact 8),
+    so the listed value and the listed order cannot diverge.
+    """
+    rated = [_stars(ratings[row["id"]]) for row in album.tracks if row["id"] in ratings]
+    if not rated:
+        return None
+    return int(sum(rated) / len(rated) + 0.5)
+
+
 def _album(album: AlbumGroup, ratings: dict[int, int]) -> dict:
     """One AlbumID3 per the frozen contract (the required-key set is
     id/name/songCount/duration/created; ``playCount`` is omitted when the
@@ -113,9 +145,9 @@ def _album(album: AlbumGroup, ratings: dict[int, int]) -> dict:
         payload["playCount"] = album.play_count
     if album.cover_art is not None:
         payload["coverArt"] = album.cover_art
-    rated = [_stars(ratings[row["id"]]) for row in album.tracks if row["id"] in ratings]
-    if rated:
-        payload["userRating"] = int(sum(rated) / len(rated) + 0.5)
+    avg = _album_avg_rating(album, ratings)
+    if avg is not None:
+        payload["userRating"] = avg
     if album.mb_album_id is not None:
         payload["musicBrainzId"] = album.mb_album_id
     if album.last_played is not None:
@@ -156,6 +188,38 @@ def _parse_size(value: str | None) -> int:
     if size < 0:
         raise SubsonicError(10, "Invalid size parameter")
     return min(size, MAX_RANDOM_SIZE)
+
+
+def _parse_offset(value: str | None) -> int:
+    """List ``offset``: absent -> 0; non-integer or negative -> error 10."""
+    if value is None:
+        return 0
+    try:
+        offset = int(value)
+    except ValueError:
+        raise SubsonicError(10, "Invalid offset parameter") from None
+    if offset < 0:
+        raise SubsonicError(10, "Invalid offset parameter")
+    return offset
+
+
+def _epoch_millis(stamp: str | None) -> int:
+    """Fixed-width ISO-8601 Z (invariant 16) -> epoch millis; ``None`` (the
+    empty-DB ``MAX``) -> 0."""
+    if stamp is None:
+        return 0
+    parsed = datetime.strptime(stamp, ISO_FIXED_WIDTH).replace(tzinfo=UTC)
+    return int(parsed.timestamp() * 1000)
+
+
+def _album_list_entry(album: AlbumGroup, ratings: dict[int, int]) -> dict:
+    """One ``getAlbumList`` entry: the AlbumID3 builder's keys plus the
+    legacy directory flags — ``isDir`` true, ``title`` the album name;
+    ``album``/``path`` never appear (the AlbumID3 builder yields neither)."""
+    entry = _album(album, ratings)
+    entry["isDir"] = True
+    entry["title"] = album.name or ""
+    return entry
 
 
 async def get_music_folders(request, p: Params) -> Response:
@@ -241,6 +305,131 @@ async def get_random_songs(request, p: Params) -> Response:
     return ok(request, {"randomSongs": {"song": songs}})
 
 
+async def get_indexes(request, p: Params) -> Response:
+    cred = await authenticate(request, request.app.state.db)
+    ratings = await _user_ratings(request, cred)
+    albums = sorted(await fetch_albums(request.app.state.db), key=lambda a: (a.name or "", a.id))
+    grouped: dict[str, list[dict]] = {}
+    for album in albums:
+        # Letter from the album group's stored artist (the artists->albums
+        # file-tree spirit); entries-within-letter and letters inherit the
+        # global (name, id) order exactly like getArtists' grouping.
+        grouped.setdefault(_index_letter(album.artist or ""), []).append(_album(album, ratings))
+    index = [{"name": letter, "artist": members} for letter, members in grouped.items()]
+    last = await request.app.state.db.query("SELECT MAX(date_added) AS last FROM tracks")
+    payload = {
+        "lastUpdated": _epoch_millis(last[0]["last"]),
+        "ignoredArticles": IGNORED_ARTICLES,
+        "index": index,
+    }
+    return ok(request, {"indexes": payload})
+
+
+async def get_music_directory(request, p: Params) -> Response:
+    cred = await authenticate(request, request.app.state.db)
+    require(p, "id")
+    wanted = p.get("id")
+    ratings = await _user_ratings(request, cred)
+    if wanted.startswith(ALBUM_ID_PREFIX):
+        album = next((a for a in await fetch_albums(request.app.state.db) if a.id == wanted), None)
+        if album is None:
+            raise SubsonicError(70, WRONG_ID)
+        directory = {
+            "id": album.id,
+            "name": album.name or "",
+            "parent": album.artist_id,
+            "child": [_child(row, album, ratings) for row in album.tracks],
+        }
+    elif wanted.startswith(ARTIST_ID_PREFIX):
+        artist = next(
+            (a for a in await fetch_artists(request.app.state.db) if a.id == wanted), None
+        )
+        if artist is None:
+            raise SubsonicError(70, WRONG_ID)
+        albums = sorted(artist.albums, key=lambda a: (a.name or "", a.id))
+        directory = {
+            "id": artist.id,
+            "name": artist.name or "",
+            "child": [
+                {"id": a.id, "name": a.name or "", "isDir": True, "albumCount": a.song_count}
+                for a in albums
+            ],
+        }
+    else:
+        raise SubsonicError(70, WRONG_ID)
+    return ok(request, {"directory": directory})
+
+
+def _highest_key(album: AlbumGroup, ratings: dict[int, int]) -> tuple[bool, int, str]:
+    """``highest`` sort key: rated first, avg stars DESC, unrated last, id ASC."""
+    avg = _album_avg_rating(album, ratings)
+    return (avg is None, -(avg or 0), album.id)
+
+
+def _ordered_albums(
+    list_type: str, albums: list[AlbumGroup], ratings: dict[int, int]
+) -> list[AlbumGroup]:
+    if list_type == "alphabeticalByName":
+        return sorted(albums, key=lambda a: (a.name or "", a.id))
+    if list_type == "alphabeticalByArtist":
+        return sorted(albums, key=lambda a: (a.artist or "", a.name or "", a.id))
+    if list_type == "newest":
+        # created is fixed-width ISO (invariant 16): lexicographic DESC is
+        # chronological DESC; the tuple reverse carries id DESC on ties.
+        return sorted(albums, key=lambda a: (a.created, a.id), reverse=True)
+    if list_type == "frequent":
+        return sorted(albums, key=lambda a: (-a.play_count, a.id))
+    return sorted(albums, key=lambda a: _highest_key(a, ratings))
+
+
+async def _random_albums(request: Request, albums: list[AlbumGroup]) -> list[AlbumGroup]:
+    """Album groups in ``ORDER BY RANDOM()`` member-draw order (first drawn
+    member fixes its album's place); callers assert membership/count only."""
+    drawn = await request.app.state.db.query("SELECT id FROM tracks ORDER BY RANDOM()")
+    by_track = {row["id"]: album for album in albums for row in album.tracks}
+    ordered: list[AlbumGroup] = []
+    seen: set[str] = set()
+    for row in drawn:
+        album = by_track.get(row["id"])
+        if album is not None and album.id not in seen:
+            seen.add(album.id)
+            ordered.append(album)
+    return ordered
+
+
+async def _album_list(
+    request: Request,
+    p: Params,
+    cred: dict,
+    envelope_key: str,
+    build_entry: Callable[[AlbumGroup, dict[int, int]], dict],
+) -> Response:
+    require(p, "type")
+    list_type = p.get("type")
+    if list_type not in LIST_TYPES:
+        raise SubsonicError(0, f"Unsupported album list type: {list_type}")
+    size = _parse_size(p.get("size"))
+    offset = _parse_offset(p.get("offset"))
+    ratings = await _user_ratings(request, cred)
+    albums = await fetch_albums(request.app.state.db)
+    if list_type == "random":
+        ordered = await _random_albums(request, albums)
+    else:
+        ordered = _ordered_albums(list_type, albums, ratings)
+    page = ordered[offset : offset + size]
+    return ok(request, {envelope_key: {"album": [build_entry(a, ratings) for a in page]}})
+
+
+async def get_album_list2(request, p: Params) -> Response:
+    cred = await authenticate(request, request.app.state.db)
+    return await _album_list(request, p, cred, "albumList2", _album)
+
+
+async def get_album_list(request, p: Params) -> Response:
+    cred = await authenticate(request, request.app.state.db)
+    return await _album_list(request, p, cred, "albumList", _album_list_entry)
+
+
 HANDLERS: dict[str, Handler] = {
     "getMusicFolders": get_music_folders,
     "getArtists": get_artists,
@@ -250,4 +439,8 @@ HANDLERS: dict[str, Handler] = {
     "getGenres": get_genres,
     "getSongsByGenre": get_songs_by_genre,
     "getRandomSongs": get_random_songs,
+    "getIndexes": get_indexes,
+    "getMusicDirectory": get_music_directory,
+    "getAlbumList": get_album_list,
+    "getAlbumList2": get_album_list2,
 }
