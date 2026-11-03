@@ -1,8 +1,12 @@
-"""user_provider_priority repo layer + schema v3 (playback-plan unit 03, Step 1).
+"""user_provider_priority repo layer + schema (playback-plan unit 03, Step 1).
 
 Completion criteria guarded here (unit-03-provider-priority):
-1. Fresh DB migrates to schema_version 3 with the table+index; re-running
-   migrate() is idempotent and records v3 once.
+1. Fresh DB lands the priority table+index and records the CURRENT schema
+   version exactly once; re-running migrate() is idempotent. (The v3-era
+   hardcode of version 3 became SCHEMA_VERSION-relative when subsonic-api
+   v4 added the MIGRATIONS mechanism — the version-list pin lives in
+   test_db_migrate.py, which each schema bump updates; what this file
+   owns is the priority objects and once-only bookkeeping.)
 2. replace_priority stores, orders (priority, provider_id), stamps
    updated_at UTC (invariant 16), and REPLACES (no merge); per-user
    isolation (invariant 6).
@@ -17,13 +21,19 @@ import pytest
 
 from app.db import DURATION_BUCKET_SECONDS, find_sibling_tracks, list_priority, replace_priority
 from app.db.database import Database
+from app.db.schema import SCHEMA_VERSION
 
-# --- criterion 1: schema v3 migration ----------------------------------------
+# --- criterion 1: schema migration bookkeeping --------------------------------
 
 
-async def test_fresh_db_migrates_to_version_3_with_table_and_index(db):
-    versions = await db.query("SELECT version FROM schema_version ORDER BY version")
-    assert [row["version"] for row in versions] == [3]
+async def test_fresh_db_migrates_to_current_version_with_table_and_index(db):
+    versions = [
+        row["version"]
+        for row in await db.query("SELECT version FROM schema_version ORDER BY version")
+    ]
+    assert versions.count(SCHEMA_VERSION) == 1, (
+        "the current schema version must be recorded exactly once"
+    )
     tables = {
         row["name"] for row in await db.query("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
@@ -34,24 +44,24 @@ async def test_fresh_db_migrates_to_version_3_with_table_and_index(db):
     assert "idx_user_provider_priority_user" in indexes
 
 
-async def test_migrate_rerun_on_v2_shaped_file_records_v3_once(tmp_path):
-    """Mirror test_db_migrate.py: an existing file that lacks the v3 objects
-    (the state a v2 file is in) gains them on migrate(), once, idempotently."""
+async def test_migrate_rerun_on_rewound_file_records_current_version_once(tmp_path):
+    """Mirror test_db_migrate.py: an existing file that lacks the priority
+    objects (the state a pre-v3 file is in) gains them on migrate(), and
+    the version bookkeeping stays row-identical across re-runs (once)."""
     database = Database(tmp_path / "v2.db")
     await database.open()
     await database.migrate()
-    # Rewind to the v2 shape: drop the v3 table (index goes with it) and row.
+    before = await database.query("SELECT version, applied_at FROM schema_version ORDER BY version")
+    # Rewind the priority objects (index goes with the table).
     await database.execute("DROP TABLE user_provider_priority")
-    await database.execute("DELETE FROM schema_version WHERE version = 3")
-    first = await database.query("SELECT version FROM schema_version ORDER BY version")
-    assert first == []
 
     await database.migrate()
     await database.migrate()
-    versions = await database.query("SELECT version FROM schema_version ORDER BY version")
-    assert [row["version"] for row in versions] == [3], (
-        "migrate() over a v2 file must record v3 exactly once"
+    after = await database.query("SELECT version, applied_at FROM schema_version ORDER BY version")
+    assert [row["version"] for row in after] == [SCHEMA_VERSION], (
+        "migrate() over a rewound file must record the current version exactly once"
     )
+    assert after == before, "re-migrating a rewound file must not re-stamp version rows"
     tables = {
         row["name"]
         for row in await database.query("SELECT name FROM sqlite_master WHERE type = 'table'")

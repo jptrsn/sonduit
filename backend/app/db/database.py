@@ -81,12 +81,30 @@ class Database:
     async def migrate(self) -> None:
         """Idempotently create every schema object and record the version.
 
-        Every DDL statement is IF NOT EXISTS, so running migrate() on an
-        already-migrated file is a no-op apart from the version bookkeeping
-        below, which only inserts when the current version row is missing.
+        Order matters (A5): the base STATEMENTS run first, every start —
+        they create schema_version, which the MIGRATIONS row-check below
+        queries, and every IF NOT EXISTS statement makes the rerun a no-op.
+        Then each MIGRATIONS (version, statements) tuple whose schema_version
+        row is absent is applied exactly once, its DDL and version-row INSERT
+        in one transaction so a half-applied version is never recorded
+        (invariant 17). The trailing bookkeeping is the pre-MIGRATIONS
+        behaviour fresh v1-v3 files relied on: it records the current
+        SCHEMA_VERSION row when nothing above inserted it.
         """
         for statement in schema.STATEMENTS:
             await self.execute(statement)
+        for version, statements in schema.MIGRATIONS:
+            applied = await self.scalar(
+                "SELECT 1 FROM schema_version WHERE version = ?", (version,)
+            )
+            if applied is None:
+                async with self.transaction():
+                    for statement in statements:
+                        await self.execute(statement)
+                    await self.execute(
+                        "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
+                        (version, now_utc()),
+                    )
         applied = await self.scalar(
             "SELECT 1 FROM schema_version WHERE version = ?", (schema.SCHEMA_VERSION,)
         )
