@@ -303,3 +303,23 @@ green (3 spa runs in scratch tree), ruff clean.
 - FINDING F6 (nit·judgment, correlation pinned by identical results): **fixed** (e38adf8) — `resolve_media_echo` knob (extend-only); 4 concurrent calls with distinct cids assert per-id results; mutation (LIFO `_resolve_pending`) fails it, reverted grep-confirmed.
 - Orchestrator verification: diff reviewed line-by-line (eviction, connected-flip placement, timeout wrap, message reword); live boundary probes (both caches) 302 + bounded; trio after `uv sync --frozen`: `1068 passed, 3 skipped` / clean / clean.
 - UNKNOWN update: the suite hangs (>300s, zero output) only when a PREVIOUS killed-but-orphaned pytest instance is still alive (concurrent suites contend); two back-to-back clean runs after orphan cleanup: 49.28s / 44.68s, both 1068/3. Operational note: kill orphans before re-running.
+
+## Review round 2
+Reviewer (fresh sub-agent, worktree at e38adf8): verdict **approve**.
+Round-1 fixes F1/F2/F4/F5/F6 all re-verified by reading AND independent
+probes (re-ran the LIFO mutation proof; late/duplicate result frames
+ignored without asyncio warnings; single `_connected = True` write,
+bootstrap-failure retry path green). Fresh adversarial pass found no
+exploitable defect: uri-keyed caches are self-consistent (uri IS the
+shared MA/HA identity — judge), signed-cache trust within the frozen
+TTL design, CR/LF Location cannot split headers (transport abort only),
+ignored params provably never read, no listener thread/task leaks
+(my clean full-suite 45.51s). Report NOT-VERIFIED note on the
+malformed-SUCCESS arms CLOSED by the reviewer's probe (answers the not-
+connected 0 as documented).
+- FINDING F7 (minor·judgment, control-char Location → bare transport abort): **fixed** (orchestrator, follow-up commit) — `_redirect` refuses CR/LF stored artwork as 70 (D1 completeness: DB-sourced malformed is the client's wrong id); `_signed_url` extends its malformed-SUCCESS check to control chars (HA-side break → not-connected 0, consistent with the empty/non-str ruling). Red-first (control-char seed failed pre-guard), clean-row control 302 in the same state.
+- Gates after fix: `1069 passed, 3 skipped` / `All checks passed!` / `99 files already formatted`.
+
+FINAL STATE: round 1 request-changes (blocker+major fixed e38adf8), round 2
+approve (+F7 hardening). Intent 6 unit sequence complete; U5 is the last
+unit.
