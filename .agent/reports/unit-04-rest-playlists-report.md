@@ -160,3 +160,22 @@ ORDER BY name ties, name>200 → 0.
 - FINDING F8 (nit·fact, report/PR-body staleness): **fixed** (this commit + `gh pr edit` body refresh) — round-1 section was uncommitted at review time; committed with counts (29 tests in test_subsonic_playlists.py, gates 1017/3).
 - ADJACENT (raised, not fixed — out of U4 scope): the same REAL-duration class exists at the ENTRY level — `catalog_api._child` (U2's shared builder, merged and 3-round-reviewed) renders `Child.duration` raw, so a REAL member duration surfaces as a float Child field on getAlbum/getPlaylist entries. Fixing it touches U2's pinned tests and five endpoints; flagged for the human/backlog, deliberately untouched here.
 - Orchestrator verification: code diff = one cast + two honest annotations + removed list cast (reviewed line-by-line); gates after `uv sync --frozen`: `1017 passed, 3 skipped` / `All checks passed!` / `97 files already formatted`; live probe post-fix `equal+int: True`.
+
+## Review round 3
+Reviewer (fresh sub-agent, worktree at c9f81b1): verdict **request-changes** —
+one blocker the first two rounds missed, plus two docstring nits. Re-mutation-
+verified R1/R2 fixes (F6 cast: every duration-bearing path flows through the
+choke point, no bypass, no int(None) reachability; F7 teeth real). Fuzz pass:
+empty values → 70, 2MB username → 50, smart-with-NULL-rules unreachable
+(create_playlist refuses at the repo), auth-first ordering holds even with
+crashing params. (Reviewer's F8 "report lacks round 2" was already fixed —
+their checkout predated the round-2 docs commit; no action.)
+- FINDING F9 (blocker·fact, oversized digit params → HTTP 500): **fixed** (cb6b873). Real: `getPlaylist id="1"*100` → OverflowError at the SQLite bind; `id="1"*5000` → ValueError from `int()`'s 4300-digit cap; same class through playlistId/songIndexToRemove/songId/songIdToAdd — orchestrator reproduced all live (an initial probe's 200s were a probe artifact: `require()` answered before the oversized param). Fix: `_MAX_SQLITE_INT = 2**63-1` bound + `int()` ValueError wrap in `_parse_playlist_id`, `int()` wrap in `_resolve_removals`, `parse_song_id` ValueError + `get_track_by_id` OverflowError wraps in `_song_payload_items` (shared unbounded parser stays unbounded — fixing ids.py re-opens U2 pins). Bounds sit BEFORE any bind. 7 red-first tests (all crashed pre-fix), boundary pin `2**63-1` accepted vs `2**63` → 70 direct on the guard, mutation-proven both wraps, restored grep-confirmed. Live post-fix: every former 500 → 200 envelope code 70; ok-control ok.
+- FINDING F10 (nit·judgment, "cross-provider included" wording): **fixed** (cb6b873) — each provider's own (provider, provider_item_id) row re-uses in place; different providers never share a row (invariant 4, Twins pin).
+- FINDING F11 (nit·judgment, out-of-range misattributed to the repo mapping): **fixed** (cb6b873) — direct pre-check MIRRORING the PlaylistItemNotFound code; the mapping exists only for the race path.
+- ADJACENT (raised for the human, deliberately NOT fixed — shared with merged U2/U3 code): the same oversized-digit class exists on the merged catalog/annotation endpoints via `parse_song_id` (e.g. `setRating id="tr-"+"9"*400` → 500 on main, reviewer control) and `_child` renders float durations raw. Both live outside U4's blast radius; recorded for a follow-up hotfix decision.
+- Orchestrator verification: fix diff reviewed line-by-line (parse-site bounds only, ids.py/repositories untouched); trio after `uv sync --frozen`: `1024 passed, 3 skipped` / `All checks passed!` / `97 files already formatted`; live re-probe: 9/9 oversized params → 70 envelopes, ceiling pin both sides 70, ok getPlaylist ok.
+
+FINAL STATE: 3 review rounds (cap) complete; R1/R2 approve-with-nits, R3
+blocker fixed and orchestrator-verified. Gates at PR head: pytest 1024
+passed / 3 skipped, ruff check clean, format clean.
