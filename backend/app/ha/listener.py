@@ -88,6 +88,13 @@ class HAEventListener:
         self._ws: ClientConnection | None = None
         self._connected = False
         self._next_id = 1
+        # Public-call pending table: command id -> future awaiting the
+        # matching result frame (populated only by the public call(); the
+        # bootstrap-private _call reads the socket directly and never
+        # registers here). _pending_types carries the command type per id
+        # for the error/teardown messages.
+        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._pending_types: dict[int, Any] = {}
 
     @property
     def enabled(self) -> bool:
@@ -120,6 +127,34 @@ class HAEventListener:
         with suppress(asyncio.CancelledError, Exception):
             await task
         self._connected = False
+
+    async def call(self, message: dict[str, Any]) -> Any:
+        """Send an id'd command on the live session and return its result.
+
+        Unit 05 (spec U5-C1): safe to call concurrently from request
+        handlers while the subscribe loop runs. Replies are matched through
+        the id-correlated ``_pending`` table; this path never reads the
+        socket itself (the subscribe loop stays the sole reader), so it
+        cannot starve ``_dispatch``. A ``success: false`` reply raises
+        ``HACommandError`` to the caller only — unlike the bootstrap
+        commands, a failed public call does not end the session. Not
+        connected, no live websocket, or stopping raises ``HACommandError``
+        immediately (callers map it to the Subsonic error 0).
+        """
+        ws = self._ws
+        if not self._connected or ws is None or self._stop.is_set():
+            raise HACommandError("not connected")
+        message_id = self._next_id
+        self._next_id += 1
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._pending[message_id] = fut
+        self._pending_types[message_id] = message.get("type")
+        try:
+            await ws.send(json.dumps({**message, "id": message_id}))
+            return await fut
+        finally:
+            self._pending.pop(message_id, None)
+            self._pending_types.pop(message_id, None)
 
     async def _run_loop(self) -> None:
         delay = self._min_delay
@@ -184,6 +219,7 @@ class HAEventListener:
                 return "connected"
             finally:
                 self._connected = False
+                self._fail_pending()
                 if self._ws is ws:
                     self._ws = None
 
@@ -230,13 +266,19 @@ class HAEventListener:
             # subscription exists); ignore it.
 
     async def _dispatch(self, raw: str | bytes) -> None:
-        """Deliver one event-bus message to the callback, if it qualifies."""
+        """Route one received frame: result frames to pending calls, events
+        to the callback."""
         try:
             message = json.loads(raw)
         except ValueError:
             logger.debug("dropping unparseable HA WS message", exc_info=True)
             return
-        if not isinstance(message, dict) or message.get("type") != "event":
+        if not isinstance(message, dict):
+            return
+        if message.get("type") == "result":
+            self._resolve_pending(message)
+            return
+        if message.get("type") != "event":
             return
         event = message.get("event")
         if not isinstance(event, dict) or event.get("event_type") != STATE_CHANGED:
@@ -254,6 +296,40 @@ class HAEventListener:
         if new_state is not None and not isinstance(new_state, dict):
             return
         await self._safe_call(entity_id, old_state, new_state)
+
+    def _resolve_pending(self, reply: dict[str, Any]) -> None:
+        """Deliver a result frame to its waiting public call(), if any.
+
+        Unknown ids are ignored, not errors: bootstrap-era results (the
+        private _call reads them off the socket directly) and stale results
+        whose future was already popped or failed at session end land here.
+        The success predicate mirrors the private _call.
+        """
+        message_id = reply.get("id")
+        fut = self._pending.pop(message_id, None)
+        command = self._pending_types.pop(message_id, None)
+        if fut is None or fut.done():
+            return
+        if reply.get("success") is False:
+            fut.set_exception(
+                HACommandError(f"HA WS command {command!r} failed: {reply.get('error')!r}")
+            )
+        else:
+            fut.set_result(reply.get("result"))
+
+    def _fail_pending(self) -> None:
+        """Fail every outstanding public call(): the session is gone.
+
+        No caller may hang across a reconnect; the table is cleared so a
+        late result on a future session cannot revive a dead pending.
+        """
+        for message_id, fut in self._pending.items():
+            if fut.done():
+                continue
+            command = self._pending_types.get(message_id)
+            fut.set_exception(HACommandError(f"HA WS session ended before {command!r} completed"))
+        self._pending.clear()
+        self._pending_types.clear()
 
     async def _safe_call(
         self, entity_id: str, old_state: dict[str, Any] | None, new_state: dict[str, Any] | None

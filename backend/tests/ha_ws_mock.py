@@ -2,8 +2,10 @@
 
 Speaks the minimal HA WS protocol (intent 2 "Verified external facts" #2
 — do not re-derive): auth_required/auth, auth_ok/auth_invalid,
-get_states, subscribe_events, and event injection. Unit-01 exercises the
-listener against it; unit-03 reuses it for end-to-end tests.
+get_states, subscribe_events, media_source/resolve_media, and event
+injection. Unit-01 exercises the listener against it; unit-03 reuses it
+for end-to-end tests; unit-05 added the resolve_media answer, per-command
+last-request recording, and the black-hole knob.
 """
 
 import asyncio
@@ -15,6 +17,12 @@ from typing import Any
 from websockets.asyncio.server import Server, ServerConnection, serve
 
 TIME_FIRED = "2026-10-15T00:00:00.000000Z"
+
+RESOLVE_MEDIA = "media_source/resolve_media"
+DEFAULT_RESOLVE_MEDIA_RESULT = {
+    "url": "http://ha.local:8123/media/local/Music/daft-punk/one.flac?sign=<signature>&iss=x&exp=<ts>",
+    "mime_type": "audio/flac",
+}
 
 
 def make_state(entity_id: str, state: str, **attributes: Any) -> dict[str, Any]:
@@ -44,16 +52,30 @@ class MockHAServer:
         token: str = "test-token",
         states: list[dict[str, Any]] | None = None,
         fail_commands: set[str] | None = None,
+        resolve_media_result: dict[str, Any] | None = None,
+        black_hole_commands: set[str] | None = None,
     ) -> None:
         self.token = token
         self.states = states if states is not None else []
         # Command types (e.g. {"get_states", "subscribe_events"}) that
         # answer with the HA error shape (success: false + error object).
         self.fail_commands = fail_commands if fail_commands is not None else set()
+        # Result payload for media_source/resolve_media (unit 05).
+        self.resolve_media_result = (
+            resolve_media_result
+            if resolve_media_result is not None
+            else dict(DEFAULT_RESOLVE_MEDIA_RESULT)
+        )
+        # Command types whose frame is recorded but never answered (the
+        # same convention as unknown commands today: silence).
+        self.black_hole_commands = black_hole_commands if black_hole_commands is not None else set()
         self._server: Server | None = None
         self._connections: list[_Connection] = []
         # One received-message list per accepted connection, in order.
         self.received: list[list[dict[str, Any]]] = []
+        # Last request payload per command type, across all connections
+        # (unit 05 assertions; frames include the listener-owned "id").
+        self.last_requests: dict[str, dict[str, Any]] = {}
         self.connection_times: list[float] = []
 
     @property
@@ -135,13 +157,15 @@ class MockHAServer:
                     continue
                 conn.received.append(message)
                 mtype = message.get("type")
+                if isinstance(mtype, str):
+                    self.last_requests[mtype] = message
                 if mtype == "auth":
                     accepted = message.get("access_token") == self.token
                     await ws.send(json.dumps({"type": "auth_ok" if accepted else "auth_invalid"}))
                     if not accepted:
                         # HA closes with 4001 (unauthorized) after auth_invalid.
                         await ws.close(code=4001)
-                elif mtype in ("get_states", "subscribe_events"):
+                elif mtype in ("get_states", "subscribe_events", RESOLVE_MEDIA):
                     if mtype in self.fail_commands:
                         result: dict[str, Any] = {
                             "id": message.get("id"),
@@ -159,13 +183,24 @@ class MockHAServer:
                             "success": True,
                             "result": self.states,
                         }
-                    else:
+                    elif mtype == "subscribe_events":
                         conn.subscribed = True
                         result = {
                             "id": message.get("id"),
                             "type": "result",
                             "success": True,
                             "result": None,
+                        }
+                    elif mtype in self.black_hole_commands:
+                        # Recorded above, never answered (unknown-command
+                        # convention: silence). Tests drive teardown.
+                        continue
+                    else:
+                        result = {
+                            "id": message.get("id"),
+                            "type": "result",
+                            "success": True,
+                            "result": self.resolve_media_result,
                         }
                     await ws.send(json.dumps(result))
         finally:
