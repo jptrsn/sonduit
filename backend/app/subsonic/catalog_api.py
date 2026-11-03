@@ -41,12 +41,12 @@ Handler = Callable[[Request, Params], Awaitable[Response]]
 
 MUSIC_FOLDER = {"id": 1, "name": "Sonduit"}
 IGNORED_ARTICLES = "The An A A "
-DEFAULT_RANDOM_SIZE = 10
-MAX_RANDOM_SIZE = 500
+DEFAULT_LIST_SIZE = 10
+MAX_LIST_SIZE = 500
 WRONG_ID = "Wrong ID sent from the client"
 ALBUM_ID_PREFIX = "al-"
 ARTIST_ID_PREFIX = "ar-"
-ISO_FIXED_WIDTH = "%Y-%m-%dT%H:%M:%S.%fZ"
+STAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 LIST_TYPES = {
     "alphabeticalByName",
     "alphabeticalByArtist",
@@ -180,14 +180,14 @@ def _parse_size(value: str | None) -> int:
     """Random/list ``size``: absent -> 10, clamped to [1, 500] (0 stays 0,
     the caller renders the empty list); non-integer or negative -> error 10."""
     if value is None:
-        return DEFAULT_RANDOM_SIZE
+        return DEFAULT_LIST_SIZE
     try:
         size = int(value)
     except ValueError:
         raise SubsonicError(10, "Invalid size parameter") from None
     if size < 0:
         raise SubsonicError(10, "Invalid size parameter")
-    return min(size, MAX_RANDOM_SIZE)
+    return min(size, MAX_LIST_SIZE)
 
 
 def _parse_offset(value: str | None) -> int:
@@ -208,7 +208,7 @@ def _epoch_millis(stamp: str | None) -> int:
     empty-DB ``MAX``) -> 0."""
     if stamp is None:
         return 0
-    parsed = datetime.strptime(stamp, ISO_FIXED_WIDTH).replace(tzinfo=UTC)
+    parsed = datetime.strptime(stamp, STAMP_FORMAT).replace(tzinfo=UTC)
     return int(parsed.timestamp() * 1000)
 
 
@@ -233,7 +233,9 @@ async def get_artists(request, p: Params) -> Response:
     grouped: dict[str, list[dict]] = {}
     for artist in artists:
         grouped.setdefault(_index_letter(artist.name or ""), []).append(_artist(artist))
-    index = [{"name": letter, "artist": members} for letter, members in grouped.items()]
+    # Letters are sorted (str byte order, so "#" leads); within-letter
+    # member order stays the (name, id) sequence built above.
+    index = [{"name": letter, "artist": members} for letter, members in sorted(grouped.items())]
     return ok(request, {"artists": {"ignoredArticles": IGNORED_ARTICLES, "index": index}})
 
 
@@ -312,10 +314,10 @@ async def get_indexes(request, p: Params) -> Response:
     grouped: dict[str, list[dict]] = {}
     for album in albums:
         # Letter from the album group's stored artist (the artists->albums
-        # file-tree spirit); entries-within-letter and letters inherit the
-        # global (name, id) order exactly like getArtists' grouping.
+        # file-tree spirit); entries-within-letter inherit the global
+        # (name, id) order, the letters themselves sort like getArtists'.
         grouped.setdefault(_index_letter(album.artist or ""), []).append(_album(album, ratings))
-    index = [{"name": letter, "artist": members} for letter, members in grouped.items()]
+    index = [{"name": letter, "artist": members} for letter, members in sorted(grouped.items())]
     last = await request.app.state.db.query("SELECT MAX(date_added) AS last FROM tracks")
     payload = {
         "lastUpdated": _epoch_millis(last[0]["last"]),

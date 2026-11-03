@@ -68,10 +68,6 @@ class ArtistGroup:
     def album_count(self) -> int:
         return len(self.albums)
 
-    @property
-    def first_album_id(self) -> str:
-        return self.albums[0].id
-
 
 async def load_rows(db: Database) -> list[Row]:
     """The read model's single query: every track row, ``tracks.id`` order.
@@ -161,27 +157,26 @@ def build_artist_groups(album_groups: Sequence[AlbumGroup]) -> list[ArtistGroup]
     for album in album_groups:
         mb = album.mb_artist_id
         key = _norm(album.artist)
-        target = next(
-            (b for b in buckets if mb is not None and _bucket_mb(b["albums"]) == mb), None
-        )
+        # "mb" caches _bucket_mb(b["albums"]) incrementally (an album group's
+        # mb_artist_id is its own first non-null row value, and buckets fill
+        # in tracks.id order), so the scans are linear per candidate.
+        target = next((b for b in buckets if mb is not None and b["mb"] == mb), None)
         if target is None:
             target = next(
                 (
                     b
                     for b in buckets
                     if b["key"] == key
-                    and not (
-                        mb is not None
-                        and (bmb := _bucket_mb(b["albums"])) is not None
-                        and bmb != mb
-                    )
+                    and not (mb is not None and b["mb"] is not None and b["mb"] != mb)
                 ),
                 None,
             )
         if target is None:
-            buckets.append({"albums": [album], "key": key})
-        else:
-            target["albums"].append(album)
+            target = {"albums": [], "key": key, "mb": None}
+            buckets.append(target)
+        target["albums"].append(album)
+        if target["mb"] is None:
+            target["mb"] = mb
     groups: list[ArtistGroup] = []
     for b in buckets:
         albums = tuple(b["albums"])

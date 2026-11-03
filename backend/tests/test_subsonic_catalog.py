@@ -275,9 +275,10 @@ async def test_get_artist_rich_exact_key_set(client):
 
 async def test_child_star_rating_half_up_matrix(client):
     """rating 0-100 -> max(1, min(5, int(r/20 + 0.5))): 20 -> 1 and 60 -> 3
-    are the banker's-rounding discriminators (round(1.5)/round(3.5) = 2/4)."""
+    are the banker's-rounding discriminators (round(1.5)/round(3.5) = 2/4),
+    as are the half-point 50 -> 3 and 90 -> 5 (round(2.5)/round(4.5) = 2/4)."""
     for index, (rating, stars) in enumerate(
-        [(10, 1), (20, 1), (40, 2), (60, 3), (80, 4), (100, 5)]
+        [(10, 1), (20, 1), (40, 2), (50, 3), (60, 3), (80, 4), (90, 5), (100, 5)]
     ):
         row = await _track(client, "spotify", f"rate-{index}", f"R{index}", album="Rated")
         await _rate(client, row["id"], rating)
@@ -302,6 +303,44 @@ async def test_album_user_rating_is_half_up_mean_of_rounded_members(client):
     await _rate(client, a["id"], 40)
     await _rate(client, b["id"], 60)
     album = (await _ok(client, "/rest/getAlbum", id=album_id("Pairs", "")))["album"]
+    assert album["userRating"] == 3
+
+
+async def test_foreign_user_rating_invisible_on_child(client):
+    """Owner-join (invariant 6): a rating stored under another user_id must
+    not surface — no ``userRating`` key at all. Control in the same test:
+    the identical rating under "default" on a sibling track does render."""
+    by_other = await _track(client, "spotify", "own1", "Own1", album="Owners")
+    by_me = await _track(client, "spotify", "own2", "Own2", album="Owners")
+    await _rate(client, by_other["id"], 100, user_id="someone-else")
+    await _rate(client, by_me["id"], 100)
+    foreign = (await _ok(client, "/rest/getSong", id=song_id(by_other["id"])))["song"]
+    assert "userRating" not in foreign
+    mine = (await _ok(client, "/rest/getSong", id=song_id(by_me["id"])))["song"]
+    assert mine["userRating"] == 5  # ok control: the route does render the key
+
+
+async def test_album_user_rating_excludes_foreign_ratings(client):
+    """A foreign 100 on the second member would drag the mean to 3 (stars
+    1, 5); with the join filtering, only the default user's 20 counts -> 1."""
+    m1 = await _track(client, "spotify", "ag1", "AG1", album="Aggreg")
+    m2 = await _track(client, "spotify", "ag2", "AG2", album="Aggreg")
+    await _rate(client, m1["id"], 20)
+    await _rate(client, m2["id"], 100, user_id="someone-else")
+    album = (await _ok(client, "/rest/getAlbum", id=album_id("Aggreg", "")))["album"]
+    assert album["userRating"] == 1  # not 3
+    song = (await _ok(client, "/rest/getSong", id=song_id(m2["id"])))["song"]
+    assert "userRating" not in song
+
+
+async def test_same_ratings_from_default_user_do_count(client):
+    """The exclude-foreign fixture with only the rater's user_id changed to
+    "default": both members count -> mean(1, 5) half-up -> 3."""
+    m1 = await _track(client, "spotify", "ag1", "AG1", album="Aggreg")
+    m2 = await _track(client, "spotify", "ag2", "AG2", album="Aggreg")
+    await _rate(client, m1["id"], 20)
+    await _rate(client, m2["id"], 100)
+    album = (await _ok(client, "/rest/getAlbum", id=album_id("Aggreg", "")))["album"]
     assert album["userRating"] == 3
 
 
@@ -355,15 +394,32 @@ async def test_get_artists_indexes_letters_order_and_ignored_articles(client):
     body = await _ok(client, "/rest/getArtists")
     artists = body["artists"]
     assert artists["ignoredArticles"] == "The An A A "
-    # (name, id) is byte order: every uppercase-initial name precedes every
-    # lowercase one ("Dup" < "beta sound"), so the D index precedes B.
-    assert [i["name"] for i in artists["index"]] == ["#", "A", "D", "B"]
+    # Letters sort alphabetically ("#" first); the within-letter member
+    # order stays (name, id) byte order (the dupes assertion below).
+    assert [i["name"] for i in artists["index"]] == ["#", "A", "B", "D"]
     hashes = [a["name"] for a in artists["index"][0]["artist"]]
     assert hashes == ["", "404"]  # NULL name sorts as "", before digits; both under "#"
     assert [a["name"] for a in artists["index"][1]["artist"]] == ["Alpha Acts"]
-    dupes = artists["index"][2]["artist"]  # (name, id) tiebreak by id string
+    dupes = artists["index"][3]["artist"]  # (name, id) tiebreak by id string
     assert [a["id"] for a in dupes] == ["ar-mb-mbX", "ar-mb-mbY"]
-    assert [a["name"] for a in artists["index"][3]["artist"]] == ["beta sound"]  # letter is "B"
+    assert [a["name"] for a in artists["index"][2]["artist"]] == ["beta sound"]  # letter is "B"
+
+
+async def test_index_letters_sorted_across_letters(client):
+    # One fixture, both index endpoints: the (name, id) artist sort lands
+    # B, C, A (byte order puts "Bee"/"Cee" before "aardvark") and the album
+    # (name, id) sort lands B, A, C — neither first-appearance order is
+    # alphabetical, so the sorted letter sequence has teeth.
+    await _track(client, "local", "c1", "Cee Track", artist="Cee", album="Z")
+    await _track(client, "local", "a1", "Aardvark Track", artist="aardvark", album="Y")
+    await _track(client, "local", "b1", "Bee Track", artist="Bee", album="X")
+    artists = (await _ok(client, "/rest/getArtists"))["artists"]
+    assert [i["name"] for i in artists["index"]] == ["A", "B", "C"]
+    assert [a["name"] for i in artists["index"] for a in i["artist"]] == ["aardvark", "Bee", "Cee"]
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
+    assert [i["name"] for i in indexes["index"]] == ["A", "B", "C"]
+    # Album X's artist is "Bee" (letter B), Y's is "aardvark" (A), Z's "Cee" (C).
+    assert [e["name"] for i in indexes["index"] for e in i["artist"]] == ["Y", "X", "Z"]
 
 
 async def test_get_artists_ignores_music_folder_id(client):
@@ -572,8 +628,8 @@ async def test_get_indexes_letters_grouping_and_ignored_articles(client):
     indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]
     assert indexes["ignoredArticles"] == "The An A A "
     # Letter is the album group's stored artist's first char (non-alpha ->
-    # "#"); letters surface in first-appearance order of the global (name,
-    # id) sort — byte order puts "beta sound"'s "BB" before "Dup"'s "D1".
+    # "#"); letters are sorted alphabetically, entries within a letter keep
+    # the global (name, id) order.
     assert [i["name"] for i in indexes["index"]] == ["#", "A", "B", "D"]
     hashes = indexes["index"][0]["artist"]
     assert [e["name"] for e in hashes] == ["", ""]  # NULL albums render ""
@@ -864,6 +920,10 @@ async def test_album_lists_size_default_zero_clamp_and_offset(client):
 async def test_unauthenticated_step3_routes_40(client):
     for method in ("getIndexes", "getMusicDirectory", "getAlbumList", "getAlbumList2"):
         await _fail(client, f"/rest/{method}", 40, p=None)
+    # Wrong password (not just absent) is a 40 too — _fail's ok-ping control
+    # proves the credential row exists and the right password still passes.
+    await _fail(client, "/rest/getIndexes", 40, p="wrong-password")
+    await _fail(client, "/rest/getAlbumList2", 40, p="wrong-password")
 
 
 async def test_step3_routes_touch_no_ma_and_leave_tracks_untouched(ma_app):
