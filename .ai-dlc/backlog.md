@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1 `unit-01-rest-envelope-auth` DONE (PR #24), next: U2 `unit-02-rest-catalog`)
+## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1+U2 DONE (PRs #24, #25), next: U3 `unit-03-rest-annotation`)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -26,11 +26,27 @@ final gates 745 backend passed/3-skip, ruff clean; report
 schema v4 `subsonic_credentials` + `MIGRATIONS`, credential bootstrap from
 `SUBSONIC_*` env options, the eight system endpoints, and the D1-exhaustive
 `/rest/*` dispatcher (path- and method-axis: every shape answers the
-subsonic envelope). U2 `unit-02-rest-catalog` is next (branch
-`ai-dlc/subsonic-api/unit-02-rest-catalog` from main). Carried from
-intent 5 for the human: the `shuffle:false` question (U2 report — a spec
-change) and B2 (disposition execution note recorded at U2's merge;
-blocker stays open).
+subsonic envelope). U2 `unit-02-rest-catalog` merged as PR #25 (3 build
+steps + 3 review rounds, 13 findings fixed; final gates 832 backend
+passed/3-skip, ruff clean; report
+`.agent/reports/unit-02-rest-catalog-report.md`). Its surface:
+`app/subsonic/ids.py` (deterministic content-addressed ids — MB id
+preferred, sha1(normalize) fallback), `catalog.py` (query-time album/artist
+read model — MB-union grouping, never storage-merged, invariant 4),
+`catalog_api.py` (twelve read-only endpoints: ID3 family, legacy
+getIndexes/getMusicDirectory aliases, getAlbumList/getAlbumList2 with the
+six fact-8 orders; owner-joined userRating; zero-MA asserted per endpoint).
+U3 `unit-03-rest-annotation` is next (branch
+`ai-dlc/subsonic-api/unit-03-rest-annotation` from main) — it adds the
+`starred`/`starred_at` write side (schema v5) and extends U2's payloads.
+Carried from intent 5 for the human: the `shuffle:false` question and B2
+(disposition execution note recorded at U2's merge; blocker stays open).
+Two U2 frozen-spec questions escalated to the human for a decision before
+U3/U5 consumers harden against them: (a) the artist-directory child's
+`albumCount` key (frozen spec line 62 prescribes it but it carries a song
+count; `songCount` may be intended), and (b) whether getArtists (indexed by
+artist group) and getIndexes (each album keyed by its own stored artist)
+should share one letter-keying.
 Intent 5's decisive fact (full-track queue stream URLs are never exposed to
 MA clients — playback resolves by delegating to `player_queues/play_media`,
 option `replace`) is recorded in `.ai-dlc/playback-plan-api/intent.md`
