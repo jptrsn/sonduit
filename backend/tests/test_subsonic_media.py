@@ -822,3 +822,25 @@ async def test_stream_unauthenticated_answers_40(ha_app):
     assert await _moved_media(client, "/rest/stream", id=song_id(row["id"])) == HA_SIGNED_URL
     await _fail_media(client, "/rest/stream", 40, p=None, id=song_id(row["id"]))
     await _fail_media(client, "/rest/download", 40, p=None, id=None)
+
+
+# --- round-2 hardening: control-char Location is a 70, never a bare transport abort ------
+
+
+async def test_cover_art_control_char_artwork_is_70(media_client):
+    """D1's every-failure-is-an-envelope completeness: a stored artwork_url
+    with CR/LF cannot split headers (h11 aborts the send), but a bare
+    transport abort is not an envelope — the redirect refuses control chars
+    as a wrong id instead. Same-state control: a clean row still 302s."""
+    clean = await _track(
+        media_client, "local", "cc-1", "Clean", artwork_url="http://ma.test/clean.png"
+    )
+    evil = await _track(
+        media_client,
+        "local",
+        "cc-2",
+        "Evil",
+        artwork_url="http://ma.test/x\r\nX-Evil: 1",
+    )
+    assert await _moved(media_client, id=cover_song_id(clean["id"])) == "http://ma.test/clean.png"
+    await _fail(media_client, 70, id=cover_song_id(evil["id"]))

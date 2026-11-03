@@ -68,7 +68,15 @@ SONG_PREFIX = "tr-"
 
 
 def _redirect(artwork_url: str) -> Response:
-    """The bare 302: ``Location`` verbatim, no body (no bytes through sonduit)."""
+    """The bare 302: ``Location`` verbatim, no body (no bytes through sonduit).
+
+    CR/LF in the stored url would abort the transport mid-send (h11 rejects
+    it; headers cannot be split) — a bare abort is not an envelope, so D1's
+    completeness says the redirect itself refuses control characters as a
+    wrong id (70). Verbatim otherwise: no re-quoting, no sonduit query.
+    """
+    if "\r" in artwork_url or "\n" in artwork_url:
+        raise SubsonicError(70, WRONG_ID)
     return Response(status_code=302, headers={"Location": artwork_url})
 
 
@@ -220,7 +228,16 @@ async def _signed_url(request: Request, uri: str, media_content_id: str) -> str:
     except Exception as exc:
         raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL) from exc
     signed_url = result.get("url") if isinstance(result, dict) else None
-    if not isinstance(signed_url, str) or not signed_url:
+    if (
+        not isinstance(signed_url, str)
+        or not signed_url
+        or "\r" in signed_url
+        or "\n" in signed_url
+    ):
+        # Malformed SUCCESS is an HA-side contract break — same 0 as a
+        # failure (documented); control chars included: they would abort
+        # the transport mid-send (no header split possible, but a bare
+        # abort is not an envelope).
         raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL)
     _cache_put(_SIGNED_CACHE, uri, (signed_url, time.monotonic() + _SIGNED_URL_TTL_SECONDS))
     return signed_url
