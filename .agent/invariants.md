@@ -100,6 +100,15 @@ WHY: aiosqlite serializes every command on a per-connection queue, and WAL +
 single-container sidecar (NFR-1). A writer/reader pool would add complexity
 without a proven need; the unit spec's "single writer connection or queue"
 is satisfied by the minimal form.
+CAVEAT (U3 review, 2026-11-03): `transaction()`'s reentrancy is a
+connection-state pass-through (`in_transaction` → join), so a batch frame
+that straddles `await`s also absorbs any *other* request's writes opened
+inside it — if the batch rolls back, those absorbed writes vanish while
+their callers already saw success. Production today cannot trigger it (no
+`tracks` deleter exists), but any future mid-batch failure source
+(deleter, MA-sync prune) must either pre-validate to make rollback
+unreachable or make `transaction()` owner-token-based before batching
+writes.
 
 ## Identity
 

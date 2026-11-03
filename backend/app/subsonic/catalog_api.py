@@ -14,7 +14,14 @@ credential's own ``user_ratings`` rows — Music Assistant is never touched
 (invariant 6's owner-join ruling). Columnless Subsonic fields (track, year,
 genre, size, suffix, bitRate, discNumber, position) are absent, never
 fabricated (D5); NULL-able optionals (``duration``, ``played``) are omitted
-when NULL; ``starred`` is U3's and omitted entirely here.
+when NULL; ``starred`` (U3-C7, R3) appears on Children built with the
+credential's starred map loaded (``_starred``, one query per request): the
+getStarred family plus every Child-producing handler of the credential's
+star state — getAlbum/getSong/getRandomSongs/getMusicDirectory here and the
+search3/search2 song partitions + scrobble ring in ``annotation_api`` — and
+is then the stored ``starred_at`` stamp. The key stays gated on non-NULL:
+unstarred Children are key-identical to U2 (the byte-exact catalog pins
+hold; the legacy ``search`` deliberately keeps the U2 shape).
 
 Every handler begins with its own ``authenticate`` gate (A2/D3) and reads
 the DB through ``request.app.state.db``. ``SubsonicError`` propagates
@@ -31,6 +38,7 @@ from datetime import UTC, datetime
 from fastapi import Request
 from starlette.responses import Response
 
+from app.db.repositories import starred_tracks
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, ArtistGroup, fetch_albums, fetch_artists
 from app.subsonic.envelope import Params, SubsonicError, ok, require
@@ -80,14 +88,32 @@ async def _user_ratings(request: Request, cred: dict) -> dict[int, int]:
     return {row["track_id"]: row["rating"] for row in rows if row["rating"]}
 
 
-def _child(row: dict, album: AlbumGroup, ratings: dict[int, int]) -> dict:
+async def _starred(request: Request, cred: dict) -> dict[int, str]:
+    """The credential's starred tracks: ``track_id -> starred_at`` stamp,
+    in ``starred_tracks``' order (``starred_at DESC, track_id``) — dict
+    insertion order carries it to getStarred2's song list (U3-C7). Absence
+    means unstarred; callers that pass nothing leave Child key-identical
+    to U2 (the U2 key-set pins hold)."""
+    rows = await starred_tracks(request.app.state.db, cred["user_id"])
+    return {row["track_id"]: row["starred_at"] for row in rows}
+
+
+def _child(
+    row: dict,
+    album: AlbumGroup,
+    ratings: dict[int, int],
+    starred: dict[int, str] | None = None,
+) -> dict:
     """One Child per the frozen fact-6 shape, from its raw row.
 
     ``album``/``artist`` are the row's own stored values (``None`` renders
     as ``""`` — the key is required); ``albumId``/``artistId`` are the
     group's, so they resolve back through the artist/album views;
     ``playCount`` is always present (COALESCE 0); ``coverArt`` appears iff
-    the row itself carries ``artwork_url``.
+    the row itself carries ``artwork_url``; ``starred`` (U3) appears iff the
+    caller passed a starred map containing the row — its value is the
+    stored ``starred_at`` stamp (callers without per-user star state leave
+    the key absent, keeping U2's exact key sets).
     """
     child: dict = {
         "id": song_id(row["id"]),
@@ -113,6 +139,8 @@ def _child(row: dict, album: AlbumGroup, ratings: dict[int, int]) -> dict:
         child["userRating"] = _stars(ratings[row["id"]])
     if row["last_played"] is not None:
         child["played"] = row["last_played"]
+    if starred is not None and row["id"] in starred:
+        child["starred"] = starred[row["id"]]
     return child
 
 
@@ -265,7 +293,8 @@ async def get_album(request, p: Params) -> Response:
     album = next((a for a in await fetch_albums(request.app.state.db) if a.id == wanted), None)
     if album is None:
         raise SubsonicError(70, WRONG_ID)
-    songs = [_child(row, album, ratings) for row in album.tracks]
+    starred = await _starred(request, cred)
+    songs = [_child(row, album, ratings, starred) for row in album.tracks]
     return ok(request, {"album": {**_album(album, ratings), "song": songs}})
 
 
@@ -274,10 +303,11 @@ async def get_song(request, p: Params) -> Response:
     require(p, "id")
     track_id = parse_song_id(p.get("id"))
     ratings = await _user_ratings(request, cred)
+    starred = await _starred(request, cred)
     for album in await fetch_albums(request.app.state.db):
         for row in album.tracks:
             if row["id"] == track_id:
-                return ok(request, {"song": _child(row, album, ratings)})
+                return ok(request, {"song": _child(row, album, ratings, starred)})
     raise SubsonicError(70, WRONG_ID)
 
 
@@ -298,6 +328,7 @@ async def get_random_songs(request, p: Params) -> Response:
         raise SubsonicError(0, "Genre and year filtering are not supported")
     size = _parse_size(p.get("size"))
     ratings = await _user_ratings(request, cred)
+    starred = await _starred(request, cred)
     # Draw ids BEFORE reading the views (both autocommit reads, invariant
     # 17): a lazy-insert row landing between the two reads is then simply
     # not eligible (absent from the draw) instead of drawn-but-missing
@@ -312,7 +343,7 @@ async def get_random_songs(request, p: Params) -> Response:
     for row in picked:
         entry = by_track.get(row["id"])
         if entry is not None:
-            songs.append(_child(entry[0], entry[1], ratings))
+            songs.append(_child(entry[0], entry[1], ratings, starred))
     return ok(request, {"randomSongs": {"song": songs}})
 
 
@@ -345,11 +376,12 @@ async def get_music_directory(request, p: Params) -> Response:
         album = next((a for a in await fetch_albums(request.app.state.db) if a.id == wanted), None)
         if album is None:
             raise SubsonicError(70, WRONG_ID)
+        starred = await _starred(request, cred)
         directory = {
             "id": album.id,
             "name": album.name or "",
             "parent": album.artist_id,
-            "child": [_child(row, album, ratings) for row in album.tracks],
+            "child": [_child(row, album, ratings, starred) for row in album.tracks],
         }
     elif wanted.startswith(ARTIST_ID_PREFIX):
         artist = next(

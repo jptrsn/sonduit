@@ -11,13 +11,36 @@
   (subsonic-api unit 01, D2); it arrives through MIGRATIONS, not the base
   STATEMENTS (R7), so base-only files keep their shape until migrate()
   applies the version-4 tuple.
+- user_ratings.starred_at (subsonic-api unit 03, D6) likewise arrives
+  through MIGRATIONS (version 5) as a _GuardedColumn ALTER, never in the
+  base STATEMENTS: base-only files keep their pre-v5 shape until
+  migrate() applies the tuple.
 - schema_version records which schema version a file has been migrated to.
 
-Every statement is idempotent (IF NOT EXISTS); migrate() may run on every
-startup.
+Every statement is idempotent (IF NOT EXISTS, or PRAGMA-guarded for the
+ALTER); migrate() may run on every startup.
 """
 
-SCHEMA_VERSION = 4
+from dataclasses import dataclass
+
+SCHEMA_VERSION = 5
+
+
+@dataclass(frozen=True)
+class _GuardedColumn:
+    """A guarded ``ALTER TABLE ... ADD COLUMN`` inside a MIGRATIONS tuple.
+
+    Plain ``str`` statements replay every migration as before; the runner
+    (database.migrate()) checks ``PRAGMA table_info(<table>)`` for
+    ``<column>`` before executing ``sql`` and skips it when the column is
+    already there — the spec-mandated belt-and-braces idempotence for the
+    one statement shape where replay is otherwise an OperationalError.
+    """
+
+    table: str
+    column: str
+    sql: str
+
 
 STATEMENTS: tuple[str, ...] = (
     """
@@ -116,9 +139,11 @@ STATEMENTS: tuple[str, ...] = (
 # migrate() applies once each, iff that version's schema_version row is
 # absent — unlike the base STATEMENTS, which run every start. Deliberately
 # NOT in STATEMENTS: a pre-MIGRATIONS check (test_db_migrate) pins that base
-# STATEMENTS alone never create the v4 table. U1 ships only version 4; the
-# v5 starred_at entry arrives with unit-03 (R7).
-MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
+# STATEMENTS alone never create the v4 table, and never carry v5's column.
+# Statements are plain SQL strings or _GuardedColumn ALTERs (PRAGMA-guarded
+# by the runner). The whole tuple — DDL and version-row INSERT — applies in
+# ONE transaction (invariant 17).
+MIGRATIONS: tuple[tuple[int, tuple[str | _GuardedColumn, ...]], ...] = (
     # Subsonic credential bootstrap row (subsonic-api unit 01, D2): one row,
     # keyed by the UNIQUE username; password_secret is recoverable by design
     # (fact 2), api_key_hash stores sha256 hexdigests at rest (A1).
@@ -136,6 +161,20 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
                 updated_at DATETIME NOT NULL
             )
             """,
+        ),
+    ),
+    # Star annotations (subsonic-api unit 03, D6): per-user starred_at on
+    # the existing (track, user) rating row; stamped by app.db.now_utc()
+    # (invariant 16). Guarded so a file that somehow already has the column
+    # upgrades cleanly instead of dying on duplicate-column.
+    (
+        5,
+        (
+            _GuardedColumn(
+                table="user_ratings",
+                column="starred_at",
+                sql="ALTER TABLE user_ratings ADD COLUMN starred_at DATETIME",
+            ),
         ),
     ),
 )

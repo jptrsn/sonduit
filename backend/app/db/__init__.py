@@ -29,7 +29,9 @@ from .repositories import (
     get_track_by_id,
     get_user_rating,
     list_tracks,
+    set_starred,
     set_user_rating,
+    starred_tracks,
     update_playback_stats,
 )
 from .schema import SCHEMA_VERSION
@@ -74,7 +76,9 @@ __all__ = [
     "replace_priority",
     "resolve_db_path",
     "resolve_user_id",
+    "set_starred",
     "set_user_rating",
+    "starred_tracks",
     "update_playback_stats",
     "update_rules",
     "upsert_bootstrap",
