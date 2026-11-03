@@ -1,4 +1,16 @@
-"""Search family routes (unit-03-rest-annotation Step 1).
+"""Search + star/rating routes (unit-03-rest-annotation Steps 1-2).
+
+Step 2 adds: star/unstar (UTC-ISO stamp shape per invariant 16, unstar
+clears, star NEVER touches rating — human Q3 — and needs no prior rating
+row; all-or-nothing on the id list; albumId/artistId → error 0; malformed
+ids → 70; repeated ids act; empty list is the success no-op), the
+getStarred2/getStarred pair (exact starred set in ``starred_at DESC,
+track_id`` order, Child = U2's key set + ``starred``, album/artist arrays
+empty, per-user isolation invariant 6, byte-identical legacy alias), and
+setRating (0-5 → ×20 with SPA parity through ``GET /api/tracks`` —
+invariant 28; invalid rating → 0-envelope, row untouched; unknown id → 70
+WITHOUT an insert — invariant 2). The U2 catalog suite passing UNCHANGED
+pins that unstarred Children never carry ``starred``.
 
 Pins the frozen search contract over HTTP (fact 8, D6): the single LIKE
 hit-set partitioned into artist/album/song lists that page with their own
@@ -16,6 +28,7 @@ Seeding/auth/ma_app idioms are the test_subsonic_catalog.py ones.
 """
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -489,3 +502,314 @@ async def test_search_family_touches_no_ma_and_leaves_tracks_untouched(ma_app):
     await _assert_clean(client, mock, "/rest/search")  # the pinned all-rows path too
     await _assert_clean(client, mock, "/rest/search3", query="zzz-none")
     assert await _dump(client) == before  # byte-identical rows pre/post (invariant 2)
+
+
+# =============================================================================
+# Step 2 — star/unstar, getStarred(2), setRating (schema v5, D6, invariant 28)
+# =============================================================================
+
+# invariant 16: fixed-width UTC ISO from now_utc() — the trailing Z and the
+# exact widths are the pin (a datetime-str() or tz-naive stamp fails this).
+STAR_SHAPE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
+ENVELOPE_KEYS = {"status", "version", "type", "serverVersion", "openSubsonic", "serverUrl"}
+S1 = "2026-01-01T00:00:00.000000Z"
+S2 = "2026-02-01T00:00:00.000000Z"
+S3 = "2026-03-01T00:00:00.000000Z"
+
+
+async def _starred_row(client, track_id, user_id=USER_ID):
+    rows = await client.app.state.db.query(
+        "SELECT rating, starred_at FROM user_ratings WHERE track_id = ? AND user_id = ?",
+        (track_id, user_id),
+    )
+    return rows[0] if rows else None
+
+
+async def _stamp(client, track_id, value):
+    await client.app.state.db.execute(
+        "UPDATE user_ratings SET starred_at = ? WHERE track_id = ? AND user_id = ?",
+        (value, track_id, USER_ID),
+    )
+
+
+async def _raw_rating(client, track_id, user_id=USER_ID):
+    return await client.app.state.db.scalar(
+        "SELECT rating FROM user_ratings WHERE track_id = ? AND user_id = ?", (track_id, user_id)
+    )
+
+
+async def _spa_rating(client, track_id):
+    # The invariant-28 parity surface: the SPA route's COALESCE-joined 0-100
+    # rating, header convention mirrored from test_tracks_api.py.
+    listed = client.get("/api/tracks", headers={"X-Remote-User-Id": USER_ID}).json()
+    (item,) = [i for i in listed["items"] if i["id"] == track_id]
+    return item["rating"]
+
+
+# --- star / unstar ---------------------------------------------------------------
+
+
+async def test_star_stamps_utc_iso_and_needs_no_prior_rating_row(client):
+    row = await _track(client, "local", "s1", "Star Song", artist="Ann", album="Alpha")
+    body = await _ok(client, "/rest/star", id=song_id(row["id"]))
+    assert set(body) == ENVELOPE_KEYS  # ok(request, {}): no extra payload keys
+    stored = await _starred_row(client, row["id"])
+    assert stored is not None and STAR_SHAPE.match(stored["starred_at"]), stored
+    assert stored["rating"] == 0  # fresh (track, user): rating arrives as the 0 default
+
+
+async def test_unstar_clears_starred_at_and_keeps_the_row(client):
+    row = await _track(client, "local", "s2", "Unstar Song", artist="Ann", album="Alpha")
+    await _ok(client, "/rest/star", id=song_id(row["id"]))
+    await _ok(client, "/rest/unstar", id=song_id(row["id"]))
+    stored = await _starred_row(client, row["id"])
+    assert stored is not None and stored["starred_at"] is None
+
+
+async def test_star_and_unstar_never_touch_rating(client):
+    """star != rating (human Q3): the ON CONFLICT clause is starred_at-only,
+    so a seeded 80 survives both a star and an unstar verbatim."""
+    row = await _track(client, "local", "s3", "Rated Star", artist="Ann", album="Alpha")
+    await _rate(client, row["id"], 80)
+    await _ok(client, "/rest/star", id=song_id(row["id"]))
+    stored = await _starred_row(client, row["id"])
+    assert stored["rating"] == 80 and STAR_SHAPE.match(stored["starred_at"])
+    await _ok(client, "/rest/unstar", id=song_id(row["id"]))
+    assert (await _starred_row(client, row["id"]))["rating"] == 80
+
+
+async def test_star_mixed_valid_invalid_list_writes_nothing(client):
+    """All-or-nothing (pinned): existence is checked for EVERY id before the
+    first write, so the valid row is NOT starred when the list also holds a
+    missing track."""
+    good = await _track(client, "local", "s4", "Good Song", artist="Ann", album="Alpha")
+    body = await _fail(client, "/rest/star", 70, id=[song_id(good["id"]), "tr-999999"])
+    assert body["error"]["message"] == "Wrong ID sent from the client"
+    assert await _starred_row(client, good["id"]) is None
+
+
+@pytest.mark.parametrize("bad", ["tr-x", "7", "ca-tr-1", "tr-"])
+async def test_star_malformed_song_id_70(client, bad):
+    await _track(client, "local", "s5", "Ok Song", artist="Ann", album="Alpha")
+    await _fail(client, "/rest/star", 70, id=bad)
+
+
+@pytest.mark.parametrize("album_artist", ["al-mb-a", "ar-mb-a"])
+async def test_star_album_artist_id_in_id_gets_the_error_0_refusal(client, album_artist):
+    # Frozen spec line 40: "album/artist ids -> error 0", wherever the id
+    # arrives — an al-/ar-shaped id is an album/artist id, not a malformed
+    # song id; answering 70 would deny the caller the real reason (star is
+    # song-only). ca-/garbage stay the 70 above.
+    await _track(client, "local", "s5b", "Ok Song", artist="Ann", album="Alpha")
+    body = await _fail(client, "/rest/star", 0, id=album_artist)
+    assert body["error"]["message"] == "starring albums and artists is not supported"
+
+
+@pytest.mark.parametrize("param", ["albumId", "artistId"])
+async def test_star_album_or_artist_id_rejected_0(client, param):
+    row = await _track(client, "local", "s6", "Album Star", artist="Ann", album="Alpha")
+    body = await _fail(client, "/rest/star", 0, **{param: "x"})
+    assert body["error"]["message"] == "starring albums and artists is not supported"
+    assert await _starred_row(client, row["id"]) is None  # refused before any write
+
+
+async def test_star_repeated_ids_star_all(client):
+    a = await _track(client, "local", "s7", "Rep One", artist="Ann", album="A")
+    b = await _track(client, "local", "s8", "Rep Two", artist="Bob", album="B")
+    await _ok(client, "/rest/star", id=[song_id(a["id"]), song_id(b["id"])])
+    for track in (a, b):
+        stored = await _starred_row(client, track["id"])
+        assert stored is not None and STAR_SHAPE.match(stored["starred_at"])
+
+
+@pytest.mark.parametrize("path", ["/rest/star", "/rest/unstar"])
+async def test_star_without_any_id_is_success_noop(client, path):
+    await _track(client, "local", "s9", "No Ids", artist="Ann", album="A")
+    body = await _ok(client, path)
+    assert set(body) == ENVELOPE_KEYS
+    assert await client.app.state.db.query("SELECT * FROM user_ratings") == []
+
+
+# --- getStarred2 / getStarred ------------------------------------------------------
+
+
+async def _seed_three(client):
+    """Three songs starred through the API, stamps rewritten to distinct
+    fixed-width values (raw UPDATE): S3 > S2 > S1."""
+    a = await _track(client, "local", "q1", "Que One", artist="Ann", album="Alpha")
+    b = await _track(client, "local", "q2", "Que Two", artist="Bob", album="Beta")
+    c = await _track(client, "local", "q3", "Que Three", artist="Cy", album="Gamma")
+    for track, stamp in ((a, S1), (b, S2), (c, S3)):
+        await _ok(client, "/rest/star", id=song_id(track["id"]))
+        await _stamp(client, track["id"], stamp)
+    return a, b, c
+
+
+async def test_getstarred2_exact_starred_set_in_sql_order(client):
+    a, b, c = await _seed_three(client)
+    plain = await _track(client, "local", "q4", "Que Four", artist="Di", album="Delta")
+    result = (await _ok(client, "/rest/getStarred2"))["starred2"]
+    assert list(result) == ["song", "album", "artist"]
+    assert result["album"] == [] and result["artist"] == []  # D6: only songs star
+    assert [s["id"] for s in result["song"]] == [
+        song_id(c["id"]),
+        song_id(b["id"]),
+        song_id(a["id"]),
+    ]  # starred_at DESC, track_id (the SQL's order)
+    assert song_id(plain["id"]) not in {s["id"] for s in result["song"]}
+    stamps = {song_id(t["id"]): stamp for t, stamp in ((a, S1), (b, S2), (c, S3))}
+    for song in result["song"]:
+        assert song["starred"] == stamps[song["id"]]  # the stored stamp, verbatim
+    await _stamp(client, b["id"], S3)  # tie on the stamp -> track_id ASC breaks it
+    result = (await _ok(client, "/rest/getStarred2"))["starred2"]
+    assert [s["id"] for s in result["song"]] == [
+        song_id(b["id"]),
+        song_id(c["id"]),
+        song_id(a["id"]),
+    ]
+
+
+async def test_getstarred2_child_is_u2_key_set_plus_starred(client):
+    row = await _rich_track(client)
+    await _rate(client, row["id"], 100)
+    await _ok(client, "/rest/star", id=song_id(row["id"]))
+    (child,) = (await _ok(client, "/rest/getStarred2"))["starred2"]["song"]
+    assert set(child) == CHILD_RICH_KEYS | {"starred"}  # U2's set, one key added
+    assert child["userRating"] == 5  # the rating join still applies
+    assert child["starred"] == (await _starred_row(client, row["id"]))["starred_at"]
+
+
+async def test_getstarred_is_byte_identical_legacy_alias(client):
+    await _seed_three(client)
+    two = (await _ok(client, "/rest/getStarred2"))["starred2"]
+    one = (await _ok(client, "/rest/getStarred"))["starred"]
+    assert two["song"]  # teeth: the alias test has content to be identical over
+    assert json.dumps(one) == json.dumps(two)  # identical modulo the wrapper key
+
+
+async def test_getstarred2_is_per_user_isolated(client):
+    """invariant 6: the credential's own user_ratings rows only — a foreign
+    user's starred row must not surface."""
+    mine = await _track(client, "local", "q5", "Mine", artist="Ann", album="Alpha")
+    theirs = await _track(client, "local", "q6", "Theirs", artist="Bob", album="Beta")
+    await _ok(client, "/rest/star", id=song_id(mine["id"]))
+    await client.app.state.db.execute(
+        "INSERT INTO user_ratings (track_id, user_id, rating, starred_at) VALUES (?, 'bob', 0, ?)",
+        (theirs["id"], S2),
+    )
+    result = (await _ok(client, "/rest/getStarred2"))["starred2"]
+    assert [s["id"] for s in result["song"]] == [song_id(mine["id"])]
+
+
+# --- setRating ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stars", "stored"),
+    [("5", 100), ("0", 0), ("3", 60)],
+)
+async def test_setrating_times20_spa_parity(client, stars, stored):
+    """invariant 28: the Subsonic 0-5 star and the SPA 0-100 rating are the
+    SAME user_ratings row — asserted via GET /api/tracks (the COALESCE join)
+    AND the raw column."""
+    row = await _track(client, "local", "r1", "Parity Song", artist="Ann", album="Alpha")
+    await _ok(client, "/rest/setRating", id=song_id(row["id"]), rating=stars)
+    assert await _raw_rating(client, row["id"]) == stored
+    assert await _spa_rating(client, row["id"]) == stored
+
+
+@pytest.mark.parametrize("value", ["6", "-1", "abc", "3.5", "1_0", "+5", "٣"])
+async def test_setrating_invalid_rating_0_row_untouched(client, value):
+    """rating=6 / rating=abc are the pinned 0-envelope cases (never a crash,
+    never a write); the seeded 40 survives every invalid value."""
+    row = await _track(client, "local", "r2", "Keep Rating", artist="Ann", album="Alpha")
+    await _rate(client, row["id"], 40)
+    await _fail(client, "/rest/setRating", 0, id=song_id(row["id"]), rating=value)
+    assert await _raw_rating(client, row["id"]) == 40
+
+
+@pytest.mark.parametrize("bad_id", ["al-mb-x", "ar-mb-x"])
+async def test_setrating_album_artist_id_rejected_0(client, bad_id):
+    row = await _track(client, "local", "r3", "Album Rating", artist="Ann", album="Alpha")
+    body = await _fail(client, "/rest/setRating", 0, id=bad_id, rating="3")
+    assert body["error"]["message"] == "rating albums and artists is not supported"
+    assert await _raw_rating(client, row["id"]) is None
+
+
+@pytest.mark.parametrize("bad_id", ["ca-al-mb-x", "ca-tr-1", "tr-x", "7"])
+async def test_setrating_foreign_or_malformed_id_70(client, bad_id):
+    # A ca- id names cover art, not an album/artist — it is a wrong id
+    # (70), not the error-0 "album/artist not supported" refusal.
+    await _track(client, "local", "r3b", "Rating Target", artist="Ann", album="Alpha")
+    await _fail(client, "/rest/setRating", 70, id=bad_id, rating="3")
+
+
+async def test_setrating_unknown_track_70_without_insert(client):
+    """invariant 2: the 70 comes from _require_track BEFORE any write — the
+    foreign id does not insert a user_ratings (or tracks) row."""
+    await _track(client, "local", "r4", "Base Song", artist="Ann", album="Alpha")
+    await _fail(client, "/rest/setRating", 70, id="tr-999999", rating="3")
+    rows = await client.app.state.db.query("SELECT * FROM user_ratings WHERE track_id = 999999")
+    assert rows == []
+
+
+async def test_setrating_rerate_replaces_single_row(client):
+    row = await _track(client, "local", "r5", "Rerated", artist="Ann", album="Alpha")
+    await _ok(client, "/rest/setRating", id=song_id(row["id"]), rating="5")
+    await _ok(client, "/rest/setRating", id=song_id(row["id"]), rating="2")
+    assert await _raw_rating(client, row["id"]) == 40  # upsert replaces, no dupe
+    rows = await client.app.state.db.query(
+        "SELECT COUNT(*) AS n FROM user_ratings WHERE track_id = ? AND user_id = ?",
+        (row["id"], USER_ID),
+    )
+    assert rows[0]["n"] == 1
+
+
+async def test_star_and_rate_orthogonal_in_both_orders(client):
+    """star != rating (human Q3), both directions: the stamps and the
+    ratings survive each other's upsert."""
+    a = await _track(client, "local", "r6", "Star First", artist="Ann", album="A")
+    b = await _track(client, "local", "r7", "Rate First", artist="Bob", album="B")
+    await _ok(client, "/rest/star", id=song_id(a["id"]))
+    stamp_a = (await _starred_row(client, a["id"]))["starred_at"]
+    await _ok(client, "/rest/setRating", id=song_id(a["id"]), rating="5")
+    stored = await _starred_row(client, a["id"])
+    assert stored["starred_at"] == stamp_a and stored["rating"] == 100
+    await _ok(client, "/rest/setRating", id=song_id(b["id"]), rating="3")
+    await _ok(client, "/rest/star", id=song_id(b["id"]))
+    stored = await _starred_row(client, b["id"])
+    assert stored["rating"] == 60 and STAR_SHAPE.match(stored["starred_at"])
+    await _ok(client, "/rest/unstar", id=song_id(a["id"]))  # unstar keeps rating
+    stored = await _starred_row(client, a["id"])
+    assert stored["starred_at"] is None and stored["rating"] == 100
+
+
+# --- handler-owned auth gate: 40 (Step 2 methods) -----------------------------------
+
+
+@pytest.mark.parametrize("method", ["star", "unstar", "getStarred", "getStarred2", "setRating"])
+async def test_annotation_step2_unauthenticated_40(client, method):
+    """u/v/c valid, NO credential: 40 before any param check. The requests
+    carry id/rating (otherwise-valid params), so 40 is only producible by
+    the gate; _fail's ok-ping control pins the route itself works."""
+    await _track(client, "local", "g1", "Gated", artist="Ann", album="A")
+    await _fail(client, f"/rest/{method}", 40, p=None, id="tr-1", rating="3")
+    await _fail(client, f"/rest/{method}", 40, p="wrong-password", id="tr-1", rating="3")
+
+
+# --- zero MA (NFR-1) + read-only tracks (invariant 2), Step 2 ------------------------
+
+
+async def test_annotation_step2_touches_no_ma_and_leaves_tracks_untouched(ma_app):
+    client, mock = ma_app
+    row = await _track(client, "local", "m1", "Quiet Song", artist="Ann", album="A")
+    before = await _dump(client)
+    await _assert_clean(client, mock, "/rest/star", id=song_id(row["id"]))
+    await _assert_clean(client, mock, "/rest/getStarred2")
+    await _assert_clean(client, mock, "/rest/getStarred")
+    await _assert_clean(client, mock, "/rest/unstar", id=song_id(row["id"]))
+    await _assert_clean(client, mock, "/rest/setRating", id=song_id(row["id"]), rating="4")
+    failure = client.get("/rest/setRating", params=_query(id="tr-999999", rating="3"))
+    assert failure.json()["subsonic-response"]["error"]["code"] == 70  # no insert
+    assert mock.requests == []  # every step-2 path, incl. the 70, is MA-silent
+    assert await _dump(client) == before  # byte-identical rows pre/post

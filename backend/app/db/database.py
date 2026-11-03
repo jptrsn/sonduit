@@ -87,9 +87,13 @@ class Database:
         Then each MIGRATIONS (version, statements) tuple whose schema_version
         row is absent is applied exactly once, its DDL and version-row INSERT
         in one transaction so a half-applied version is never recorded
-        (invariant 17). The trailing bookkeeping is the pre-MIGRATIONS
-        behaviour fresh v1-v3 files relied on: it records the current
-        SCHEMA_VERSION row when nothing above inserted it.
+        (invariant 17). A _GuardedColumn statement consults
+        ``PRAGMA table_info(<table>)`` inside the runner and skips its ALTER
+        when the column already exists (v5's ADD COLUMN is replay-unsafe as
+        plain SQL); plain statements execute verbatim. The trailing
+        bookkeeping is the pre-MIGRATIONS behaviour fresh v1-v3 files relied
+        on: it records the current SCHEMA_VERSION row when nothing above
+        inserted it.
         """
         for statement in schema.STATEMENTS:
             await self.execute(statement)
@@ -100,7 +104,13 @@ class Database:
             if applied is None:
                 async with self.transaction():
                     for statement in statements:
-                        await self.execute(statement)
+                        if isinstance(statement, schema._GuardedColumn):
+                            columns = await self.query(f"PRAGMA table_info({statement.table})")
+                            if statement.column in {row["name"] for row in columns}:
+                                continue
+                            await self.execute(statement.sql)
+                        else:
+                            await self.execute(statement)
                     await self.execute(
                         "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
                         (version, now_utc()),

@@ -1,6 +1,18 @@
-"""Subsonic search family (subsonic-api unit-03, Step 1).
+"""Subsonic search + star/rating family (subsonic-api unit-03, Steps 1-2).
 
-Three read-only endpoints over the ``tracks`` read model (invariants 2/4):
+Step 2 adds the annotation pair over the same read model plus
+``user_ratings``: ``star``/``unstar`` (song ids only — any albumId/artistId
+value is the error-0 refusal, D6; the id list is all-or-nothing: every id
+parses and every track exists before the first write), the
+``getStarred2``/``getStarred`` pair (exactly the credential's starred rows
+in ``starred_tracks``' ``starred_at DESC, track_id`` order, Children
+carrying their ``starred`` stamp), and ``setRating`` (0-5 stars ->
+``rating * 20`` through the SPA-parity repository primitive, invariant 28;
+non-int/out-of-range -> error 0 with the row untouched, unknown id -> 70
+without an insert). Writes land only in ``user_ratings``: ``tracks`` stays
+byte-identical (invariant 2) and Music Assistant is never touched (NFR-1).
+
+Three search endpoints over the ``tracks`` read model (invariants 2/4):
 ``search3`` and its thin alias ``search2`` (identical payload under a
 different wrapper key — fact 8's documented legacy alias) partition a
 single LIKE hit-set into artist/album/song lists, each paging with its
@@ -40,17 +52,20 @@ from typing import Any
 from fastapi import Request
 from starlette.responses import Response
 
-from app.db.repositories import _like_escape
+from app.db.repositories import _like_escape, get_track_by_id, set_starred, set_user_rating
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, build_artist_groups, fetch_albums
 from app.subsonic.catalog_api import (
+    WRONG_ID,
     _album,
     _artist,
     _child,
     _int_param,
+    _starred,
     _user_ratings,
 )
-from app.subsonic.envelope import Params, ok, require
+from app.subsonic.envelope import Params, SubsonicError, ok, require
+from app.subsonic.ids import parse_song_id
 
 # Same shape as router.Handler (the import direction is router -> annotation_api,
 # so the alias is mirrored here rather than imported to avoid a cycle).
@@ -58,6 +73,11 @@ Handler = Callable[[Request, Params], Awaitable[Response]]
 
 DEFAULT_PARTITION_SIZE = 20
 ANY_COLUMNS = ("title", "artist", "album")
+STAR_UNSUPPORTED = "starring albums and artists is not supported"
+RATING_UNSUPPORTED = "rating albums and artists is not supported"
+INVALID_RATING = "Invalid rating parameter"
+MAX_STARS = 5
+NON_SONG_ID_PREFIXES = ("al-", "ar-")
 
 
 def _parse_count(value: str | None, name: str) -> int:
@@ -172,8 +192,112 @@ async def search(request, p: Params) -> Response:
     return ok(request, {"searchResult": {"artist": [], "album": [], "song": songs}})
 
 
+async def _star(request: Request, p: Params, value: bool) -> Response:
+    """star/unstar (fact 8, D6): repeated ``id`` song ids act; ANY
+    albumId/artistId value present (even one) — or any al-/ar-shaped id —
+    is the error-0 refusal (repo-level star is song-only; the spec fixes
+    the refusal for album/artist IDS). All-or-nothing (pinned): every id
+    parses through ``parse_song_id`` (other malformed/foreign -> 70) and
+    every track exists (missing -> 70) BEFORE the first write, so a
+    mid-list miss leaves nothing written; an empty id list is the pinned
+    success no-op. The response is the empty success payload — no extra
+    envelope keys."""
+    cred = await authenticate(request, request.app.state.db)
+    if p.getlist("albumId") or p.getlist("artistId"):
+        raise SubsonicError(0, STAR_UNSUPPORTED)
+    db = request.app.state.db
+    raw_ids = p.getlist("id")
+    # Frozen spec line 40: album/artist IDS are the error-0 refusal too,
+    # not the 70 for malformed ids — an al-/ar-shaped id is what the caller
+    # tried to star, and the refusal message is the honest answer.
+    if any(raw.startswith(NON_SONG_ID_PREFIXES) for raw in raw_ids):
+        raise SubsonicError(0, STAR_UNSUPPORTED)
+    track_ids = [parse_song_id(raw) for raw in raw_ids]
+    for track_id in track_ids:
+        if await get_track_by_id(db, track_id) is None:
+            raise SubsonicError(70, WRONG_ID)
+    for track_id in track_ids:
+        try:
+            await set_starred(db, track_id, cred["user_id"], value)
+        except LookupError as exc:  # deleted between the check and the write
+            raise SubsonicError(70, WRONG_ID) from exc
+    return ok(request, {})
+
+
+async def star(request, p: Params) -> Response:
+    return await _star(request, p, True)
+
+
+async def unstar(request, p: Params) -> Response:
+    return await _star(request, p, False)
+
+
+async def _starred_songs(request: Request, cred: dict, envelope_key: str) -> Response:
+    """The getStarred2/getStarred engine (fact 8): exactly the credential's
+    starred rows — per-user isolation, invariant 6 — in ``starred_tracks``'
+    SQL order (``starred_at DESC, track_id``), each Child carrying its
+    ``starred`` stamp; the album/artist arrays are empty (D6: nothing else
+    can be starred)."""
+    ratings = await _user_ratings(request, cred)
+    starred = await _starred(request, cred)
+    albums = await fetch_albums(request.app.state.db)
+    by_track = {row["id"]: (row, album) for album in albums for row in album.tracks}
+    songs = []
+    for track_id in starred:  # dict insertion order = the SQL's order
+        entry = by_track.get(track_id)
+        if entry is not None:
+            row, album = entry
+            songs.append(_child(row, album, ratings, starred))
+    return ok(request, {envelope_key: {"song": songs, "album": [], "artist": []}})
+
+
+async def get_starred2(request, p: Params) -> Response:
+    cred = await authenticate(request, request.app.state.db)
+    return await _starred_songs(request, cred, "starred2")
+
+
+async def get_starred(request, p: Params) -> Response:
+    cred = await authenticate(request, request.app.state.db)
+    return await _starred_songs(request, cred, "starred")
+
+
+def _parse_rating(value: str) -> int:
+    """setRating's ``rating`` (fact 8): ASCII-decimal int through U2's
+    ``_int_param`` strictness, 0-5 inclusive. Non-int, signed, or
+    out-of-range is the error-0 refusal — never a ValueError crash (the
+    pins: rating=abc and rating=6 answer the 0-envelope with the row
+    untouched)."""
+    try:
+        rating = _int_param(value, "rating")
+    except SubsonicError:
+        raise SubsonicError(0, INVALID_RATING) from None
+    if not 0 <= rating <= MAX_STARS:
+        raise SubsonicError(0, INVALID_RATING)
+    return rating
+
+
+async def set_rating(request, p: Params) -> Response:
+    cred = await authenticate(request, request.app.state.db)
+    require(p, "id", "rating")
+    value = p.get("id")
+    if value.startswith(NON_SONG_ID_PREFIXES):
+        raise SubsonicError(0, RATING_UNSUPPORTED)
+    track_id = parse_song_id(value)  # any other non-tr shape -> 70
+    rating = _parse_rating(p.get("rating"))
+    try:
+        await set_user_rating(request.app.state.db, track_id, cred["user_id"], rating * 20)
+    except LookupError as exc:  # _require_track: unknown id -> 70, no insert
+        raise SubsonicError(70, WRONG_ID) from exc
+    return ok(request, {})
+
+
 HANDLERS: dict[str, Handler] = {
     "search": search,
     "search2": search2,
     "search3": search3,
+    "star": star,
+    "unstar": unstar,
+    "getStarred": get_starred,
+    "getStarred2": get_starred2,
+    "setRating": set_rating,
 }

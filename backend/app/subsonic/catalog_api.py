@@ -14,7 +14,9 @@ credential's own ``user_ratings`` rows — Music Assistant is never touched
 (invariant 6's owner-join ruling). Columnless Subsonic fields (track, year,
 genre, size, suffix, bitRate, discNumber, position) are absent, never
 fabricated (D5); NULL-able optionals (``duration``, ``played``) are omitted
-when NULL; ``starred`` is U3's and omitted entirely here.
+when NULL; ``starred`` (U3-C7) appears only on Children built with the
+credential's starred map loaded (``_starred`` — the getStarred family), and
+is the stored ``starred_at`` stamp then.
 
 Every handler begins with its own ``authenticate`` gate (A2/D3) and reads
 the DB through ``request.app.state.db``. ``SubsonicError`` propagates
@@ -31,6 +33,7 @@ from datetime import UTC, datetime
 from fastapi import Request
 from starlette.responses import Response
 
+from app.db.repositories import starred_tracks
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, ArtistGroup, fetch_albums, fetch_artists
 from app.subsonic.envelope import Params, SubsonicError, ok, require
@@ -80,14 +83,32 @@ async def _user_ratings(request: Request, cred: dict) -> dict[int, int]:
     return {row["track_id"]: row["rating"] for row in rows if row["rating"]}
 
 
-def _child(row: dict, album: AlbumGroup, ratings: dict[int, int]) -> dict:
+async def _starred(request: Request, cred: dict) -> dict[int, str]:
+    """The credential's starred tracks: ``track_id -> starred_at`` stamp,
+    in ``starred_tracks``' order (``starred_at DESC, track_id``) — dict
+    insertion order carries it to getStarred2's song list (U3-C7). Absence
+    means unstarred; callers that pass nothing leave Child key-identical
+    to U2 (the U2 key-set pins hold)."""
+    rows = await starred_tracks(request.app.state.db, cred["user_id"])
+    return {row["track_id"]: row["starred_at"] for row in rows}
+
+
+def _child(
+    row: dict,
+    album: AlbumGroup,
+    ratings: dict[int, int],
+    starred: dict[int, str] | None = None,
+) -> dict:
     """One Child per the frozen fact-6 shape, from its raw row.
 
     ``album``/``artist`` are the row's own stored values (``None`` renders
     as ``""`` — the key is required); ``albumId``/``artistId`` are the
     group's, so they resolve back through the artist/album views;
     ``playCount`` is always present (COALESCE 0); ``coverArt`` appears iff
-    the row itself carries ``artwork_url``.
+    the row itself carries ``artwork_url``; ``starred`` (U3) appears iff the
+    caller passed a starred map containing the row — its value is the
+    stored ``starred_at`` stamp (callers without per-user star state leave
+    the key absent, keeping U2's exact key sets).
     """
     child: dict = {
         "id": song_id(row["id"]),
@@ -113,6 +134,8 @@ def _child(row: dict, album: AlbumGroup, ratings: dict[int, int]) -> dict:
         child["userRating"] = _stars(ratings[row["id"]])
     if row["last_played"] is not None:
         child["played"] = row["last_played"]
+    if starred is not None and row["id"] in starred:
+        child["starred"] = starred[row["id"]]
     return child
 
 

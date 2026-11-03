@@ -125,6 +125,40 @@ async def set_user_rating(db: Database, track_id: int, user_id: str, rating: int
         )
 
 
+async def set_starred(db: Database, track_id: int, user_id: str, starred: bool) -> None:
+    """Stamp or clear the user's ``starred_at`` (subsonic-api unit 03, D6:
+    song-level only; the track must exist, else ``LookupError``).
+
+    Star is NOT rating (human Q3): the ON CONFLICT clause updates
+    ``starred_at`` alone and never mentions ``rating``, so starring a rated
+    track cannot clobber its rating; a fresh (track, user) row needs no
+    prior rating row (rating arrives as the 0 default, the invariant-28
+    "unrated" value). The stamp is ``now_utc()`` (invariant 16).
+    """
+    await _require_track(db, track_id)
+    async with db.transaction():
+        await db.execute(
+            "INSERT INTO user_ratings (track_id, user_id, rating, starred_at)"
+            " VALUES (?, ?, 0, ?)"
+            " ON CONFLICT (track_id, user_id) DO UPDATE SET starred_at = excluded.starred_at",
+            (track_id, user_id, now_utc() if starred else None),
+        )
+
+
+async def starred_tracks(db: Database, user_id: str) -> list[dict]:
+    """The user's starred (track_id, starred_at) rows, newest stamp first —
+    the getStarred2/getStarred order (spec: ``starred_at DESC, id``).
+    Fixed-width ISO stamps (invariant 16) make the lexicographic DESC a
+    chronological DESC; ``track_id`` breaks stamp ties. Read-only
+    (invariant 2)."""
+    return await db.query(
+        "SELECT track_id, starred_at FROM user_ratings"
+        " WHERE user_id = ? AND starred_at IS NOT NULL"
+        " ORDER BY starred_at DESC, track_id",
+        (user_id,),
+    )
+
+
 async def get_user_rating(db: Database, track_id: int, user_id: str) -> int | None:
     """The user's rating for a track, or None when unrated."""
     value = await db.scalar(
@@ -212,6 +246,8 @@ __all__ = [
     "get_track_by_id",
     "get_user_rating",
     "list_tracks",
+    "set_starred",
     "set_user_rating",
+    "starred_tracks",
     "update_playback_stats",
 ]
