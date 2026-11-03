@@ -26,7 +26,13 @@ valid dict of test_playlist_repos.py (plus a sort).
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db.playlists import create_playlist, get_playlist
+from app.db.playlists import (
+    PlaylistKindError,
+    create_playlist,
+    get_items,
+    get_playlist,
+    remove_item,
+)
 from app.db.repositories import get_or_insert_track, set_starred, set_user_rating
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.main import create_app
@@ -398,3 +404,393 @@ async def test_playlist_routes_touch_no_ma_and_leave_tracks_untouched(ma_app):
     body = await _assert_clean(client, mock, "/rest/getPlaylist", id="1")
     assert body["playlist"]["songCount"] == 1  # the route really served the seeded row
     assert await _dump(client) == before  # byte-identical rows pre/post
+
+
+# ======================= Step 2: the write trio (U4-P3/P4/P5) =========================
+
+
+def _query_list(extra):
+    """Auth pairs PLUS a list of (key, value) tuples — the only way requests
+    sends REPEATED params (songId*/songIndexToRemove*)."""
+    base = {"v": "1.16.1", "c": "test", "u": USERNAME, "p": PASSWORD}
+    return [(k, v) for k, v in base.items()] + extra
+
+
+async def _ok_multi(client, path, extra):
+    await _seed(client)
+    response = client.get(path, params=_query_list(extra))
+    assert response.status_code == 200, response.status_code
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "ok", body
+    return body
+
+
+async def _fail_multi(client, path, code, extra):
+    await _seed(client)
+    control = client.get("/rest/ping", params=_query())
+    assert control.json()["subsonic-response"]["status"] == "ok"  # two-claim control
+    response = client.get(path, params=_query_list(extra))
+    assert response.status_code == 200
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "failed"
+    assert body["error"]["code"] == code, body["error"]
+    return body
+
+
+async def _playlist_count(client):
+    return int(await client.app.state.db.scalar("SELECT COUNT(*) FROM playlists") or 0)
+
+
+async def _playlist_row(client, playlist_id):
+    return await client.app.state.db.query("SELECT * FROM playlists WHERE id = ?", (playlist_id,))
+
+
+async def _member_rows(client, playlist_id):
+    return await client.app.state.db.query(
+        "SELECT * FROM playlist_items WHERE playlist_id = ? ORDER BY position", (playlist_id,)
+    )
+
+
+# --- criterion 3: create trigger (a) + invariant 3 (date_added exactly once) ---------
+
+
+async def test_create_playlist_lazy_inserts_members_and_readd_is_noop(client):
+    a = await _track(client, "local", "x-1", "Xy", duration=12)
+    b = await _track(client, "spotify", "x-2", "Why", duration=8)
+    body = await _ok_multi(
+        client,
+        "/rest/createPlaylist",
+        [("name", "Lazy"), ("songId", song_id(a["id"])), ("songId", song_id(b["id"]))],
+    )
+    playlist = body["playlist"]
+    assert set(playlist) == PLAYLIST_KEYS | {"entry"}  # 1.14 create-returns-playlist
+    assert playlist["name"] == "Lazy"
+    assert playlist["songCount"] == 2
+    assert playlist["duration"] == 20
+    assert [e["id"] for e in playlist["entry"]] == [song_id(a["id"]), song_id(b["id"])]
+    assert [e["track"] for e in playlist["entry"]] == [0, 1]
+    meta = await get_playlist(client.app.state.db, USER_ID, int(playlist["id"]))
+    items = await get_items(client.app.state.db, USER_ID, meta)
+    assert [it["id"] for it in items] == [a["id"], b["id"]]  # membership rows exist
+    tracks_before = await _dump(client)
+    added = {r["id"]: r["date_added"] for r in tracks_before}
+    assert added[a["id"]] is not None
+    # Invariant 3: re-adding an existing member (the repo no-op) reuses the
+    # lazy-inserted row unchanged — date_added never restamped, the whole
+    # tracks dump byte-equal across the re-add.
+    updated = (
+        await _ok_multi(
+            client,
+            "/rest/updatePlaylist",
+            [("playlistId", playlist["id"]), ("songIdToAdd", song_id(a["id"]))],
+        )
+    )["playlist"]
+    assert updated["songCount"] == 2
+    after = await _dump(client)
+    assert after == tracks_before
+    assert {r["id"]: r["date_added"] for r in after} == added
+
+
+# --- create validation -----------------------------------------------------------------
+
+
+async def test_create_playlist_name_and_songid_validation(client):
+    a = await _track(client, "local", "v-1", "Vee", duration=4)
+    await _fail(client, "/rest/createPlaylist", 10)  # name required
+    body = await _fail(client, "/rest/createPlaylist", 0, name="   ")  # repo ValueError
+    assert body["error"]["message"] == "name must be a non-empty string"  # verbatim
+    body = await _fail(client, "/rest/createPlaylist", 0, name="x" * 201)
+    assert body["error"]["message"] == "name must be 1-200 characters"  # verbatim
+    before = await _playlist_count(client)
+    await _fail(client, "/rest/createPlaylist", 70, name="Bad", songId="7")  # malformed
+    await _fail(client, "/rest/createPlaylist", 70, name="Ghost", songId=song_id(999_999))
+    # Validate-first pin: a MID-LIST miss (valid + unknown) creates NOTHING.
+    await _fail_multi(
+        client,
+        "/rest/createPlaylist",
+        70,
+        [("name", "Half"), ("songId", song_id(a["id"])), ("songId", song_id(999_999))],
+    )
+    assert await _playlist_count(client) == before  # no playlist, no partial state
+    # Duplicate songIds dedup first-wins (the repo's (provider, item) rule).
+    body = await _ok_multi(
+        client,
+        "/rest/createPlaylist",
+        [("name", "Dupes"), ("songId", song_id(a["id"])), ("songId", song_id(a["id"]))],
+    )
+    assert body["playlist"]["songCount"] == 1
+    assert [e["id"] for e in body["playlist"]["entry"]] == [song_id(a["id"])]
+    # Same provider_item_id under a DIFFERENT provider is a distinct row —
+    # the repo dedups by (provider, provider_item_id), never item alone.
+    twin = await _track(client, "qobuz", "v-1", "Vee Too", duration=6)
+    body = await _ok_multi(
+        client,
+        "/rest/createPlaylist",
+        [("name", "Twins"), ("songId", song_id(a["id"])), ("songId", song_id(twin["id"]))],
+    )
+    assert body["playlist"]["songCount"] == 2
+    # No songId at all -> the empty playlist (songCount 0, duration 0, []).
+    body = await _ok(client, "/rest/createPlaylist", name="Empty")
+    assert body["playlist"]["songCount"] == 0
+    assert body["playlist"]["duration"] == 0
+    assert body["playlist"]["entry"] == []
+
+
+# --- criterion 4: removals resolve against the ORIGINAL positions ---------------------
+
+
+async def _seed_order(client):
+    a = await _track(client, "local", "uo-a", "Ay", duration=10)
+    b = await _track(client, "local", "uo-b", "Bee", duration=20)
+    c = await _track(client, "local", "uo-c", "Cee", duration=30)
+    d = await _track(client, "local", "uo-d", "Dee", duration=40)
+    meta = await _create(client, "Order", items=[_item(a), _item(b), _item(c)])
+    return meta, (a, b, c, d)
+
+
+async def test_update_playlist_removals_hit_original_positions_then_add(client):
+    meta, (a, b, c, d) = await _seed_order(client)
+    tracks_before = await _dump(client)  # D is pre-indexed: membership-only moves
+    body = await _ok_multi(
+        client,
+        "/rest/updatePlaylist",
+        [
+            ("playlistId", str(meta["id"])),
+            ("songIndexToRemove", "1"),
+            ("songIndexToRemove", "0"),
+            ("songIdToAdd", song_id(d["id"])),
+        ],
+    )
+    playlist = body["playlist"]
+    # The spec criterion: 1&0 remove ORIGINAL positions 1 and 0 (Bee, Ay) —
+    # an ascending live-index implementation would remove Ay, then Cee from
+    # the shifted [Bee, Cee], answering [Bee, Dee] instead.
+    assert [e["title"] for e in playlist["entry"]] == ["Cee", "Dee"]
+    assert [e["id"] for e in playlist["entry"]] == [song_id(c["id"]), song_id(d["id"])]
+    assert [e["track"] for e in playlist["entry"]] == [0, 1]  # dense after removals+add
+    assert playlist["songCount"] == 2
+    assert playlist["duration"] == 70
+    items = await _items(client, meta["id"])
+    assert [it["id"] for it in items] == [c["id"], d["id"]]
+    assert [it["position"] for it in items] == [0, 1]
+    # Response entries == post-state (the getPlaylist byte-equal shared builder).
+    detail = (await _ok(client, "/rest/getPlaylist", id=str(meta["id"])))["playlist"]
+    assert detail == playlist
+    assert await _dump(client) == tracks_before  # invariant 2: membership-only writes
+
+
+async def _items(client, playlist_id):
+    meta = await get_playlist(client.app.state.db, USER_ID, playlist_id)
+    assert meta is not None
+    return await get_items(client.app.state.db, USER_ID, meta)
+
+
+# --- update errors ---------------------------------------------------------------------
+
+
+async def test_update_playlist_index_errors_are_70_validate_first(client):
+    meta, (_a, _b, _c, _d) = await _seed_order(client)
+    members = await _member_rows(client, meta["id"])
+    row = await _playlist_row(client, meta["id"])
+    await _fail(
+        client, "/rest/updatePlaylist", 70, playlistId=str(meta["id"]), songIndexToRemove="5"
+    )
+    await _fail(
+        client, "/rest/updatePlaylist", 70, playlistId=str(meta["id"]), songIndexToRemove="-1"
+    )
+    await _fail(
+        client, "/rest/updatePlaylist", 70, playlistId=str(meta["id"]), songIndexToRemove="abc"
+    )
+    await _fail(
+        client, "/rest/updatePlaylist", 70, playlistId=str(meta["id"]), songIndexToRemove="١٢"
+    )
+    # Mid-list mix [valid, out-of-range]: ALL indices resolve before the
+    # first remove_item — the valid member (Bee) is still there.
+    await _fail_multi(
+        client,
+        "/rest/updatePlaylist",
+        70,
+        [("playlistId", str(meta["id"])), ("songIndexToRemove", "1"), ("songIndexToRemove", "999")],
+    )
+    assert await _member_rows(client, meta["id"]) == members
+    assert await _playlist_row(client, meta["id"]) == row  # no repo call touched it
+    # Unknown songIdToAdd mix: 70 BEFORE any add — the valid id is not added.
+    d = await _track(client, "local", "uo-e", "Eee", duration=5)
+    await _fail_multi(
+        client,
+        "/rest/updatePlaylist",
+        70,
+        [
+            ("playlistId", str(meta["id"])),
+            ("songIdToAdd", song_id(d["id"])),
+            ("songIdToAdd", song_id(999_999)),
+        ],
+    )
+    assert await _member_rows(client, meta["id"]) == members
+    assert await _playlist_row(client, meta["id"]) == row
+
+
+async def test_update_playlist_missing_and_foreign_are_byte_equal_70(client):
+    mine, _ = await _seed_order(client)
+    foreign = await _create(client, "Foreign", user_id="bob")
+    await _seed(client)
+    control = client.get("/rest/updatePlaylist", params=_query(playlistId=str(mine["id"])))
+    assert control.json()["subsonic-response"]["status"] == "ok"  # two-claim control
+    unknown = client.get("/rest/updatePlaylist", params=_query(playlistId="999999"))
+    foreign_response = client.get(
+        "/rest/updatePlaylist", params=_query(playlistId=str(foreign["id"]))
+    )
+    unknown_body = unknown.json()["subsonic-response"]
+    foreign_body = foreign_response.json()["subsonic-response"]
+    assert unknown_body["status"] == foreign_body["status"] == "failed"
+    assert unknown_body["error"]["code"] == foreign_body["error"]["code"] == 70
+    assert unknown_body == foreign_body  # no existence leak (D6)
+
+
+async def test_update_playlist_smart_refused_up_front_with_state_untouched(client):
+    x = await _track(client, "local", "us-1", "Ex", duration=5)
+    await set_user_rating(client.app.state.db, x["id"], USER_ID, 80)
+    meta = await _create(client, "Smart", is_smart=True, rules=SMART_RULES)
+    row = await _playlist_row(client, meta["id"])
+    body = await _fail_multi(
+        client,
+        "/rest/updatePlaylist",
+        0,
+        [
+            ("playlistId", str(meta["id"])),
+            ("name", "Renamed"),
+            ("comment", "c"),
+            ("public", "true"),
+            ("songIdToAdd", song_id(x["id"])),
+            ("songIndexToRemove", "0"),
+        ],
+    )
+    assert "smart_playlist_readonly" in body["error"]["message"]  # error_type carried
+    # The upfront refusal ran before ANY repo mutation: name and updated_at
+    # (and every other column) byte-identical; no membership rows exist or
+    # appeared (a smart membership is a computed view).
+    assert await _playlist_row(client, meta["id"]) == row
+    assert await _member_rows(client, meta["id"]) == []
+    # The spec-demanded repo assertion: remove_item on smart raises
+    # PlaylistKindError carrying the error_type the call site maps to 0.
+    with pytest.raises(PlaylistKindError) as excinfo:
+        await remove_item(client.app.state.db, USER_ID, meta["id"], x["id"])
+    assert excinfo.value.error_type == "smart_playlist_readonly"
+
+
+async def test_update_playlist_rename_and_invalid_name(client):
+    meta, (_a, _b, _c, d) = await _seed_order(client)
+    body = await _ok(client, "/rest/updatePlaylist", playlistId=str(meta["id"]), name="Renamed")
+    assert body["playlist"]["name"] == "Renamed"
+    rows = await _playlist_row(client, meta["id"])
+    assert rows[0]["name"] == "Renamed"
+    # Invalid name ABORTS FIRST (rename is the first mutation): 0 verbatim,
+    # and the combined songIdToAdd is absent afterwards.
+    members = await _member_rows(client, meta["id"])
+    body = await _fail(
+        client,
+        "/rest/updatePlaylist",
+        0,
+        playlistId=str(meta["id"]),
+        name="   ",
+        songIdToAdd=song_id(d["id"]),
+    )
+    assert body["error"]["message"] == "name must be a non-empty string"  # verbatim
+    assert await _member_rows(client, meta["id"]) == members
+    rows = await _playlist_row(client, meta["id"])
+    assert rows[0]["name"] == "Renamed"  # the failed request changed nothing else
+
+
+# --- criterion 7: comment/public are accepted-IGNORED (no repo call) -------------------
+
+
+async def test_update_playlist_comment_and_public_are_no_ops(client):
+    meta, (_a, _b, _c, _d) = await _seed_order(client)
+    row = await _playlist_row(client, meta["id"])
+    members = await _member_rows(client, meta["id"])
+    body = await _ok(
+        client, "/rest/updatePlaylist", playlistId=str(meta["id"]), comment="x", public="true"
+    )
+    assert body["playlist"]["comment"] == ""  # the fact-6 payload is untouched too
+    assert body["playlist"]["public"] is False
+    # NO repo call touched the row: byte-identical ALL columns, updated_at
+    # included (a mutation would have re-stamped it).
+    assert await _playlist_row(client, meta["id"]) == row
+    assert await _member_rows(client, meta["id"]) == members
+
+
+# --- criterion 6: delete cascades memberships, tracks survive --------------------------
+
+
+async def test_delete_playlist_empty_success_cascade_and_no_existence_leak(client):
+    a = await _track(client, "local", "dp-a", "Keep", duration=8)
+    b = await _track(client, "local", "dp-b", "Also Keep", duration=9)
+    meta = await _create(client, "Doomed", items=[_item(a), _item(b)])
+    foreign = await _create(client, "Foreign", user_id="bob")
+    tracks_before = await _dump(client)
+    await _seed(client)
+    control = client.get("/rest/ping", params=_query())
+    assert control.json()["subsonic-response"]["status"] == "ok"  # two-claim control
+    response = client.get("/rest/deletePlaylist", params=_query(playlistId=str(meta["id"])))
+    assert response.status_code == 200
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "ok"
+    # Exact envelope key set: the empty success carries no payload keys.
+    assert set(body) == {"status", "version", "type", "serverVersion", "openSubsonic", "serverUrl"}
+    assert await get_playlist(client.app.state.db, USER_ID, meta["id"]) is None
+    assert await _member_rows(client, meta["id"]) == []  # memberships cascade with the row
+    assert await _dump(client) == tracks_before  # tracks rows SURVIVE (invariant 2)
+    # Missing (already deleted) vs foreign: one byte-equal 70 (no leak).
+    missing = client.get("/rest/deletePlaylist", params=_query(playlistId=str(meta["id"])))
+    foreign_response = client.get(
+        "/rest/deletePlaylist", params=_query(playlistId=str(foreign["id"]))
+    )
+    missing_body = missing.json()["subsonic-response"]
+    foreign_body = foreign_response.json()["subsonic-response"]
+    assert missing_body["status"] == foreign_body["status"] == "failed"
+    assert missing_body["error"]["code"] == foreign_body["error"]["code"] == 70
+    assert missing_body == foreign_body
+    await _fail(client, "/rest/deletePlaylist", 70, playlistId="tr-1")  # malformed shape
+    assert await _dump(client) == tracks_before  # every 70 left tracks byte-identical
+
+
+# --- auth gate + zero MA ----------------------------------------------------------------
+
+
+async def test_write_routes_unauthenticated_40_create_writes_nothing(client):
+    before = await _playlist_count(client)
+    await _fail(client, "/rest/createPlaylist", 40, p=None, name="Nope", songId=song_id(1))
+    mine = await _create(client, "Mine")
+    await _fail(client, "/rest/updatePlaylist", 40, p=None, playlistId=str(mine["id"]), name="Nope")
+    await _fail(client, "/rest/deletePlaylist", 40, p=None, playlistId=str(mine["id"]))
+    assert await _playlist_count(client) == before + 1  # only the seeded "Mine" exists
+
+
+async def test_write_routes_touch_no_ma(ma_app):
+    client, mock = ma_app
+    a = await _track(client, "local", "zm-a", "Zed", duration=9)
+    b = await _track(client, "local", "zm-b", "Wun", duration=6)
+    body = await _ok_multi(
+        client,
+        "/rest/createPlaylist",
+        [("name", "Zero"), ("songId", song_id(a["id"])), ("songId", song_id(b["id"]))],
+    )
+    pid = body["playlist"]["id"]
+    assert mock.requests == []  # create: MA zero
+    tracks_before = await _dump(client)
+    await _ok_multi(
+        client,
+        "/rest/updatePlaylist",
+        [
+            ("playlistId", pid),
+            ("songIndexToRemove", "0"),
+            ("songIndexToRemove", "1"),
+            ("songIdToAdd", song_id(a["id"])),
+            ("songIdToAdd", song_id(b["id"])),
+        ],
+    )
+    assert mock.requests == []  # update: MA zero
+    assert await _dump(client) == tracks_before  # existing rows: no rewrite
+    await _ok(client, "/rest/deletePlaylist", playlistId=pid)
+    assert mock.requests == []  # delete: MA zero
+    assert await _dump(client) == tracks_before  # tracks survive the cascade
