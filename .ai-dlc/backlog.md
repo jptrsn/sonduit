@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-02, intent 6 `subsonic-api` ELABORATED — next: construction flow, U1 first)
+## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1 `unit-01-rest-envelope-auth` DONE (PR #24), next: U2 `unit-02-rest-catalog`)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -11,13 +11,23 @@ facts" 1–12, grounded in subsonic.org, the OpenSubsonic spec repo +
 built OpenAPI, MA 2.10.6 and HA core 2025.10.2 sources) and five unit
 specs (`unit-01-rest-envelope-auth` [tdd] → `unit-05-rest-media`, strict
 serial, backend-only). **Fact 11 was corrected during elaboration:**
-`/rest/stream|download` must 302 to the **signed URL** returned by the
-WS `media_source/resolve_media` command over `app.state.ha_listener` —
+`/rest/stream|download` must 302 to the **signed URL** returned by the WS
+`media_source/resolve_media` command over `app.state.ha_listener` —
 `?token=` query auth does **not** exist on modern HA's `/media` view
 (verified from `http/auth.py`/`helpers/http.py`; human re-approved the
 signed-URL flow). Do not re-litigate it, and do not add a
-`HAConfig.base_url`/`HA_BASE_URL` back. Next step after the human flips
-`intent.md` status: run the construction playbook below. Carried from
+`HAConfig.base_url`/`HA_BASE_URL` back. **Construction run started
+2026-11-02** (Resume playbook, attended; ledger
+`.agent/reports/overnight-ledger-subsonic-api.md`): U1 merged as PR #24
+(4 build steps + 3 review rounds, 15 findings fixed; TDD red run recorded;
+final gates 745 backend passed/3-skip, ruff clean; report
+`.agent/reports/unit-01-rest-envelope-auth-report.md`). Its surface:
+`app/subsonic/` (envelope/auth/ids-absent-yet/router+dispatch/system),
+schema v4 `subsonic_credentials` + `MIGRATIONS`, credential bootstrap from
+`SUBSONIC_*` env options, the eight system endpoints, and the D1-exhaustive
+`/rest/*` dispatcher (path- and method-axis: every shape answers the
+subsonic envelope). U2 `unit-02-rest-catalog` is next (branch
+`ai-dlc/subsonic-api/unit-02-rest-catalog` from main). Carried from
 intent 5 for the human: the `shuffle:false` question (U2 report — a spec
 change) and B2 (disposition execution note recorded at U2's merge;
 blocker stays open).
