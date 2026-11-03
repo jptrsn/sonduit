@@ -145,3 +145,18 @@ parity in the scratch tree without frontend/dist), ruff check/format pass.
 - FINDING F4 (minor·judgment, four documented behaviors unpinned + duplicate-index dedup): fixed (0e2ed25) — 5 tests added (missing playlistId→10 update+delete with ok-controls, malformed tr-1→70, blank username→50, dup songIndexToRemove removes ONCE); all passed first; dup-index live-probed byte-equal [A,C]@0,1.
 - FINDING F5 (minor·judgment, no-N+1-get_items unobserved): fixed (0e2ed25) — raising get_items decoy via monkeypatch over static+smart seed, payload asserted byte-equal to pre-patch getPlaylist; teeth proven by temporary mutation (decoy fired), mutation reverted (grep-confirmed).
 - Orchestrator verification: code diff docstring-only (git diff reviewed); trio re-run after `uv sync --frozen` (venv re-point guard): `1015 passed, 3 skipped` / `All checks passed!` / `97 files already formatted`; live probes: dup-index [A,C]@0,1 ok, blank username 50 (absent ok), update missing playlistId 10, update tr-1 70.
+
+## Review round 2
+Reviewer (fresh sub-agent, worktree at 0e2ed25): verdict **approve-with-nits**;
+round-1 fixes F1-F5 all verified (independently mutation-probed, including
+reproducing the F5 decoy's teeth). Fresh adversarial pass clean on:
+empty-string artwork_url (key-present coverArt consistent with U2 `_cover_of`/
+`_child`/album has_artwork precedent), smart playlist with ZERO compiler
+matches (duration 0, no coverArt, entry []), `+1`/leading-zero id forms,
+rename-to-duplicate-name (repo has no unique constraint — same as SPA),
+ORDER BY name ties, name>200 → 0.
+- FINDING F6 (minor·judgment→fact-verified, duration type divergence): **fixed** (c9f81b1) — real bug: static-list path cast `int(...)`, detail path raw `sum` → member REAL durations (MA media_duration floats ride trigger-(a)) gave getPlaylists 15 vs getPlaylist 15.5 (orchestrator re-reproduced live), off the int-typed OS playlist table. Single cast at the `_playlist` choke point; list-side cast removed; annotation honesty `int | float`. New test red-first (`assert 15 == 15.5` before fix); post-fix probe: list 15 int == detail 15 int.
+- FINDING F7 (nit·judgment, toothless non-ASCII-digit pins): **fixed** (c9f81b1) — `int("١٢") == 12` and no id ≥ 12 seeded meant an `isdigit()`-only impl passed all three; index pin now seeds 13 members (position 12 EXISTS; ASCII "12" removes it, "١٢" answers 70), the two id pins assert `_parse_playlist_id("١٢")` directly with `"12" == 12` control. Mutation-proven both ways (isdigit-only fails the new/extended pins; guards restored, grep-confirmed at :131/:286).
+- FINDING F8 (nit·fact, report/PR-body staleness): **fixed** (this commit + `gh pr edit` body refresh) — round-1 section was uncommitted at review time; committed with counts (29 tests in test_subsonic_playlists.py, gates 1017/3).
+- ADJACENT (raised, not fixed — out of U4 scope): the same REAL-duration class exists at the ENTRY level — `catalog_api._child` (U2's shared builder, merged and 3-round-reviewed) renders `Child.duration` raw, so a REAL member duration surfaces as a float Child field on getAlbum/getPlaylist entries. Fixing it touches U2's pinned tests and five endpoints; flagged for the human/backlog, deliberately untouched here.
+- Orchestrator verification: code diff = one cast + two honest annotations + removed list cast (reviewed line-by-line); gates after `uv sync --frozen`: `1017 passed, 3 skipped` / `All checks passed!` / `97 files already formatted`; live probe post-fix `equal+int: True`.
