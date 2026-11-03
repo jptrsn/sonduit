@@ -10,11 +10,12 @@ GO/NO-GO CHECK
     calls (NFR-1), and the fact-6 payload rules (required keys present,
     non-existent columns absent).
   Did you run it: YES
-  What you observed: `uv run pytest -q` → 814 passed / 3 skipped (68 new
-    unit-02 tests green; the 745/3 inherited from U1 untouched); plus a
-    personal TestClient smoke per step (OBSERVED below). Nothing in this
-    unit requires a container (no Dockerfile/config change; frontend
-    untouched — frontend gates N/A per the unit's quality gates).
+  What you observed: `uv run pytest -q` → 832 passed / 3 skipped (87 new
+    unit-02 tests green; the 745/3 inherited from U1 untouched; 68 at the
+    build steps, +19 across the three review-fix rounds); plus a personal
+    TestClient smoke per step (OBSERVED below). Nothing in this unit
+    requires a container (no Dockerfile/config change; frontend untouched —
+    frontend gates N/A per the unit's quality gates).
 
 STEPS (three fresh sub-agent sessions; orchestrator ran the backend trio
 after each; commits a62596e / ebfd0c1 / 4acb009)
@@ -99,3 +100,79 @@ NOT VERIFIED (manual/human work)
 
 UNKNOWN — behaviour you could not explain
   - none.
+
+## Review round 1
+Fresh read-only reviewer (docs-mcp-grounded: subsonic-api, opensubsonic,
+fastapi, code-review-guide; diff via `gh pr diff 25`). Verdict:
+request-changes — 9 findings.
+- FINDING F1 (major): owner-join `WHERE ur.user_id = ?` had no discriminating
+  test — deleting the clause left the suite green while foreign-user
+  `user_ratings` rows are writable today via the SPA. Fixed (f89aa0c):
+  foreign-rating-invisible-on-Child + foreign-member-excluded-from-album-mean
+  + default-user-counts control; mutant (drop WHERE) fails 2 tests.
+- FINDING F2 (minor): half-up rounding matrix {10,20,40,60,80,100} could not
+  tell half-up from `round()`. Fixed — 50→3 and 90→5 added (the true
+  discriminators); `round()` mutant fails.
+- FINDING F3 (minor): report claimed wrong-password 40 on step-3 endpoints
+  but tests used p=None. Fixed — `p="wrong-password"` legs on getIndexes +
+  getAlbumList2.
+- FINDING F4 (minor): artist-bucket MB re-derived per candidate (quadratic).
+  Fixed — MB cached on append mirroring the album path; ids byte-identical
+  (3000-trial equivalence in round 2).
+- FINDING F5 (minor): getArtists/getIndexes index LETTERS were
+  first-appearance of a codepoint sort (e.g. `# A D B`). Fixed — letters
+  sorted alphabetically, within-letter order preserved; one pinned
+  expectation updated (disclosed).
+- FINDING F6 (minor): `albumCount` on artist-directory children is
+  prescribed verbatim by the frozen spec (line 62). REJECTED as code — spec-
+  owned; escalated to human. No change.
+- FINDING F7 (nit): report/PR said 68 new tests, count was 69. Fixed.
+- FINDING F8 (nit): dead `ArtistGroup.first_album_id`. Fixed — removed.
+- FINDING F9 (nit): `*_RANDOM_SIZE`/`ISO_FIXED_WIDTH` names. Fixed —
+  `DEFAULT_LIST_SIZE`/`MAX_LIST_SIZE`/`STAMP_FORMAT`.
+- GATES re-run (orchestrator): `818 passed, 3 skipped`; ruff clean; 92
+  formatted. Dispositions posted (`#issuecomment-6594816741`).
+
+## Review round 2
+Fresh reviewer; round-1 fixes verified HOLD (mutation runs + 3000-trial
+MB-cache equivalence). Verdict: approve-with-nits — 3 findings.
+- FINDING F10 (minor): six ID3 handlers (getArtist/getAlbum/getSong/
+  getGenres/getSongsByGenre/getRandomSongs) had no unauthenticated test —
+  stubbing `authenticate` in getSong passed the whole suite. Fixed (efce3c6):
+  parametrized 40-loop over the remaining keys with ok-ping controls;
+  auth-gate mutant fails [getSong].
+- FINDING F11 (nit): `_stars` matrix docstring named 20/60 (not the real
+  50/90) as banker's discriminators. Fixed — corrected (50/90 load-bearing);
+  plus two adjacent mis-citations (test:865 fixture comment,
+  catalog_api docstring) corrected by the orchestrator in the same commit.
+- FINDING F12 (nit): random draws followed the view read — a lazy-insert
+  row between the two autocommit reads made a drawn id unresolvable and
+  silently shorted the list. Fixed — draw before view read (still two
+  autocommit reads, invariant 17; WHY-comment added).
+- GATES re-run: `824 passed, 3 skipped`; ruff clean. Dispositions posted
+  (`#issuecomment-6595369596`).
+
+## Review round 3 (final; cap 3)
+Fresh reviewer; round-2 fixes verified HOLD. Fresh adversarial pass
+(exception surface, param collisions, JSONP, `.view`/trailing-slash/Ingress
+duality, empty-DB on all twelve — all run against TestClient by the
+reviewer). Verdict: approve-with-nits — 1 finding.
+- FINDING F13 (nit): `_parse_size`/`_parse_offset` used bare `int()`, so
+  `١٢٣`/`1_0`/`" 5 "`/`+5` were accepted (HTTP 200) where the protocol says
+  malformed → 10. Fixed (c30d3b0): ASCII-decimal-digit guard before `int()`
+  (no strip — whitespace/signed rejected), 8 red-first tests; existing
+  clamp/default/reject tests pass UNCHANGED.
+- `highest` list type absent from subsonic.org's table but in fact 8 /
+  opensubsonic — frozen-spec territory, recorded, no action.
+- GATES re-run: `832 passed, 3 skipped, 1 warning in 38.17s`; ruff
+  `All checks passed!`; `92 files already formatted`. Dispositions posted
+  (`#issuecomment-6595855558`). Review loop complete: 13 findings over 3
+  fresh rounds, all fixed and orchestrator-verified (each fix's discriminating
+  mutant run confirmed).
+
+## Final gates (at PR head `c30d3b0`)
+  uv run pytest -q:              `832 passed, 3 skipped, 1 warning`
+  uv run ruff check .:           `All checks passed!`
+  uv run ruff format --check .:  `92 files already formatted`
+  Frontend gates: N/A (no frontend/ file in the diff). CI (gates +
+  frontend + e2e) is the merge gate on the final head.
