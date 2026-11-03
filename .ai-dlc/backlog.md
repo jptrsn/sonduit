@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1+U2+U3+U4 DONE (PRs #24, #25, #26, #27), next: U5 `unit-05-rest-media`)
+## Next up (updated 2026-11-03, intent 6 `subsonic-api` **CONSTRUCTION COMPLETE** — U1–U5 all merged as PRs #24–#28; nothing in-flight; human decisions listed below)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -65,8 +65,25 @@ hadn't, so a REAL member duration rendered list≠detail and off the
 int-typed OS table); oversized digit params (>4300 digits / >2**63-1)
 answered plain-text 500s until round 3 — parse-site bounds before any bind
 now answer 70 (the shared `parse_song_id` stays unbounded by scope). U5
-`unit-05-rest-media` is next (branch
-`ai-dlc/subsonic-api/unit-05-rest-media` from main). Carried from intent 5 for the human: the `shuffle:false` question and B2
+`unit-05-rest-media` is DONE (merged as PR #28, merge commit c3088b7;
+3 build steps + 2 review rounds — round 1 request-changes, round 2
+approve; 13 findings fixed; final gates 1069 backend passed/3-skip, ruff
+clean; report `.agent/reports/unit-05-rest-media-report.md` with the
+U5-C1..C12 adjudication appendix). Its surface: `media_api.py`
+(getCoverArt/stream/download — redirects only, invariant 9's literal:
+no bytes, no token in any sonduit-composed URL), public
+`HAEventListener.call` (id-correlated pending table; `connected` only
+after bootstrap; bounded 30s wait; failed public call does not end the
+session). Review-loop catches worth remembering: `dict.popitem(last=
+False)` is OrderedDict API — the bounded-cache eviction line had NEVER
+executed (sticky 500 past 256 items; boundary tests now exist);
+`connected` flipped before bootstrap, letting the private reader
+swallow a public call's result frame (hang). Intent 6 is COMPLETE —
+its full surface: Subsonic envelope/four-method auth/credentials/system
+(U1), catalog ids + read-only endpoints (U2), annotations/scrobble/
+now-playing + schema v5 (U3), playlists over the frozen repos (U4),
+media redirects (U5). Next intents are the human's sequencing call.
+Carried from intent 5 for the human: the `shuffle:false` question and B2
 (disposition execution note recorded at U2's merge; blocker stays open).
 Two U2 frozen-spec questions escalated to the human for a decision before
 U3/U5 consumers harden against them: (a) the artist-directory child's
