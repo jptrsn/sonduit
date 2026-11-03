@@ -21,11 +21,20 @@ Seeding/auth/ma_app idioms are the test_subsonic_catalog.py ones; playlists
 are seeded through the REPOS (create_playlist — the (a) trigger path),
 ratings/stars through the repositories primitives, smart rules through the
 valid dict of test_playlist_repos.py (plus a sort).
+
+Round-1 review pins: ``SONG_PAYLOAD_KEYS`` is the repo's ``ADD_ITEM_KEYS``
+(the hand-copy cannot drift); the write trio's ``require`` gates answer 10 for
+a missing ``playlistId`` and 70 for a malformed one; a BLANK ``username`` is a
+present-but-foreign username (50, not "absent"); a repeated
+``songIndexToRemove`` removes its track ONCE; and ``getPlaylists`` answers
+duration/coverArt from the pinned SQL/compiler with a ``get_items`` decoy in
+place (the no-N+1 boundary).
 """
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.db import playlists as playlist_repo
 from app.db.playlists import (
     PlaylistKindError,
     create_playlist,
@@ -37,6 +46,7 @@ from app.db.repositories import get_or_insert_track, set_starred, set_user_ratin
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.main import create_app
 from app.subsonic.ids import cover_song_id, song_id
+from app.subsonic.playlists_api import SONG_PAYLOAD_KEYS
 from tests.ma_fixtures import MockMA
 
 USERNAME = "alice"
@@ -85,6 +95,17 @@ SMART_RULES = {
     "conditions": [{"field": "rating", "op": ">=", "value": 50}],
     "sort": {"field": "title", "direction": "desc"},
 }
+
+
+# --- the (a)-trigger projection IS the repo's key set (the hand-copy cannot drift) ------
+
+
+def test_song_payload_keys_equal_the_repo_add_item_keys():
+    # SONG_PAYLOAD_KEYS is a hand-ordered tuple mirroring the repo's frozenset
+    # (the ORDER is what makes a song payload deterministic; the SET must stay
+    # equal, or create/update silently drops or invents a trigger-(a) field
+    # against _validate_item_payload's unknown-field rejection).
+    assert set(SONG_PAYLOAD_KEYS) == set(playlist_repo.ADD_ITEM_KEYS)
 
 
 async def _seed(client):
@@ -357,6 +378,67 @@ async def test_get_playlists_owner_scoped_order_and_username(client):
     await _fail(client, "/rest/getPlaylists", 50, username="bob")  # no adminRole (D3)
 
 
+async def test_get_playlists_blank_username_is_50(client):
+    # ``require``-style blank-means-absent does NOT apply here: ``username`` is
+    # optional, so a BLANK one is a presented (empty) username — not own, so
+    # the D3 branch answers 50 exactly like a foreign one.
+    await _create(client, "Mine")
+    body = await _ok(client, "/rest/getPlaylists")  # absent-username control
+    assert [pl["name"] for pl in body["playlists"]["playlist"]] == ["Mine"]
+    await _fail(client, "/rest/getPlaylists", 50, username="")
+
+
+async def test_get_playlists_never_materializes_items_through_get_items(client, monkeypatch):
+    # The documented deviation's boundary (the no-N+1 pin): the list handler
+    # takes duration/coverArt from the pinned SUM/LIMIT-1 SQL (static) and the
+    # frozen compiler (smart) — NEVER a per-playlist ``get_items``. The decoy
+    # makes any such call explode instead of merely going uncounted; the
+    # payloads below are byte-equal to the get_items-backed getPlaylist
+    # captured BEFORE the patch, so the list path is pinned CORRECT and
+    # item-free at once. Local to this test (monkeypatch undoes it at teardown).
+    first = await _track(
+        client,
+        "local",
+        "nn-1",
+        "First",
+        album="NoN",
+        duration=40,
+        artwork_url="http://ma.test/n1",
+    )
+    second = await _track(client, "local", "nn-2", "Second", album="NoN", duration=5)
+    static_meta = await _create(client, "A Static", items=[_item(first), _item(second)])
+    rated = await _track(
+        client,
+        "local",
+        "nn-3",
+        "Rated",
+        album="NoN",
+        duration=7,
+        artwork_url="http://ma.test/n3",
+    )
+    await set_user_rating(client.app.state.db, rated["id"], USER_ID, 90)
+    await _track(client, "local", "nn-4", "Unrated", album="NoN", duration=999)
+    smart_meta = await _create(client, "Smart", is_smart=True, rules=SMART_RULES)
+    by_id = {}
+    for meta in (static_meta, smart_meta):
+        detail = (await _ok(client, "/rest/getPlaylist", id=str(meta["id"])))["playlist"]
+        by_id[str(meta["id"])] = {k: v for k, v in detail.items() if k != "entry"}
+
+    def _decoy(*args, **kwargs):
+        raise AssertionError("getPlaylists must not call get_items (no per-playlist N+1)")
+
+    monkeypatch.setattr(playlist_repo, "get_items", _decoy)
+    listed = (await _ok(client, "/rest/getPlaylists"))["playlists"]["playlist"]
+    assert [pl["id"] for pl in listed] == [str(static_meta["id"]), str(smart_meta["id"])]
+    for pl in listed:
+        assert pl == by_id[pl["id"]]  # duration/coverArt from the pinned SQL/compiler
+    static_pl, smart_pl = listed
+    assert (static_pl["duration"], static_pl["songCount"]) == (45, 2)
+    assert static_pl["coverArt"] == cover_song_id(first["id"])  # first stored member's
+    assert (smart_pl["duration"], smart_pl["songCount"]) == (7, 1)  # compiler rows only
+    assert smart_pl["coverArt"] == cover_song_id(rated["id"])
+
+
 # --- criterion 5: 70 byte-equal, no existence leak -------------------------------------
 
 
@@ -585,6 +667,33 @@ async def _items(client, playlist_id):
     return await get_items(client.app.state.db, USER_ID, meta)
 
 
+async def test_update_playlist_duplicate_song_index_to_remove_removes_once(client):
+    # A repeated index is one removal, not two: ``_resolve_removals`` keys its
+    # resolution by TRACK, so ``1&1`` collapses to the single track at original
+    # position 1 and the second remove_item never fires (a second one would
+    # raise PlaylistItemNotFound -> 70, since that track is already gone).
+    meta, (a, _b, c, _d) = await _seed_order(client)
+    body = await _ok_multi(
+        client,
+        "/rest/updatePlaylist",
+        [
+            ("playlistId", str(meta["id"])),
+            ("songIndexToRemove", "1"),
+            ("songIndexToRemove", "1"),
+        ],
+    )
+    playlist = body["playlist"]
+    assert [e["title"] for e in playlist["entry"]] == ["Ay", "Cee"]
+    assert [e["id"] for e in playlist["entry"]] == [song_id(a["id"]), song_id(c["id"])]
+    assert [e["track"] for e in playlist["entry"]] == [0, 1]  # dense over the two survivors
+    assert playlist["songCount"] == 2
+    assert playlist["duration"] == 40  # 10 + 30 (Bee counted out once)
+    items = await _items(client, meta["id"])
+    assert [it["id"] for it in items] == [a["id"], c["id"]]
+    assert [it["position"] for it in items] == [0, 1]
+    assert (await _ok(client, "/rest/getPlaylist", id=str(meta["id"])))["playlist"] == playlist
+
+
 # --- update errors ---------------------------------------------------------------------
 
 
@@ -628,6 +737,33 @@ async def test_update_playlist_index_errors_are_70_validate_first(client):
     )
     assert await _member_rows(client, meta["id"]) == members
     assert await _playlist_row(client, meta["id"]) == row
+
+
+async def test_update_playlist_missing_playlist_id_is_10_with_ok_update_control(client):
+    # updatePlaylist's own require-gate (the deletePlaylist/getPlaylist 10-pins
+    # don't cover it): a MISSING playlistId is error 10, never a parse 70 or a
+    # repo call. Same-test control (two-claim): the route answers a well-formed
+    # update, so the 10 below is the missing param and not a broken harness.
+    meta, _ = await _seed_order(client)
+    body = await _ok(client, "/rest/updatePlaylist", playlistId=str(meta["id"]), name="Renamed")
+    assert body["playlist"]["name"] == "Renamed"
+    before = await _member_rows(client, meta["id"])
+    await _fail(client, "/rest/updatePlaylist", 10)  # playlistId absent -> require -> 10
+    assert await _member_rows(client, meta["id"]) == before  # nothing was written
+
+
+async def test_update_playlist_malformed_playlist_id_is_70(client):
+    # Mirrors the deletePlaylist malformed pin (and getPlaylist's): the foreign
+    # ``tr-`` shape is a WRONG id (70), not a malformed request — and it is
+    # refused before the owner check leaves any trace.
+    meta, _ = await _seed_order(client)
+    row = await _playlist_row(client, meta["id"])
+    members = await _member_rows(client, meta["id"])
+    await _fail(client, "/rest/updatePlaylist", 70, playlistId="tr-1")
+    await _fail(client, "/rest/updatePlaylist", 70, playlistId="-1")
+    await _fail(client, "/rest/updatePlaylist", 70, playlistId="١٢")  # non-ASCII digits
+    assert await _playlist_row(client, meta["id"]) == row
+    assert await _member_rows(client, meta["id"]) == members
 
 
 async def test_update_playlist_missing_and_foreign_are_byte_equal_70(client):
@@ -720,6 +856,20 @@ async def test_update_playlist_comment_and_public_are_no_ops(client):
 
 
 # --- criterion 6: delete cascades memberships, tracks survive --------------------------
+
+
+async def test_delete_playlist_missing_playlist_id_is_10_with_ok_delete_control(client):
+    # deletePlaylist's require-gate is its own (the update/get pins don't cover
+    # it): no playlistId is error 10 — and it deletes nothing. Same-test
+    # control (two-claim): a well-formed delete of another playlist succeeds.
+    doomed = await _create(client, "Doomed")
+    other = await _create(client, "Other")
+    await _seed(client)
+    response = client.get("/rest/deletePlaylist", params=_query(playlistId=str(other["id"])))
+    assert response.json()["subsonic-response"]["status"] == "ok"
+    assert await get_playlist(client.app.state.db, USER_ID, other["id"]) is None
+    await _fail(client, "/rest/deletePlaylist", 10)  # playlistId absent -> require -> 10
+    assert await get_playlist(client.app.state.db, USER_ID, doomed["id"]) is not None
 
 
 async def test_delete_playlist_empty_success_cascade_and_no_existence_leak(client):

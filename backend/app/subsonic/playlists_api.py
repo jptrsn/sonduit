@@ -269,9 +269,13 @@ def _resolve_removals(raw_values: list[str], items: list[dict]) -> list[int]:
     digit / signed / negative / non-int (``isdigit`` on the ASCII form is
     the ``_parse_playlist_id`` discipline) and out-of-range (the
     ``PlaylistItemNotFound`` code mapping) are all 70. The result is
-    deduplicated by track and ordered DESCENDING by resolved index, so the
-    caller's removals never let a partial rewrite shift a still-pending
-    original position."""
+    deduplicated by track (a repeated index removes that track ONCE) and
+    ordered DESCENDING by resolved index — belt-and-braces, not the reason
+    the semantics hold: every index resolves to a track id BEFORE the first
+    ``remove_item``, and ``remove_item`` deletes by track id, so no pending
+    resolution can be shifted by a partial rewrite (the order would matter
+    only against a position-keyed deleter). The load-bearing property is the
+    resolve-against-the-pre-removal-list above."""
     resolved: dict[int, int] = {}
     for raw in raw_values:
         if not (raw.isascii() and raw.isdigit()):
@@ -370,9 +374,10 @@ async def delete_playlist(request, p: Params) -> Response:
     """deletePlaylist: parse ``playlistId`` (malformed -> 70), then the
     owner-scoped repo DELETE — ``False`` (missing or foreign) is the same
     byte-equal 70 as everything else here (no existence leak), ``True`` the
-    empty success (no payload keys). Memberships cascade with the row;
-    ``tracks`` rows SURVIVE untouched (invariant 2 — the delete is two
-    DELETEs in the repo's transaction, no track write)."""
+    empty success (no payload keys). Memberships go with the row through the
+    ``playlist_items`` FK's ``ON DELETE CASCADE``; ``tracks`` rows SURVIVE
+    untouched (invariant 2 — the repo runs ONE owner-scoped
+    ``DELETE FROM playlists`` in its transaction, no track write)."""
     cred = await authenticate(request, request.app.state.db)
     require(p, "playlistId")
     playlist_id = _parse_playlist_id(p.get("playlistId"))
