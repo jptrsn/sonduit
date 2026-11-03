@@ -133,7 +133,7 @@ def _parse_playlist_id(value: str) -> int:
     raise SubsonicError(70, WRONG_ID)
 
 
-def _playlist(meta: dict, cred: dict, duration: int, cover_art: str | None) -> dict:
+def _playlist(meta: dict, cred: dict, duration: int | float, cover_art: str | None) -> dict:
     """One playlist payload per the frozen fact-6/D7 shape (``readonly`` is
     fact 6's OS field carrying smart membership; ``coverArt`` appears iff
     the first entry's own track carries ``artwork_url``)."""
@@ -146,7 +146,12 @@ def _playlist(meta: dict, cred: dict, duration: int, cover_art: str | None) -> d
         "created": meta["created_at"],
         "changed": meta["updated_at"],
         "songCount": meta["track_count"],
-        "duration": duration,
+        # The ONE cast (the OpenSubsonic playlist table types duration as
+        # int): member durations can be REALs (MA media_duration floats ride
+        # the trigger-(a) insertion untouched), so the computed sums are
+        # int-or-float — every path (list, detail, smart) passes through
+        # here, which is what keeps list and detail byte-equal by type.
+        "duration": int(duration),
     }
     if cover_art is not None:
         payload["coverArt"] = cover_art
@@ -164,7 +169,7 @@ def _cover_of(row: dict | None) -> str | None:
 
 async def _list_duration_and_cover(
     request: Request, cred: dict, meta: dict
-) -> tuple[int, str | None]:
+) -> tuple[int | float, str | None]:
     """(duration, coverArt) for one ``list_playlists`` row.
 
     Static: the pinned SUM scalar plus the LIMIT-1 first-member read (both
@@ -178,7 +183,7 @@ async def _list_duration_and_cover(
         sql, params = compile_items(meta["rules"], cred["user_id"])
         rows = await db.query(sql, params)
         return sum(row["duration"] or 0 for row in rows), _cover_of(rows[0] if rows else None)
-    duration = int(await db.scalar(STATIC_DURATION_SQL, (meta["id"],)) or 0)
+    duration = await db.scalar(STATIC_DURATION_SQL, (meta["id"],)) or 0
     first = await db.query(STATIC_FIRST_SQL, (meta["id"],))
     return duration, _cover_of(first[0] if first else None)
 

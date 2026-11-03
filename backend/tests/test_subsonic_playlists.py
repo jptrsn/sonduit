@@ -45,8 +45,9 @@ from app.db.playlists import (
 from app.db.repositories import get_or_insert_track, set_starred, set_user_rating
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.main import create_app
+from app.subsonic.envelope import SubsonicError
 from app.subsonic.ids import cover_song_id, song_id
-from app.subsonic.playlists_api import SONG_PAYLOAD_KEYS
+from app.subsonic.playlists_api import SONG_PAYLOAD_KEYS, _parse_playlist_id
 from tests.ma_fixtures import MockMA
 
 USERNAME = "alice"
@@ -463,6 +464,14 @@ async def test_get_playlist_malformed_id_and_missing_param(client):
     await _fail(client, "/rest/getPlaylist", 70, id="tr-1")  # foreign id shape (parse_song_id)
     await _fail(client, "/rest/getPlaylist", 70, id="-1")
     await _fail(client, "/rest/getPlaylist", 70, id="١٢")  # non-ASCII digits
+    # Round-2 teeth: int("١٢") == 12 and nothing here is seeded at playlist
+    # id 12, so the HTTP 70 cannot tell the isascii guard from an
+    # isdigit()-only one — assert the guard directly (ok control: the ASCII
+    # form parses).
+    assert _parse_playlist_id("12") == 12
+    with pytest.raises(SubsonicError) as excinfo:
+        _parse_playlist_id("١٢")
+    assert excinfo.value.code == 70
 
 
 # --- criterion 6: unauthenticated 40 ----------------------------------------------------
@@ -762,6 +771,13 @@ async def test_update_playlist_malformed_playlist_id_is_70(client):
     await _fail(client, "/rest/updatePlaylist", 70, playlistId="tr-1")
     await _fail(client, "/rest/updatePlaylist", 70, playlistId="-1")
     await _fail(client, "/rest/updatePlaylist", 70, playlistId="١٢")  # non-ASCII digits
+    # Round-2 teeth (same trap as getPlaylist's id pin): int("١٢") == 12 and
+    # no playlist exists at 12 here, so the HTTP 70 is equally answered by an
+    # isdigit()-only guard — assert the shared guard directly (ok control).
+    assert _parse_playlist_id("12") == 12
+    with pytest.raises(SubsonicError) as excinfo:
+        _parse_playlist_id("١٢")
+    assert excinfo.value.code == 70
     assert await _playlist_row(client, meta["id"]) == row
     assert await _member_rows(client, meta["id"]) == members
 
@@ -944,3 +960,64 @@ async def test_write_routes_touch_no_ma(ma_app):
     await _ok(client, "/rest/deletePlaylist", playlistId=pid)
     assert mock.requests == []  # delete: MA zero
     assert await _dump(client) == tracks_before  # tracks survive the cascade
+
+
+# =================== Round-2 review pins =================================
+
+
+# --- F1: one duration cast at the payload choke point (list == detail, int) -----------
+
+
+async def test_playlist_duration_is_one_int_when_a_member_duration_is_a_float(client):
+    # Round-2 F1: MA media_duration floats flow through the trigger-(a)
+    # insertion untouched (the INTEGER-affinity column stores REAL when a
+    # float arrives), and the OpenSubsonic playlist table types ``duration``
+    # as int. Members {10.5, 5} sum to 15.5 on BOTH paths, so the cast must
+    # live at the single ``_playlist`` choke point: list and detail answer the
+    # byte-equal payload AND the int 15 — never list=15 (int), detail=15.5.
+    half = await _track(client, "local", "fd-1", "Half", album="Floats", duration=10.5)
+    assert isinstance(half["duration"], float)  # round-trips as REAL (not coerced)
+    whole = await _track(client, "local", "fd-2", "Whole", album="Floats", duration=5)
+    meta = await _create(client, "Floats", items=[_item(half), _item(whole)])
+    listed = (await _ok(client, "/rest/getPlaylists"))["playlists"]["playlist"][0]
+    detail = (await _ok(client, "/rest/getPlaylist", id=str(meta["id"])))["playlist"]
+    assert isinstance(half["duration"], float)  # still REAL in the row post-seeding
+    assert listed["duration"] == detail["duration"]  # the list-vs-detail equality
+    assert isinstance(listed["duration"], int) and isinstance(detail["duration"], int)
+    assert listed["duration"] == 15  # int(10.5 + 5) == 15 on both paths
+    assert listed == {k: v for k, v in detail.items() if k != "entry"}
+
+
+# --- F2: the songIndexToRemove ASCII guard, with position 12 SEEDED --------------------
+
+
+async def test_update_playlist_non_ascii_song_index_to_remove_is_70_with_position_12_present(
+    client,
+):
+    # Round-2 teeth for _resolve_removals' isascii guard: int("١٢") == 12, so
+    # against a 3-member playlist BOTH the real guard and an isdigit()-only
+    # one answer 70 (out of range) — the old pin was toothless. Seed 13
+    # members so ORIGINAL position 12 EXISTS: the real guard rejects "١٢"
+    # with 70 and writes nothing; an isdigit()-only guard would resolve it to
+    # the member at position 12 and answer ok-with-a-removal. Two-sided
+    # control: the ASCII "12" is the same numeric value and DOES remove
+    # original position 12 (the harness sees the member the 70 preserved).
+    members = [
+        await _track(client, "local", f"ax-{i}", f"Ay{i}", duration=i + 1) for i in range(13)
+    ]
+    meta = await _create(client, "Thirteen", items=[_item(t) for t in members])
+    before = await _member_rows(client, meta["id"])
+    assert len(before) == 13  # position 12 exists (the control for the 70 below)
+    await _fail_multi(
+        client,
+        "/rest/updatePlaylist",
+        70,
+        [("playlistId", str(meta["id"])), ("songIndexToRemove", "١٢")],
+    )
+    assert await _member_rows(client, meta["id"]) == before  # nothing removed
+    body = await _ok_multi(
+        client,
+        "/rest/updatePlaylist",
+        [("playlistId", str(meta["id"])), ("songIndexToRemove", "12")],
+    )
+    assert [e["title"] for e in body["playlist"]["entry"]] == [f"Ay{i}" for i in range(12)]

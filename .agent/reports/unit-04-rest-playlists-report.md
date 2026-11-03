@@ -132,3 +132,16 @@ GATES
 
 UNKNOWN — behaviour you could not explain
   - none
+
+## Review round 1
+Reviewer (fresh sub-agent, scratch worktree at PR head, read-only): verdict
+**approve-with-nits** — no blockers, no majors; contract conformance verified
+line-by-line; invariants 23/25/2/3/5 held; zero-MA asserted; tests judged
+"adversarial, not restatements". Gates: pytest pass (1011 = 1008+3-skip-slot
+parity in the scratch tree without frontend/dist), ruff check/format pass.
+- FINDING F1 (nit·fact, delete_playlist docstring "two DELETEs"): fixed (0e2ed25) — one owner-scoped DELETE + FK ON DELETE CASCADE (playlists.py:264-271, schema.py:102).
+- FINDING F2 (nit·judgment, _resolve_removals causal overstatement): fixed (0e2ed25) — descending re-labelled belt-and-braces; resolve-against-pre-removal-list named load-bearing.
+- FINDING F3 (minor·judgment, SONG_PAYLOAD_KEYS hand-duplicates ADD_ITEM_KEYS): fixed (0e2ed25) — `set(SONG_PAYLOAD_KEYS) == set(playlist_repo.ADD_ITEM_KEYS)` pinned; passed first.
+- FINDING F4 (minor·judgment, four documented behaviors unpinned + duplicate-index dedup): fixed (0e2ed25) — 5 tests added (missing playlistId→10 update+delete with ok-controls, malformed tr-1→70, blank username→50, dup songIndexToRemove removes ONCE); all passed first; dup-index live-probed byte-equal [A,C]@0,1.
+- FINDING F5 (minor·judgment, no-N+1-get_items unobserved): fixed (0e2ed25) — raising get_items decoy via monkeypatch over static+smart seed, payload asserted byte-equal to pre-patch getPlaylist; teeth proven by temporary mutation (decoy fired), mutation reverted (grep-confirmed).
+- Orchestrator verification: code diff docstring-only (git diff reviewed); trio re-run after `uv sync --frozen` (venv re-point guard): `1015 passed, 3 skipped` / `All checks passed!` / `97 files already formatted`; live probes: dup-index [A,C]@0,1 ok, blank username 50 (absent ok), update missing playlistId 10, update tr-1 70.
