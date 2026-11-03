@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1+U2+U3 DONE (PRs #24, #25, #26), next: U4 `unit-04-rest-playlists`)
+## Next up (updated 2026-11-03, intent 6 `subsonic-api` construction running — U1+U2+U3+U4 DONE (PRs #24, #25, #26, #27), next: U5 `unit-05-rest-media`)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -50,15 +50,43 @@ non-NULL); the (c)-trigger (scrobble submission) is the sole sanctioned
 counts a playback. Invariant 17 gained a CAVEAT (reentrancy-absorbed
 concurrent writes; latent — gates any future `tracks` deleter/sync-prune on
 pre-validation or owner-token reentrancy). U4 `unit-04-rest-playlists` is
-next (branch `ai-dlc/subsonic-api/unit-04-rest-playlists` from main).
-Carried from intent 5 for the human: the `shuffle:false` question and B2
+DONE (merged as PR #27, merge commit 652c3e2; 2 build steps + 3 review
+rounds, 11 findings fixed; final gates 1024 backend passed/3-skip, ruff
+clean; report `.agent/reports/unit-04-rest-playlists-report.md`). Its
+surface: `app/subsonic/playlists_api.py` — the five playlist methods as a
+pure mapping over the frozen `app/db/playlists` surface (smart `entry` IS
+the frozen `get_items`/compiler output, byte-equal order with the SPA's
+`/api` items endpoint). Review-loop catches worth remembering:
+descending-removal semantics resolved against the PRE-removal list (the
+ascending implementation answers a different set — the pin has teeth);
+ONE `duration` cast at the payload choke point (MA `media_duration` floats
+ride trigger-(a) untouched — the list path had cast, the detail path
+hadn't, so a REAL member duration rendered list≠detail and off the
+int-typed OS table); oversized digit params (>4300 digits / >2**63-1)
+answered plain-text 500s until round 3 — parse-site bounds before any bind
+now answer 70 (the shared `parse_song_id` stays unbounded by scope). U5
+`unit-05-rest-media` is next (branch
+`ai-dlc/subsonic-api/unit-05-rest-media` from main). Carried from intent 5 for the human: the `shuffle:false` question and B2
 (disposition execution note recorded at U2's merge; blocker stays open).
 Two U2 frozen-spec questions escalated to the human for a decision before
 U3/U5 consumers harden against them: (a) the artist-directory child's
 `albumCount` key (frozen spec line 62 prescribes it but it carries a song
 count; `songCount` may be intended), and (b) whether getArtists (indexed by
 artist group) and getIndexes (each album keyed by its own stored artist)
-should share one letter-keying.
+should share one letter-keying. Two more, found in U4's review loop and
+held OUT of U4's blast radius because both live in merged U2/U3 code
+(fixing them re-opens U2's byte-exact pins — a human-sized call, not a
+silent widening): (c) `catalog_api._child` renders `Child.duration` raw,
+so a REAL (MA-float) member duration surfaces as a float Child field on
+the five U2 endpoints + getPlaylist entries (the U4 PLAYLIST payload cast
+at the choke point is `cb6b873`; the entry level is not covered); (d) the
+oversized-digit crash class (`int()`'s 4300-digit ValueError, SQLite
+INTEGER OverflowError at bind) still 500s on merged U2/U3 endpoints via
+the unbounded shared parsers (reviewer control on main:
+`setRating id="tr-"+"9"*400` → 500) — U4's own surfaces are bounded
+(`_MAX_SQLITE_INT` + wraps, round-3 fix), a catalog/annotation follow-up
+should bound `parse_song_id`/album/artist-id parsing the same way and pin
+it.
 Intent 5's decisive fact (full-track queue stream URLs are never exposed to
 MA clients — playback resolves by delegating to `player_queues/play_media`,
 option `replace`) is recorded in `.ai-dlc/playback-plan-api/intent.md`
