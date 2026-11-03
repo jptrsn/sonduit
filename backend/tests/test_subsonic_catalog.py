@@ -274,9 +274,11 @@ async def test_get_artist_rich_exact_key_set(client):
 
 
 async def test_child_star_rating_half_up_matrix(client):
-    """rating 0-100 -> max(1, min(5, int(r/20 + 0.5))): 20 -> 1 and 60 -> 3
-    are the banker's-rounding discriminators (round(1.5)/round(3.5) = 2/4),
-    as are the half-point 50 -> 3 and 90 -> 5 (round(2.5)/round(4.5) = 2/4)."""
+    """rating 0-100 -> max(1, min(5, int(r/20 + 0.5))). Load-bearing rows:
+    50 -> 3 and 90 -> 5 are the banker's-rounding discriminators (a
+    ``round(rating / 20)`` rewrite gives round(2.5)=2 and round(4.5)=4).
+    The 20 -> 1 and 60 -> 3 rows agree under ``round()`` — they pin the
+    clamp/floor boundaries, not the rounding rule."""
     for index, (rating, stars) in enumerate(
         [(10, 1), (20, 1), (40, 2), (50, 3), (60, 3), (80, 4), (90, 5), (100, 5)]
     ):
@@ -482,6 +484,26 @@ async def test_unauthenticated_catalog_routes_40(client):
     credential) on a data route and on getMusicFolders."""
     await _fail(client, "/rest/getArtists", 40, p=None)
     await _fail(client, "/rest/getMusicFolders", 40, p=None)
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["getArtist", "getAlbum", "getSong", "getGenres", "getSongsByGenre", "getRandomSongs"],
+)
+async def test_remaining_id3_routes_unauthenticated_40(client, method):
+    """A2/D3: every remaining catalog handler gates on its own authenticate
+    — valid u/v/c with NO credential is a 40 before any other failure. The
+    requests carry valid id/genre params, so 40 (not 70/10) is the only
+    thing a passing gate could not produce; _fail's seeded credential and
+    ok-ping control give the two-claim (the route itself works)."""
+    row = await _rich_track(client)
+    extra = {
+        "getArtist": {"id": RICH_ARTIST_ID},
+        "getAlbum": {"id": RICH_ALBUM_ID},
+        "getSong": {"id": song_id(row["id"])},
+        "getSongsByGenre": {"genre": "rock"},
+    }
+    await _fail(client, f"/rest/{method}", 40, p=None, **extra.get(method, {}))
 
 
 async def test_get_music_folders_exact(client):
@@ -840,7 +862,7 @@ async def test_album_list2_highest_avg_desc_unrated_last(client):
     await _rate(client, t1["id"], 60)  # -> 3
     await _rate(client, b1["id"], 40)  # member stars (2, 3) -> half-up mean 2.5 -> 3
     await _rate(client, b2["id"], 60)
-    await _rate(client, o["id"], 20)  # -> 1 (banker's-rounding discriminator)
+    await _rate(client, o["id"], 20)  # -> 1 (clamped floor; 50/90 are the bankers pins)
     body = await _ok(client, "/rest/getAlbumList2", type="highest")
     albums = _list_albums(body, "albumList2")
     assert [a["id"] for a in albums] == [

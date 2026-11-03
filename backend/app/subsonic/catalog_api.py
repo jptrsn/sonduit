@@ -21,7 +21,8 @@ the DB through ``request.app.state.db``. ``SubsonicError`` propagates
 uncaught; the registered handler renders it. Payload shapes are the frozen
 contract (facts 1/6/8): required keys always present, ``userRating`` a
 1-5 half-up mapping of the 0-100 owner rating (``max(1, min(5, int(r/20 +
-0.5)))`` — Python's banker's rounding is ruled out: rating 20 is 1, not 2).
+0.5)))`` — Python's banker's rounding is ruled out: ratings 50/90 land on
+3/5, not round()'s 2/4).
 """
 
 from collections.abc import Awaitable, Callable
@@ -293,12 +294,16 @@ async def get_random_songs(request, p: Params) -> Response:
         raise SubsonicError(0, "Genre and year filtering are not supported")
     size = _parse_size(p.get("size"))
     ratings = await _user_ratings(request, cred)
-    albums = await fetch_albums(request.app.state.db)
-    by_track = {row["id"]: (row, album) for album in albums for row in album.tracks}
-    # Read-only random draw (no ORDER BY RANDOM() in catalog.py's model).
+    # Draw ids BEFORE reading the views (both autocommit reads, invariant
+    # 17): a lazy-insert row landing between the two reads is then simply
+    # not eligible (absent from the draw) instead of drawn-but-missing
+    # from the lookup and silently dropped (short list). Read-only random
+    # draw (no ORDER BY RANDOM() in catalog.py's model).
     picked = await request.app.state.db.query(
         "SELECT id FROM tracks ORDER BY RANDOM() LIMIT ?", (size,)
     )
+    albums = await fetch_albums(request.app.state.db)
+    by_track = {row["id"]: (row, album) for album in albums for row in album.tracks}
     songs = []
     for row in picked:
         entry = by_track.get(row["id"])
@@ -384,10 +389,16 @@ def _ordered_albums(
     return sorted(albums, key=lambda a: _highest_key(a, ratings))
 
 
-async def _random_albums(request: Request, albums: list[AlbumGroup]) -> list[AlbumGroup]:
+async def _random_albums(request: Request) -> list[AlbumGroup]:
     """Album groups in ``ORDER BY RANDOM()`` member-draw order (first drawn
-    member fixes its album's place); callers assert membership/count only."""
+    member fixes its album's place); callers assert membership/count only.
+
+    Draws ids BEFORE reading the views (both autocommit reads, invariant
+    17): a lazy-insert row landing between the two reads is then simply
+    not eligible (absent from the draw) instead of drawn-but-missing from
+    the lookup and silently dropped (short list)."""
     drawn = await request.app.state.db.query("SELECT id FROM tracks ORDER BY RANDOM()")
+    albums = await fetch_albums(request.app.state.db)
     by_track = {row["id"]: album for album in albums for row in album.tracks}
     ordered: list[AlbumGroup] = []
     seen: set[str] = set()
@@ -413,10 +424,11 @@ async def _album_list(
     size = _parse_size(p.get("size"))
     offset = _parse_offset(p.get("offset"))
     ratings = await _user_ratings(request, cred)
-    albums = await fetch_albums(request.app.state.db)
     if list_type == "random":
-        ordered = await _random_albums(request, albums)
+        # _random_albums reads the views itself, AFTER its draw.
+        ordered = await _random_albums(request)
     else:
+        albums = await fetch_albums(request.app.state.db)
         ordered = _ordered_albums(list_type, albums, ratings)
     page = ordered[offset : offset + size]
     return ok(request, {envelope_key: {"album": [build_entry(a, ratings) for a in page]}})
