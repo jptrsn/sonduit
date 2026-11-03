@@ -49,7 +49,7 @@ from fastapi.testclient import TestClient
 from app.db.repositories import get_or_insert_track
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.main import create_app
-from app.subsonic import nowplaying
+from app.subsonic import annotation_api, nowplaying
 from app.subsonic.ids import song_id
 from tests.ma_fixtures import MockMA
 
@@ -370,6 +370,24 @@ async def test_search_query_required_10(client, path, key):
 
 
 @pytest.mark.parametrize(
+    "path,key",
+    [("/rest/search2", "searchResult2"), ("/rest/search3", "searchResult3")],
+)
+async def test_search_whitespace_only_query_fails_10(client, path, key):
+    """Review R1-3: ``require`` passes any non-blank string, so a
+    whitespace-only ``query`` survived the gate and then stripped to the
+    ``%%`` match-everything filter — ok-for-everything while ``query=""``
+    is the 10, a surprising asymmetry. Whitespace-only is the 10 too; the
+    ok control pins that a real query still serves the hit (and the
+    match-all-fall-through had teeth: it used to return every song)."""
+    await _track(client, "local", "qw", "Whitespace Probe", artist="W", album="WA")
+    control = await _ok(client, path, query="Whitespace")
+    assert len(control[key]["song"]) == 1  # ok control: the route serves the hit
+    body = await _fail(client, path, 10, query="   ")
+    assert body["error"]["message"] == "Required query parameter not specified"
+
+
+@pytest.mark.parametrize(
     "param", ["artistCount", "artistOffset", "albumCount", "albumOffset", "songCount", "songOffset"]
 )
 @pytest.mark.parametrize("value", BAD_NUMBERS)
@@ -636,6 +654,37 @@ async def test_star_repeated_ids_star_all(client):
         assert stored is not None and STAR_SHAPE.match(stored["starred_at"])
 
 
+async def test_star_batch_is_one_transaction(client, monkeypatch):
+    """Review R1-4 batch atomicity: existence is checked all-or-nothing
+    up-front, but the per-id writes used to run in their OWN transactions
+    — a mid-list failure would leave the earlier writes committed. The
+    write loop now runs inside ONE ``db.transaction()`` and
+    ``Database.transaction`` is reentrant (database.py), so each
+    ``set_starred``'s inner transaction JOINS the outer one. Proof:
+    monkeypatch ``set_starred`` to raise on the SECOND id — the FIRST id's
+    write must NOT have persisted (the outer ROLLBACK took it). The
+    RuntimeError propagates through TestClient (raise_server_exceptions),
+    which is itself the mid-list-failure simulation (no deleter exists to
+    produce one for real). monkeypatch restores the real primitive."""
+    a = await _track(client, "local", "sa1", "Atomic One", artist="Ann", album="A")
+    b = await _track(client, "local", "sa2", "Atomic Two", artist="Bob", album="B")
+    calls = []
+    real = annotation_api.set_starred
+
+    async def explode_on_second(db, track_id, user_id, value):
+        calls.append(track_id)
+        if len(calls) == 2:
+            raise RuntimeError("mid-list failure")
+        return await real(db, track_id, user_id, value)
+
+    monkeypatch.setattr(annotation_api, "set_starred", explode_on_second)
+    with pytest.raises(RuntimeError, match="mid-list failure"):
+        await _ok(client, "/rest/star", id=[song_id(a["id"]), song_id(b["id"])])
+    assert calls == [a["id"], b["id"]]  # the second write really was attempted
+    assert await _starred_row(client, a["id"]) is None  # rolled back WITH the batch
+    assert await _starred_row(client, b["id"]) is None
+
+
 @pytest.mark.parametrize("path", ["/rest/star", "/rest/unstar"])
 async def test_star_without_any_id_is_success_noop(client, path):
     await _track(client, "local", "s9", "No Ids", artist="Ann", album="A")
@@ -882,6 +931,17 @@ async def test_scrobble_increments_play_count_and_stamps_last_played(client):
     assert STAR_SHAPE.match(stats["last_played"]), stats
 
 
+async def test_scrobble_without_id_fails_10(client):
+    """``id`` is REQUIRED per subsonic.org (review R1-1): the no-id request
+    used to fall through to the ok no-op. setRating's ``require`` idiom
+    (sibling handler) answers 10 — star/unstar's pinned empty-list success
+    does NOT extend here. _fail's ok-ping control pins the route works
+    authenticated."""
+    await _track(client, "local", "x0a", "Idless Scrobble", artist="Ann", album="Alpha")
+    body = await _fail(client, "/rest/scrobble", 10)
+    assert body["error"]["message"] == "Required id parameter not specified"
+
+
 async def test_scrobble_time_param_accepted_and_ignored(client):
     """The recorded deviation (fact 8): ``time`` is accepted but NEVER lands
     — last_played is now_utc(), not the client stamp. Teeth: 100000 ms is
@@ -910,6 +970,35 @@ async def test_scrobble_multi_id_updates_all_rows(client):
     for row in (a, b):
         stats = await _stats(client, row["id"])
         assert stats["play_count"] == 1 and STAR_SHAPE.match(stats["last_played"]), stats
+
+
+async def test_scrobble_batch_is_one_transaction(client, monkeypatch):
+    """Review R1-4 batch atomicity (counter path): the per-id
+    ``update_playback_stats`` writes now share ONE outer
+    ``db.transaction()`` (reentrant — each primitive's inner transaction
+    joins it), so a mid-list failure rolls the whole batch back instead of
+    leaving earlier (c)-trigger increments committed. Proof: monkeypatch
+    ``update_playback_stats`` to raise on the SECOND id — the FIRST id's
+    counters must stay at baseline. monkeypatch restores the primitive;
+    the ordinary multi-id pin above covers the success path."""
+    a = await _track(client, "local", "xa1", "Atomic Scrub One", artist="Ann", album="A")
+    b = await _track(client, "local", "xa2", "Atomic Scrub Two", artist="Bob", album="B")
+    calls = []
+    real = annotation_api.update_playback_stats
+
+    async def explode_on_second(db, track_id, event):
+        calls.append(track_id)
+        if len(calls) == 2:
+            raise RuntimeError("mid-list failure")
+        return await real(db, track_id, event)
+
+    monkeypatch.setattr(annotation_api, "update_playback_stats", explode_on_second)
+    with pytest.raises(RuntimeError, match="mid-list failure"):
+        await _ok(client, "/rest/scrobble", id=[song_id(a["id"]), song_id(b["id"])])
+    assert calls == [a["id"], b["id"]]  # the second write really was attempted
+    baseline = {"play_count": 0, "last_played": None}
+    assert await _stats(client, a["id"]) == baseline  # rolled back WITH the batch
+    assert await _stats(client, b["id"]) == baseline
 
 
 async def test_scrobble_mixed_valid_invalid_list_writes_nothing(client):
@@ -950,6 +1039,30 @@ async def test_scrobble_submission_true_does_not_feed_the_ring(client):
     stats = await _stats(client, row["id"])
     assert stats["play_count"] == 1 and STAR_SHAPE.match(stats["last_played"])
     assert (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"] == {"entry": []}
+
+
+async def test_scrobble_unrecognized_submission_fails_toward_ring(client):
+    """Review R1-2: an unrecognized ``submission`` spelling must fall toward
+    the NON-writing branch — the (c)-trigger play_count increment is
+    irreversible and an ambiguous value clearly wasn't "true". ``0``/``yes``
+    leave the counters dict-equal to baseline (teeth: the old
+    anything-but-"false" rule incremented on both) and DO appear in
+    getNowPlaying; ``1`` is the accepted counter spelling; empty/absent
+    stay the mandated true default (absent pinned by the increment test
+    above, ``true``/``FALSE`` by their own pins)."""
+    row = await _rich_track(client)
+    baseline = await _stats(client, row["id"])
+    assert baseline == {"play_count": 7, "last_played": "2026-03-01T00:00:00.000000Z"}
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="0")
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="yes")
+    assert await _stats(client, row["id"]) == baseline  # counters frozen
+    entry = (await _ok(client, "/rest/getNowPlaying"))["nowPlaying"]["entry"]
+    assert [e["id"] for e in entry] == [song_id(row["id"]), song_id(row["id"])]
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="1")
+    stats = await _stats(client, row["id"])
+    assert stats["play_count"] == 8 and STAR_SHAPE.match(stats["last_played"])
+    await _ok(client, "/rest/scrobble", id=song_id(row["id"]), submission="")
+    assert (await _stats(client, row["id"]))["play_count"] == 9  # empty -> true
 
 
 # --- submission=false: counters frozen (fact 7) + the ring (U3-C5) ------------------

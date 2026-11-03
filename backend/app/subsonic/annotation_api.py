@@ -13,11 +13,14 @@ without an insert). Writes land only in ``user_ratings``: ``tracks`` stays
 byte-identical (invariant 2) and Music Assistant is never touched (NFR-1).
 
 Step 3 adds the play-event pair: ``scrobble`` (song ids only — the same
-refusal discipline as star; all-or-nothing existence before ANY effect;
+refusal discipline as star, but ``id`` is REQUIRED (10) — no empty-id
+no-op; all-or-nothing existence before ANY effect;
 ``submission`` default true → ``update_playback_stats(db, id, "played")``
 per id, invariant 2's sanctioned (c)-trigger and the documented boundary
-against parked invariant 13's inbound-scrobble ingestion, and false →
-append the Child to the in-memory now-playing ring with counters frozen;
+against parked invariant 13's inbound-scrobble ingestion, and anything
+that is not an explicit true/1 — "false"/"0" and unrecognized spellings
+alike → append the Child to the in-memory now-playing ring with counters
+frozen, ambiguity never triggering the (c)-trigger;
 ``time`` accepted-and-ignored, the stamp is always ``now_utc()``,
 invariant 16, the recorded deviation) and ``getNowPlaying`` (auth-gated
 render of ``nowplaying``'s ring, newest-first, ``minutesAgo`` floored).
@@ -154,6 +157,11 @@ async def _paged_children(
 async def _search_partitions(request: Request, p: Params, envelope_key: str) -> Response:
     cred = await authenticate(request, request.app.state.db)
     require(p, "query")
+    if not p.get("query").strip():
+        # require passes any non-blank string, but a whitespace-only query
+        # strips to the "" -> "%%" match-everything filter: the same 10 as
+        # query="" (review R1-3, no surprising ok-vs-10 asymmetry).
+        raise SubsonicError(10, "Required query parameter not specified")
     song_count = _parse_count(p.get("songCount"), "songCount")
     song_offset = _parse_offset(p.get("songOffset"), "songOffset")
     album_count = _parse_count(p.get("albumCount"), "albumCount")
@@ -221,9 +229,11 @@ async def _star(request: Request, p: Params, value: bool) -> Response:
     the refusal for album/artist IDS). All-or-nothing (pinned): every id
     parses through ``parse_song_id`` (other malformed/foreign -> 70) and
     every track exists (missing -> 70) BEFORE the first write, so a
-    mid-list miss leaves nothing written; an empty id list is the pinned
-    success no-op. The response is the empty success payload — no extra
-    envelope keys."""
+    mid-list miss leaves nothing written, and the writes share ONE
+    reentrant ``db.transaction()`` (review R1-4) so even a failure
+    BETWEEN writes rolls the whole batch back; an empty id list is the
+    pinned success no-op. The response is the empty success payload — no
+    extra envelope keys."""
     cred = await authenticate(request, request.app.state.db)
     if p.getlist("albumId") or p.getlist("artistId"):
         raise SubsonicError(0, STAR_UNSUPPORTED)
@@ -238,11 +248,16 @@ async def _star(request: Request, p: Params, value: bool) -> Response:
     for track_id in track_ids:
         if await get_track_by_id(db, track_id) is None:
             raise SubsonicError(70, WRONG_ID)
-    for track_id in track_ids:
-        try:
-            await set_starred(db, track_id, cred["user_id"], value)
-        except LookupError as exc:  # deleted between the check and the write
-            raise SubsonicError(70, WRONG_ID) from exc
+    # One transaction for the whole batch (review R1-4): Database.transaction
+    # is reentrant, so each set_starred's inner transaction joins this one —
+    # a mid-list failure rolls every earlier write back (the batch is
+    # atomic, not just all-or-nothing on the up-front existence check).
+    async with db.transaction():
+        for track_id in track_ids:
+            try:
+                await set_starred(db, track_id, cred["user_id"], value)
+            except LookupError as exc:  # deleted between the check and the write
+                raise SubsonicError(70, WRONG_ID) from exc
     return ok(request, {})
 
 
@@ -314,26 +329,38 @@ async def set_rating(request, p: Params) -> Response:
 
 
 async def scrobble(request, p: Params) -> Response:
-    """scrobble (fact 8, D6, U3-C4): repeated ``id`` song ids act; an
+    """scrobble (fact 8, D6, U3-C4): ``id`` is REQUIRED (subsonic.org,
+    ``require`` -> error 10 — no empty-id success no-op, unlike star);
+    repeated ``id`` song ids act; an
     al-/ar-shaped id is the error-0 refusal (song-only, star's discipline
     mirrored), any other non-tr shape -> 70 through ``parse_song_id``. The
     list is all-or-nothing (star's idiom): every track exists (via
     ``get_track_by_id``) BEFORE any effect, so a mixed valid+invalid list
     writes nothing — the valid row's counters stay put and the foreign id
-    inserts no tracks row (invariant 2: the 70 is not a lazy insert).
-    ``submission`` (default "true", case-insensitive; anything but
-    "false" takes the counter path): true ->
+    inserts no tracks row (invariant 2: the 70 is not a lazy insert) —
+    and the counter writes share one reentrant ``db.transaction()``
+    (review R1-4), making the batch atomic even against a mid-batch
+    failure.
+    ``submission`` is classified explicitly (review R1-2): absent/empty ->
+    true (the mandated default), "true"/"1" (case-insensitive) ->
     ``update_playback_stats(db, id, "played")`` per id — invariant 2's
     sanctioned (c)-trigger, the documented boundary against parked
     invariant 13's inbound-scrobble ingestion (own-client events, no
-    external pull) — and the ring is NOT touched; false -> counters frozen
-    (fact 7) and each Child is appended to the now-playing ring under the
-    credential's username, the ring NOT fed on the counter path (mutually
-    exclusive). ``time`` is accepted and IGNORED: last_played is always
-    ``now_utc()`` (invariant 16, the recorded spec deviation — a
-    client-supplied stamp never lands). The response is the empty success
-    payload (fact 8) — no extra envelope keys."""
+    external pull) — and the ring is NOT touched; "false"/"0" -> counters
+    frozen (fact 7) and each Child appended to the now-playing ring under
+    the credential's username; ANY OTHER spelling -> the ring too,
+    because ambiguity must not trigger the irreversible (c)-trigger write
+    (the old anything-but-"false" rule incremented on e.g.
+    ``submission=0`` — the fail-toward-NON-writing ruling). The counter
+    path and ring are mutually exclusive. ``time`` is accepted and
+    IGNORED: last_played is always ``now_utc()`` (invariant 16, the
+    recorded spec deviation — a client-supplied stamp never lands). The
+    response is the empty success payload (fact 8) — no extra envelope
+    keys."""
     cred = await authenticate(request, request.app.state.db)
+    require(p, "id")  # subsonic.org declares id required (setRating's idiom);
+    # there is NO empty-id success no-op here — star/unstar's pinned no-op
+    # does not extend to scrobble (review R1-1).
     db = request.app.state.db
     raw_ids = p.getlist("id")
     if any(raw.startswith(NON_SONG_ID_PREFIXES) for raw in raw_ids):
@@ -342,19 +369,24 @@ async def scrobble(request, p: Params) -> Response:
     for track_id in track_ids:
         if await get_track_by_id(db, track_id) is None:
             raise SubsonicError(70, WRONG_ID)
-    if (p.get("submission") or "true").strip().lower() == "false":
+    submission = (p.get("submission") or "").strip().lower()
+    if submission in {"", "true", "1"}:
+        # One transaction for the whole batch (review R1-4): reentrant, so
+        # update_playback_stats's inner transaction joins this frame — a
+        # mid-batch failure rolls every earlier (c)-trigger increment back.
+        async with db.transaction():
+            for track_id in track_ids:
+                try:
+                    await update_playback_stats(db, track_id, "played")
+                except LookupError as exc:  # deleted between the check and the write
+                    raise SubsonicError(70, WRONG_ID) from exc
+    else:  # "false"/"0" and every unrecognized spelling: ring, counters frozen
         ratings = await _user_ratings(request, cred)
         albums = await fetch_albums(db)
         by_track = {row["id"]: (row, album) for album in albums for row in album.tracks}
         for track_id in track_ids:
             row, album = by_track[track_id]
             nowplaying.append(cred["username"], _child(row, album, ratings))
-    else:
-        for track_id in track_ids:
-            try:
-                await update_playback_stats(db, track_id, "played")
-            except LookupError as exc:  # deleted between the check and the write
-                raise SubsonicError(70, WRONG_ID) from exc
     return ok(request, {})
 
 
