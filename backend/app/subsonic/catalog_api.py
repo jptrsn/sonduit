@@ -177,15 +177,22 @@ def _index_letter(name: str) -> str:
     return first if first.isalpha() else "#"
 
 
+def _int_param(value: str, name: str) -> int:
+    """Strict decimal parse: the raw string must be ASCII digits only. The
+    protocol calls anything else malformed -> error 10, so Python ``int()``
+    leniencies (Arabic-Indic digits, ``_`` separators, whitespace padding,
+    ``+``/``-`` signs) are rejected, not normalised."""
+    if not (value.isascii() and value.isdigit()):
+        raise SubsonicError(10, f"Invalid {name} parameter")
+    return int(value)
+
+
 def _parse_size(value: str | None) -> int:
     """Random/list ``size``: absent -> 10, clamped to [1, 500] (0 stays 0,
     the caller renders the empty list); non-integer or negative -> error 10."""
     if value is None:
         return DEFAULT_LIST_SIZE
-    try:
-        size = int(value)
-    except ValueError:
-        raise SubsonicError(10, "Invalid size parameter") from None
+    size = _int_param(value, "size")
     if size < 0:
         raise SubsonicError(10, "Invalid size parameter")
     return min(size, MAX_LIST_SIZE)
@@ -195,10 +202,7 @@ def _parse_offset(value: str | None) -> int:
     """List ``offset``: absent -> 0; non-integer or negative -> error 10."""
     if value is None:
         return 0
-    try:
-        offset = int(value)
-    except ValueError:
-        raise SubsonicError(10, "Invalid offset parameter") from None
+    offset = _int_param(value, "offset")
     if offset < 0:
         raise SubsonicError(10, "Invalid offset parameter")
     return offset

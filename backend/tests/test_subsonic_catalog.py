@@ -936,6 +936,19 @@ async def test_album_lists_size_default_zero_clamp_and_offset(client):
     await _fail(client, "/rest/getAlbumList", 10, type="alphabeticalByName", offset="")
 
 
+# Protocol says malformed numeric -> 10; bare int() acceptance of Arabic-Indic
+# digits, underscores, padding, and signs is Python-specific leniency and must
+# not leak (review round 3).
+@pytest.mark.parametrize("param", ["size", "offset"])
+@pytest.mark.parametrize("value", ["١٢٣", "1_0", " 5 ", "+5"])
+async def test_size_offset_reject_python_numeric_spellings(client, param, value):
+    for index in range(3):
+        await _album_seed(client, f"a{index}", f"AL{index:02d}", "Padded")
+    control = await _ok(client, "/rest/getAlbumList2", type="alphabeticalByName", size=1)
+    assert len(_list_albums(control, "albumList2")) == 1  # ok control: valid numeric 200s
+    await _fail(client, "/rest/getAlbumList2", 10, type="alphabeticalByName", **{param: value})
+
+
 # --- Step 3 gates: 40 without a credential, zero MA, tracks untouched -----------------
 
 
