@@ -287,3 +287,19 @@ ledger's "U5 START + CONTRACT CHECK (unit-05-rest-media)" section.
   four calls with distinct cids and requires each result to carry its
   OWN cid (teeth proven by temporarily mutating `_resolve_pending` to
   LIFO — the test fails on the crossed results — then reverting).
+
+## Review round 1
+Reviewer (fresh sub-agent, scratch worktree at ca5c320): verdict
+**request-changes** — one blocker, one major, both unprobed lines; all four
+ruling-extensions judged defensible; token/byte discipline, five-branch
+split, getCoverArt fidelity, uri-cache authorization analysis, teardown
+semantics, extend-only fixtures: clean. Gates: pytest 1064 collected all
+green (3 spa runs in scratch tree), ruff clean.
+- FINDING F1 (blocker·fact, `dict.popitem(last=False)` — OrderedDict API on a plain dict): **fixed** (e38adf8). Orchestrator reproduced the sticky 500 live (256 poison entries + stream → TypeError; every later cache-miss 500s). Fix `pop(next(iter(cache)))`; 4 red-first tests (unit 257-put, LIVE both caches prefill-256 → 302, re-put-at-capacity). The frozen ≤256 clause was never OBSERVED before this round — recorded.
+- FINDING F2 (major·fact, `_connected = True` before `_bootstrap` → public call in the window hangs, private reader swallows its result frame): **fixed** (e38adf8). Connected flips only after bootstrap (aligns with the property's own docstring and invariant 22's posture); gated-`get_states` regression test: window → `HACommandError("not connected")` within wait_for(2), pending empty; release → result. `connected`-timing sweep: no existing test required re-timing.
+- FINDING F3 (minor, ledger citations dangling — file gitignored by policy): **rebutted+fixed-in-part** — committing the ledger violates the local-ledger policy; the U5-C1..C12 rulings are now FOLDED into this report (appendix), so every code citation resolves in-tree.
+- FINDING F4 (minor·judgment, unbounded `await fut`): **fixed** (e38adf8) — `_CALL_TIMEOUT_SECONDS = 30.0` module constant, `wait_for` → `HACommandError(... timed out ...)`; black-hole-no-drop test (monkeypatched 0.2s), session survives, next call works.
+- FINDING F5 (nit·fact, "not reachable" misdiagnoses MA 401/403): **fixed** (e38adf8) — our own spec-unpinned message reworded "Music Assistant is not available"; both arms byte-equal pinned.
+- FINDING F6 (nit·judgment, correlation pinned by identical results): **fixed** (e38adf8) — `resolve_media_echo` knob (extend-only); 4 concurrent calls with distinct cids assert per-id results; mutation (LIFO `_resolve_pending`) fails it, reverted grep-confirmed.
+- Orchestrator verification: diff reviewed line-by-line (eviction, connected-flip placement, timeout wrap, message reword); live boundary probes (both caches) 302 + bounded; trio after `uv sync --frozen`: `1068 passed, 3 skipped` / clean / clean.
+- UNKNOWN update: the suite hangs (>300s, zero output) only when a PREVIOUS killed-but-orphaned pytest instance is still alive (concurrent suites contend); two back-to-back clean runs after orphan cleanup: 49.28s / 44.68s, both 1068/3. Operational note: kill orphans before re-running.
