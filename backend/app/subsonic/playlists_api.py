@@ -122,14 +122,26 @@ SONG_PAYLOAD_KEYS = (
 # PlaylistKindError error_type carried in the message.
 SMART_READONLY_MESSAGE = "smart_playlist_readonly: smart playlists are read-only"
 
+# SQLite INTEGER ceiling: id params are bounded BEFORE any bind, so no repo
+# call can OverflowError on an oversized (but int()-able) client integer.
+_MAX_SQLITE_INT = 2**63 - 1
+
 
 def _parse_playlist_id(value: str) -> int:
     """The decimal string this API issues as ``id`` (fact 6). Anything else
     — signed/spaced/non-ASCII digits, the foreign ``tr-``/``al-``/``ar-``
-    shapes — is code 70 (``parse_song_id``'s discipline: a malformed id is
-    what the client sent, i.e. a wrong id, not a malformed request)."""
+    shapes, >4300 digits (``int()``'s ValueError cap), or >2**63-1 (the
+    SQLite INTEGER ceiling) — is code 70 (``parse_song_id``'s discipline: a
+    malformed id is what the client sent, i.e. a wrong id, not a malformed
+    request). Negative is impossible post-``isdigit``."""
     if value.isascii() and value.isdigit():
-        return int(value)
+        try:
+            value_int = int(value)
+        except ValueError:
+            raise SubsonicError(70, WRONG_ID) from None
+        if value_int > _MAX_SQLITE_INT:
+            raise SubsonicError(70, WRONG_ID)
+        return value_int
     raise SubsonicError(70, WRONG_ID)
 
 
@@ -258,8 +270,19 @@ async def _song_payload_items(db, raw_ids: list[str]) -> list[dict]:
     writes, so a mid-list miss reaches no repo call at all."""
     items: list[dict] = []
     for raw in raw_ids:
-        track_id = parse_song_id(raw)
-        row = await get_track_by_id(db, track_id)
+        try:
+            track_id = parse_song_id(raw)
+        except ValueError:
+            # parse_song_id's int() raises ValueError past 4300 digits
+            # (SubsonicError is NOT a ValueError subclass — envelope's own
+            # 70s propagate untouched).
+            raise SubsonicError(70, WRONG_ID) from None
+        try:
+            row = await get_track_by_id(db, track_id)
+        except OverflowError:
+            # The shared parser is unbounded: a huge-but-parsable id must
+            # not OverflowError the bind (U4 answers 70, never 500).
+            raise SubsonicError(70, WRONG_ID) from None
         if row is None:
             raise SubsonicError(70, WRONG_ID)
         items.append({key: row[key] for key in SONG_PAYLOAD_KEYS})
@@ -272,8 +295,11 @@ def _resolve_removals(raw_values: list[str], items: list[dict]) -> list[int]:
     ``songIndexToRemove=1&songIndexToRemove=0`` removes original positions 1
     and 0. Every value is validated before the first removal: non-ASCII
     digit / signed / negative / non-int (``isdigit`` on the ASCII form is
-    the ``_parse_playlist_id`` discipline) and out-of-range (the
-    ``PlaylistItemNotFound`` code mapping) are all 70. The result is
+    the ``_parse_playlist_id`` discipline), >4300 digits (``int()``'s
+    ValueError cap) and out-of-range are all 70 — the range check is a
+    direct pre-check MIRRORING the ``PlaylistItemNotFound`` code mapping's
+    code (that mapping exists only for the race path at the repo call).
+    The result is
     deduplicated by track (a repeated index removes that track ONCE) and
     ordered DESCENDING by resolved index — belt-and-braces, not the reason
     the semantics hold: every index resolves to a track id BEFORE the first
@@ -285,7 +311,11 @@ def _resolve_removals(raw_values: list[str], items: list[dict]) -> list[int]:
     for raw in raw_values:
         if not (raw.isascii() and raw.isdigit()):
             raise SubsonicError(70, WRONG_ID)
-        index = int(raw)
+        try:
+            index = int(raw)
+        except ValueError:
+            # >4300 ASCII digits pass the isdigit gate; int() caps there.
+            raise SubsonicError(70, WRONG_ID) from None
         if index >= len(items):
             raise SubsonicError(70, WRONG_ID)
         resolved[items[index]["id"]] = index
@@ -300,8 +330,9 @@ async def create_playlist(request, p: Params) -> Response:
     trigger-(a) key set and ride ``create_playlist``'s items path —
     ``get_or_insert_track`` stamps ``date_added`` exactly once (invariant 3)
     and duplicate songIds dedup first-wins in the repo (duplicate refs never
-    double-insert; re-naming an existing row re-uses it, cross-provider
-    included, per the repo's (provider, provider_item_id) key). The repo's
+    double-insert; each provider's own (provider, provider_item_id) row
+    re-uses in place — different providers never share a row, the Twins pin
+    in the suite). The repo's
     ``ValueError`` (``_validate_name``) -> 0 verbatim; ``PlaylistKindError``
     -> 0 with its ``error_type`` in the message. Response: the created
     playlist with its entries (1.14's create-returns-playlist)."""

@@ -1021,3 +1021,122 @@ async def test_update_playlist_non_ascii_song_index_to_remove_is_70_with_positio
         [("playlistId", str(meta["id"])), ("songIndexToRemove", "12")],
     )
     assert [e["title"] for e in body["playlist"]["entry"]] == [f"Ay{i}" for i in range(12)]
+
+
+# =================== Round-3 review pins =================================
+#
+# Oversized all-digit params are CLIENT INPUT, never a server fault: past
+# 4300 digits ``int()`` raises ValueError (sys.set_int_max_str_digits) and
+# past 2**63-1 the SQLite INTEGER bind raises OverflowError. Both must
+# answer the code-70 failure envelope (D1), not a plain-text 500. Each
+# negative carries its ok control (two-claim rule) and its byte-identical
+# state assertion.
+
+
+async def test_get_playlist_oversized_digit_id_is_70_envelope(client):
+    # "1"*100 binds OverflowError at get_playlist (int() itself succeeds);
+    # "1"*5000 crashes int() before any bind. Both are wrong ids, both 70.
+    mine = await _create(client, "Mine")
+    control = await _ok(client, "/rest/getPlaylist", id=str(mine["id"]))
+    assert control["playlist"]["id"] == str(mine["id"])  # control: the harness sees it
+    for huge in ("1" * 100, "1" * 5000):
+        response = client.get("/rest/getPlaylist", params=_query(id=huge))
+        assert response.status_code == 200, (len(huge), response.status_code)
+        assert response.headers["content-type"].startswith("application/json")
+        body = response.json()["subsonic-response"]
+        assert body["status"] == "failed"
+        assert body["error"]["code"] == 70, (len(huge), body.get("error"))
+
+
+async def test_update_playlist_oversized_playlist_id_is_70_state_untouched(client):
+    # "1"*400 parses (under the 4300-digit cap) and would OverflowError at
+    # the get_playlist bind; the bound rejects it to 70 BEFORE any repo call.
+    meta, _ = await _seed_order(client)
+    row = await _playlist_row(client, meta["id"])
+    members = await _member_rows(client, meta["id"])
+    body = await _ok(client, "/rest/updatePlaylist", playlistId=str(meta["id"]), comment="ctrl")
+    assert body["playlist"]["comment"] == ""  # ok control: the route answers (pinned no-op)
+    await _fail_multi(
+        client,
+        "/rest/updatePlaylist",
+        70,
+        [("playlistId", "1" * 400), ("songIndexToRemove", "0")],
+    )
+    assert await _playlist_row(client, meta["id"]) == row  # byte-identical
+    assert await _member_rows(client, meta["id"]) == members
+
+
+async def test_delete_playlist_oversized_playlist_id_is_70_playlist_survives(client):
+    mine = await _create(client, "Survivor")
+    await _fail(client, "/rest/deletePlaylist", 70, playlistId="1" * 400)
+    body = await _ok(client, "/rest/getPlaylist", id=str(mine["id"]))  # control: it SURVIVES
+    assert body["playlist"]["name"] == "Survivor"
+
+
+async def test_update_playlist_oversized_song_index_to_remove_is_70_members_unchanged(client):
+    # "1"*5000 passes the isascii+isdigit gate (all ASCII digits) and crashes
+    # int() inside _resolve_removals; "1"*100 already answers 70 at the
+    # range pre-check, so only the >4300-digit case is the regression here.
+    meta, _ = await _seed_order(client)
+    members = await _member_rows(client, meta["id"])
+    await _fail(
+        client,
+        "/rest/updatePlaylist",
+        70,
+        playlistId=str(meta["id"]),
+        songIndexToRemove="1" * 5000,
+    )
+    assert await _member_rows(client, meta["id"]) == members  # byte-equal
+    body = await _ok_multi(
+        client,
+        "/rest/updatePlaylist",
+        [("playlistId", str(meta["id"])), ("songIndexToRemove", "0")],
+    )
+    assert body["playlist"]["songCount"] == 2  # ok control: real removals still work
+
+
+async def test_update_playlist_oversized_song_id_to_add_is_70_members_unchanged(client):
+    # tr-<400 nines>: parse_song_id's int() succeeds (regex + cap both pass)
+    # and get_track_by_id binds OverflowError; tr-<5000 nines>: its int()
+    # raises ValueError. U4 must not 500 on the shared unbounded parser.
+    meta, _ = await _seed_order(client)
+    members = await _member_rows(client, meta["id"])
+    for huge in ("tr-" + "9" * 400, "tr-" + "9" * 5000):
+        await _fail_multi(
+            client,
+            "/rest/updatePlaylist",
+            70,
+            [("playlistId", str(meta["id"])), ("songIdToAdd", huge)],
+        )
+        assert await _member_rows(client, meta["id"]) == members  # byte-equal
+    a = await _track(client, "local", "os-1", "Ok", duration=4)
+    body = await _ok_multi(
+        client,
+        "/rest/updatePlaylist",
+        [("playlistId", str(meta["id"])), ("songIdToAdd", song_id(a["id"]))],
+    )
+    assert body["playlist"]["songCount"] == 4  # ok control: a valid add still lands
+
+
+async def test_create_playlist_oversized_song_id_is_70_creates_nothing(client):
+    # Validate-first already guarantees nothing is written on a 70; this pins
+    # that the oversized id is a 70 (not a 500) with the count unchanged.
+    before = await _playlist_count(client)
+    await _fail(client, "/rest/createPlaylist", 70, name="Huge", songId="tr-" + "9" * 400)
+    assert await _playlist_count(client) == before  # nothing created
+    body = await _ok(client, "/rest/createPlaylist", name="Ok")  # ok control: create works
+    assert body["playlist"]["name"] == "Ok"
+    assert await _playlist_count(client) == before + 1
+
+
+async def test_get_playlist_id_at_sqlite_int_ceiling_is_70_on_both_sides(client):
+    # The BOUND pin: 2**63-1 is NOT rejected by the bound — it answers 70 via
+    # get_playlist-None (no playlist seeded there); 2**63 answers 70 via the
+    # bound (pre-fix it would OverflowError the bind). Both envelopes 70.
+    await _fail(client, "/rest/getPlaylist", 70, id=str(2**63 - 1))
+    await _fail(client, "/rest/getPlaylist", 70, id=str(2**63))
+    # Direct unit teeth on the bound (ok control: the ceiling itself parses).
+    assert _parse_playlist_id("9223372036854775807") == 9223372036854775807
+    with pytest.raises(SubsonicError) as excinfo:
+        _parse_playlist_id("9223372036854775808")
+    assert excinfo.value.code == 70
