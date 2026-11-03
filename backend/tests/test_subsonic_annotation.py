@@ -41,6 +41,7 @@ module-level: an autouse fixture resets it around every test here.
 
 import json
 import re
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -691,6 +692,44 @@ async def test_star_without_any_id_is_success_noop(client, path):
     body = await _ok(client, path)
     assert set(body) == ENVELOPE_KEYS
     assert await client.app.state.db.query("SELECT * FROM user_ratings") == []
+
+
+@pytest.mark.parametrize("path", ["/rest/star", "/rest/unstar"])
+async def test_star_empty_id_list_opens_no_transaction(client, path, monkeypatch):
+    """Review R2: the pinned empty-id success no-op must not touch the WAL
+    write lock — ``Database.transaction`` issues BEGIN IMMEDIATE/COMMIT even
+    for a zero-statement batch, so ``_star`` skips the frame entirely when
+    the id list is empty. Spy on the instance's ``transaction()`` (delegating
+    to the real bound method, so real batches keep working and R1-4's
+    atomicity frame is untouched): ZERO opens during the empty-batch call.
+    Teeth for the negative claim (the two-claim trap): the SAME spy sees the
+    frame when the list is non-empty — the zero is the guard, not a blind
+    spy. The seed runs before the spy is installed so no unrelated open can
+    leak into the count."""
+    row = await _track(client, "local", "s9b", "No Ids Tx", artist="Ann", album="A")
+    await _seed(client)
+    db = client.app.state.db
+    real_transaction = db.transaction
+    opened = []
+
+    @asynccontextmanager
+    async def spy():
+        opened.append(1)
+        async with real_transaction():
+            yield
+
+    monkeypatch.setattr(db, "transaction", spy)
+    response = client.get(path, params=_query())
+    assert response.status_code == 200
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "ok", body
+    assert opened == []  # zero BEGIN IMMEDIATE/COMMIT for the empty batch
+    opened.clear()
+    response = client.get(path, params=_query(id=song_id(row["id"])))
+    assert response.status_code == 200
+    body = response.json()["subsonic-response"]
+    assert body["status"] == "ok", body
+    assert opened  # non-empty still opens the (reentrant) write frame
 
 
 # --- getStarred2 / getStarred ------------------------------------------------------

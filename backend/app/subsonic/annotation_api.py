@@ -232,8 +232,9 @@ async def _star(request: Request, p: Params, value: bool) -> Response:
     mid-list miss leaves nothing written, and the writes share ONE
     reentrant ``db.transaction()`` (review R1-4) so even a failure
     BETWEEN writes rolls the whole batch back; an empty id list is the
-    pinned success no-op. The response is the empty success payload — no
-    extra envelope keys."""
+    pinned success no-op, and it opens NO transaction at all (review R2:
+    the write lock is for statements, not for zero of them). The response
+    is the empty success payload — no extra envelope keys."""
     cred = await authenticate(request, request.app.state.db)
     if p.getlist("albumId") or p.getlist("artistId"):
         raise SubsonicError(0, STAR_UNSUPPORTED)
@@ -252,12 +253,16 @@ async def _star(request: Request, p: Params, value: bool) -> Response:
     # is reentrant, so each set_starred's inner transaction joins this one —
     # a mid-list failure rolls every earlier write back (the batch is
     # atomic, not just all-or-nothing on the up-front existence check).
-    async with db.transaction():
-        for track_id in track_ids:
-            try:
-                await set_starred(db, track_id, cred["user_id"], value)
-            except LookupError as exc:  # deleted between the check and the write
-                raise SubsonicError(70, WRONG_ID) from exc
+    # Guarded on a non-empty list (review R2): the pinned empty-id no-op
+    # must not enter the frame at all — BEGIN IMMEDIATE would take and
+    # release the WAL write lock for zero statements.
+    if track_ids:
+        async with db.transaction():
+            for track_id in track_ids:
+                try:
+                    await set_starred(db, track_id, cred["user_id"], value)
+                except LookupError as exc:  # deleted between the check and the write
+                    raise SubsonicError(70, WRONG_ID) from exc
     return ok(request, {})
 
 
