@@ -120,6 +120,13 @@ API shape").
    a **list** of `MediaItemType | ItemMapping | str` (URIs): one call
    replaces-and-plays a whole playlist. `QueueOption` values: `play`,
    `replace`, `next`, `replace_next`, `add` (models `enums.py`).
+   *Disposition (human, 2026-11-04 — resolves intent-5 U2 review F3):*
+   sonduit sends `shuffle: False` on every launch. Omitting it let MA
+   follow the queue's own persisted shuffle state (controller.py:513-517
+   @ 2.10.6), so a queue left shuffled elsewhere played a positional plan
+   out of order and mislabeled the index-position enrichment. v1 still
+   ships no shuffle control (D8.4) — the client hardcodes False, no
+   param is exposed.
 4. **Full-track stream URLs are queue-session URLs**:
    `{stream_base}/{single|flow}/{session_id}/{queue_id}/{queue_item_id}/{player_id}.{fmt}`
    and the `single` handler 404s unless `session_id ==` the queue's **live**

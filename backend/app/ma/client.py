@@ -200,8 +200,13 @@ class MusicAssistantClient:
     ) -> None:
         """Start/replace queue playback in one call (``player_queues/play_media``).
 
-        Args exactly ``{"queue_id", "media", "option"}`` (MA 2.10.6
-        ``controllers/player_queues/controller.py``; intent 5 facts 2-3).
+        Args exactly ``{"queue_id", "media", "option", "shuffle": False}``
+        (MA 2.10.6 ``controllers/player_queues/controller.py``; intent 5
+        facts 2-3). ``shuffle`` is sent ``False`` deliberately (human
+        decision 2026-11-04, resolving intent-5 U2 review F3): omitting it
+        lets MA follow the queue's own persisted shuffle state, and a
+        queue left shuffled elsewhere would play a positional plan out of
+        order. v1 ships no shuffle control (D8.4), so no param is exposed.
         The full-track queue-session URL is minted here (invariant 18,
         blocker B2) — this is the only way to start full playback. MA
         returns a null result (``web.json_response(None)``), which the
@@ -209,7 +214,12 @@ class MusicAssistantClient:
         """
         await self._command(
             "player_queues/play_media",
-            {"queue_id": queue_id, "media": list(media_uris), "option": option},
+            {
+                "queue_id": queue_id,
+                "media": list(media_uris),
+                "option": option,
+                "shuffle": False,
+            },
         )
 
     async def get_active_queue(self, player_id: str) -> QueueSnapshot | None:

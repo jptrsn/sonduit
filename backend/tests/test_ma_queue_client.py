@@ -18,8 +18,8 @@ PlayerQueue, QueueItem) — intent "Verified external facts" 2-3, 11-12:
   "limit", "offset": 0}`` (limit never > 500, fact 11); ``QueueItem`` has NO
   top-level ``uri`` key — the uri comes from ``media_item.uri`` — and its
   ``streamdetails`` never carries a ``path`` key (serialize="omit", fact 5).
-- ``player_queues/play_media`` args ``{"queue_id", "media", "option"}``;
-  ``music/item_by_uri`` args ``{"uri"}``.
+- ``player_queues/play_media`` args ``{"queue_id", "media", "option",
+  "shuffle": False}``; ``music/item_by_uri`` args ``{"uri"}``.
 """
 
 import inspect
@@ -145,7 +145,10 @@ async def test_list_players_posts_players_all_and_types_result() -> None:
 
 async def test_queue_play_media_single_call_exact_payload() -> None:
     """Criterion 2: queue_play_media sends exactly one player_queues/play_media
-    with args {"queue_id", "media": [<uris in order>], "option": "replace"}."""
+    with args {"queue_id", "media": [<uris in order>], "option": "replace",
+    "shuffle": False} (shuffle:False pinned — human decision 2026-11-04,
+    F3 resolution: the queue's own shuffle state must not reorder a
+    positional plan)."""
     requests: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -160,7 +163,12 @@ async def test_queue_play_media_single_call_exact_payload() -> None:
         await client.aclose()
     assert len(requests) == 1
     assert requests[0]["command"] == "player_queues/play_media"
-    assert requests[0]["args"] == {"queue_id": KITCHEN, "media": uris, "option": "replace"}
+    assert requests[0]["args"] == {
+        "queue_id": KITCHEN,
+        "media": uris,
+        "option": "replace",
+        "shuffle": False,
+    }
 
 
 async def test_queue_play_media_unknown_queue_raises_api_error() -> None:
