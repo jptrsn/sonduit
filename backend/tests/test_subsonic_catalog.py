@@ -495,6 +495,7 @@ async def test_get_song_and_int_params_bound_oversized_digits(client):
             catalog_api._int_param(bad, "size")
         assert excinfo.value.code == 10
         await _fail(client, "/rest/getAlbumList2", 10, type="newest", size=bad)
+    assert catalog_api._int_param("9223372036854775807", "size") == 2**63 - 1
 
 
 async def test_get_artists_ignores_music_folder_id(client):

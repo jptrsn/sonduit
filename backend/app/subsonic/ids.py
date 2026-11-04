@@ -30,7 +30,7 @@ _SONG_ID = re.compile(r"tr-([0-9]+)")
 # bound lives in the shared parsers so EVERY call site is bounded before
 # any bind (playlists_api._parse_playlist_id / catalog_api._int_param
 # import this; no per-site discipline to drift).
-_MAX_SQLITE_INT = 2**63 - 1
+MAX_SQLITE_INT = 2**63 - 1
 
 
 def normalize(value: str) -> str:
@@ -80,7 +80,7 @@ def parse_song_id(value: str) -> int:
     Anything else — ``7``, ``tr-``, signed/spaced digits, and the foreign
     ``al-``/``ar-``/``ca-`` shapes — is the spec-fixed code 70. So are
     oversized decimals: past ``int()``'s ~4300-digit ValueError cap, and
-    over ``_MAX_SQLITE_INT`` (unbindable → can never be issued), both
+    over ``MAX_SQLITE_INT`` (unbindable → can never be issued), both
     decided here rather than crashing 500 at ``int()`` or the bind
     (carried (d), 2026-11-04; the ceiling is kept inclusive-boundary
     correct: 2**63-1 parses, 2**63 answers 70).
@@ -90,13 +90,14 @@ def parse_song_id(value: str) -> int:
             parsed = int(match.group(1))
         except ValueError:
             raise SubsonicError(70, "Wrong ID sent from the client") from None
-        if parsed > _MAX_SQLITE_INT:
+        if parsed > MAX_SQLITE_INT:
             raise SubsonicError(70, "Wrong ID sent from the client")
         return parsed
     raise SubsonicError(70, "Wrong ID sent from the client")
 
 
 __all__ = [
+    "MAX_SQLITE_INT",
     "album_id",
     "artist_id",
     "cover_album_id",

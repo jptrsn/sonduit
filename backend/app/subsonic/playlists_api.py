@@ -85,7 +85,7 @@ from app.subsonic.auth import authenticate
 from app.subsonic.catalog import fetch_albums
 from app.subsonic.catalog_api import WRONG_ID, _child, _starred, _user_ratings
 from app.subsonic.envelope import Params, SubsonicError, ok, require
-from app.subsonic.ids import _MAX_SQLITE_INT, cover_song_id, parse_song_id
+from app.subsonic.ids import MAX_SQLITE_INT, cover_song_id, parse_song_id
 
 # Same shape as router.Handler (the import direction is router -> playlists_api,
 # so the alias is mirrored here rather than imported to avoid a cycle).
@@ -139,7 +139,7 @@ def _parse_playlist_id(value: str) -> int:
             value_int = int(value)
         except ValueError:
             raise SubsonicError(70, WRONG_ID) from None
-        if value_int > _MAX_SQLITE_INT:
+        if value_int > MAX_SQLITE_INT:
             raise SubsonicError(70, WRONG_ID)
         return value_int
     raise SubsonicError(70, WRONG_ID)
@@ -275,7 +275,7 @@ async def _song_payload_items(db, raw_ids: list[str]) -> list[dict]:
         except ValueError:
             # Belt-and-suspenders: the shared parser is self-bounded since
             # carried (d) 2026-11-04 (70 on int()'s ~4300-digit cap and on
-            # >_MAX_SQLITE_INT); SubsonicError is NOT a ValueError
+            # >MAX_SQLITE_INT); SubsonicError is NOT a ValueError
             # subclass — envelope's own 70s propagate untouched either way.
             raise SubsonicError(70, WRONG_ID) from None
         try:
