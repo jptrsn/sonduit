@@ -27,6 +27,7 @@ from app.db.subsonic_credentials import upsert_bootstrap
 from app.db.users import DEFAULT_USER_ID
 from app.ha.config import HAConfig
 from app.ha.listener import HAEventListener
+from app.ingress_guard import peer_allowed, resolve_allow_ip
 from app.ma.client import MAError, MusicAssistantClient
 from app.ma.config import MAConfig
 from app.providers import scope
@@ -115,6 +116,7 @@ def create_app(
     db_path: str | Path | None = None,
     ma_client: MusicAssistantClient | None = None,
     ha_config: HAConfig | None = None,
+    ingress_allow_ip: str | None = None,
 ) -> FastAPI:
     """Application factory.
 
@@ -126,6 +128,10 @@ def create_app(
     ha_config overrides the HA event-bus settings (unit 03, step 3);
     production resolves HAConfig.from_env() (invariant 21, D8) and tests
     point it at the mock HA WS server.
+    ingress_allow_ip overrides the B1 ingress source-IP allowlist
+    (app/ingress_guard.py); production reads SONDUIT_INGRESS_ALLOWLIST
+    (empty = gate off — the dev/compose default; the Supervisor install
+    sets the HA host IP).
     """
     database = Database(resolve_db_path() if db_path is None else Path(db_path))
     ma = ma_client if ma_client is not None else MusicAssistantClient(MAConfig.from_env())
@@ -196,6 +202,26 @@ def create_app(
         path = request.scope["path"]
         if prefix and (path == prefix or path.startswith(prefix + "/")):
             request.scope["path"] = path[len(prefix) :] or "/"
+        return await call_next(request)
+
+    allow_ip = resolve_allow_ip(ingress_allow_ip)
+
+    @application.middleware("http")
+    async def restrict_ingress_source(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        """B1 (HA app security docs): with the gate enabled, only the HA
+        host IP — plus in-container loopback for the image healthcheck —
+        reaches the app at all; everything else is a 403 before any
+        routing, auth, or protocol handling (plain 403: a network-layer
+        denial is not a Subsonic-protocol failure, so no envelope).
+        Registered last, so it runs OUTERMOST — before the ingress-path
+        rewrite too."""
+        if allow_ip is not None and not peer_allowed(
+            request.client.host if request.client else None, allow_ip
+        ):
+            return Response(status_code=403)
         return await call_next(request)
 
     application.include_router(health_router, prefix="/api")
