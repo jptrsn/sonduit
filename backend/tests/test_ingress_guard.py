@@ -133,3 +133,20 @@ async def test_denial_precedes_routing_and_auth(tmp_path: Path) -> None:
     assert unknown.status_code == 403
     assert rest.status_code == 403  # would be an auth envelope if routed
     assert "subsonic-response" not in rest.text
+
+
+def test_resolve_canonicalizes_and_rejects_garbage(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # PR #29 review round 1: the peer comparison is a string compare, so
+    # resolve is the ONE place the operator's value is validated and
+    # canonicalized -- a typo answers gate-OFF-with-loud-log, never a
+    # silent denial of the real HA host.
+    assert resolve_allow_ip("2001:DB8::1") == "2001:db8::1"
+    assert resolve_allow_ip("172.30.32.002") is None
+    assert "not an IP address" in caplog.text
+
+
+def test_predicate_matches_post_canonicalization() -> None:
+    assert peer_allowed("2001:DB8::1", "2001:db8::1") is True  # uvicorn sends canonical peers
+    assert peer_allowed("172.30.32.002", "172.30.32.2") is False  # malformed peer never trusted in
