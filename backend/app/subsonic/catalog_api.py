@@ -394,6 +394,11 @@ async def get_music_directory(request, p: Params) -> Response:
             "id": artist.id,
             "name": artist.name or "",
             "child": [
+                # ``albumCount`` on an album-under-artist directory entry
+                # carries the album's TRACK count -- de facto Subsonic
+                # convention (Subsonic/Navidrome do this; clients read the
+                # key name). Not a typo for songCount; U2 spec (a)
+                # adjudicated 2026-11-04, see unit-02 errata note.
                 {"id": a.id, "name": a.name or "", "isDir": True, "albumCount": a.song_count}
                 for a in albums
             ],

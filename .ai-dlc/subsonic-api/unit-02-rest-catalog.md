@@ -136,3 +136,14 @@ envelope/auth (quote U1's spec shapes verbatim in the brief).
 - [ ] Unknown album/artist/song ids → 70 envelope; unauthenticated → 40
       (U1 regression) (tests).
 - [ ] Gates: backend trio (frontend untouched — N/A).
+
+## Errata note (2026-11-04, human decision — carried-items pass)
+
+- **(a) `albumCount` on album-children is intentional.** The U2 review
+  flagged that the value is a song count under an album-named key
+  (line 62: albums as directory entries `isDir:true, albumCount`).
+  Adjudicated as correct: real Subsonic servers (Subsonic, Navidrome)
+  put `albumCount` on album entries under an artist directory carrying
+  the album's TRACK count, and clients key on the name, not the
+  semantics. Renaming to `songCount` would deviate from the de facto
+  protocol. Do not "fix" this. (`catalog_api.py` carries the comment.)
