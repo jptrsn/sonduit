@@ -130,7 +130,14 @@ def _child(
         "mediaType": "song",
     }
     if row["duration"] is not None:
-        child["duration"] = row["duration"]
+        # The ONE cast for Child.duration (mirrors _playlist's ruling in
+        # playlists_api): MA media_duration floats ride the DB untouched
+        # (trigger-(a) insertion), and the protocol types duration as
+        # integer seconds. Every Child surface — catalog, scrobbles,
+        # now-playing, playlist entries — passes through here, so int()
+        # here is what keeps them all byte-equal by type. Truncation,
+        # same as _playlist (the ratings convention is NOT duration's).
+        child["duration"] = int(row["duration"])
     if row["artwork_url"] is not None:
         child["coverArt"] = cover_song_id(row["id"])
     if row["mb_track_id"] is not None:
@@ -167,7 +174,10 @@ def _album(album: AlbumGroup, ratings: dict[int, int]) -> dict:
         "artist": album.artist or "",
         "artistId": album.artist_id,
         "songCount": album.song_count,
-        "duration": album.duration,
+        # The aggregate's ONE cast (AlbumGroup.duration is a sum of member
+        # durations — int-or-float depending on what MA sent); same rule as
+        # _child's (int() truncation, the _playlist convention).
+        "duration": int(album.duration),
         "created": album.created,
     }
     if album.play_count:
@@ -395,7 +405,7 @@ async def get_music_directory(request, p: Params) -> Response:
             "name": artist.name or "",
             "child": [
                 # ``albumCount`` on an album-under-artist directory entry
-                # carries the album's TRACK count -- de facto Subsonic
+                # carries the album's TRACK count — de facto Subsonic
                 # convention (Subsonic/Navidrome do this; clients read the
                 # key name). Not a typo for songCount; U2 spec (a)
                 # adjudicated 2026-11-04, see unit-02 errata note.

@@ -467,6 +467,22 @@ async def test_indexes_and_artists_share_index_letter_rule(client):
     assert "aardvark" not in [e["name"] for i in artists for e in i["artist"]]
 
 
+async def test_child_and_album_durations_cast_floats_to_int(client):
+    # (c) adjudicated 2026-11-04 (carried-items pass): MA media_duration
+    # floats are stored verbatim (trigger-(a)) but the protocol types
+    # duration as int seconds -- ONE cast in _child (every Child surface,
+    # incl. playlist entries) and the _album aggregate, int() truncation
+    # like _playlist's. Pins value AND type: 10.5 -> 10, not 11 (not the
+    # ratings half-up convention) and never 10.5 on the wire.
+    half = await _track(client, "local", "fd1", "Half", artist="FD", album="Floats", duration=10.5)
+    nine = await _track(client, "local", "fd2", "Nine", artist="FD", album="Floats", duration=201.9)
+    assert (half["duration"], nine["duration"]) == (10.5, 201.9)  # DB stays faithful
+    song = (await _ok(client, "/rest/getSong", id=song_id(half["id"])))["song"]
+    assert song["duration"] == 10 and isinstance(song["duration"], int)
+    album = (await _ok(client, "/rest/getAlbum", id=album_id("Floats", "FD", None)))["album"]
+    assert album["duration"] == 212 and isinstance(album["duration"], int)  # int(212.4)
+
+
 async def test_get_artists_ignores_music_folder_id(client):
     await _seed_index_fixture(client)
     plain = (await _ok(client, "/rest/getArtists"))["artists"]
