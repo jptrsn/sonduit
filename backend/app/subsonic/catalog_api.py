@@ -42,7 +42,7 @@ from app.db.repositories import starred_tracks
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, ArtistGroup, fetch_albums, fetch_artists
 from app.subsonic.envelope import Params, SubsonicError, ok, require
-from app.subsonic.ids import cover_song_id, parse_song_id, song_id
+from app.subsonic.ids import _MAX_SQLITE_INT, cover_song_id, parse_song_id, song_id
 
 # Same shape as router.Handler (the import direction is router -> catalog_api,
 # so the alias is mirrored here rather than imported to avoid a cycle).
@@ -219,10 +219,20 @@ def _int_param(value: str, name: str) -> int:
     """Strict decimal parse: the raw string must be ASCII digits only. The
     protocol calls anything else malformed -> error 10, so Python ``int()``
     leniencies (Arabic-Indic digits, ``_`` separators, whitespace padding,
-    ``+``/``-`` signs) are rejected, not normalised."""
+    ``+``/``-`` signs) are rejected, not normalised. Oversized decimals —
+    past ``int()``'s ~4300-digit ValueError cap, and over
+    ``_MAX_SQLITE_INT`` (these values ride SQL binds: LIMIT/OFFSET/count)
+    — answer the same 10 instead of crashing 500 (carried (d),
+    2026-11-04; same shared-parser discipline as ``parse_song_id``)."""
     if not (value.isascii() and value.isdigit()):
         raise SubsonicError(10, f"Invalid {name} parameter")
-    return int(value)
+    try:
+        parsed = int(value)
+    except ValueError:
+        raise SubsonicError(10, f"Invalid {name} parameter") from None
+    if parsed > _MAX_SQLITE_INT:
+        raise SubsonicError(10, f"Invalid {name} parameter")
+    return parsed
 
 
 def _parse_size(value: str | None) -> int:

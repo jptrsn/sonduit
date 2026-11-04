@@ -483,6 +483,20 @@ async def test_child_and_album_durations_cast_floats_to_int(client):
     assert album["duration"] == 212 and isinstance(album["duration"], int)  # int(212.4)
 
 
+async def test_get_song_and_int_params_bound_oversized_digits(client):
+    # Carried (d), 2026-11-04: getSong id="tr-"+"9"*400 answered 500
+    # (ValueError past int()'s ~4300-digit cap) and oversized-but-able
+    # OverflowError'd the bind; digit params (size/offset/count) had the
+    # same two cliffs. Shared-parser bound: id -> 70, param -> 10.
+    for bad_id in ("tr-" + "9" * 400, "tr-9223372036854775808"):
+        await _fail(client, "/rest/getSong", 70, id=bad_id)
+    for bad in ("9" * 400, "9223372036854775808"):
+        with pytest.raises(catalog_api.SubsonicError) as excinfo:
+            catalog_api._int_param(bad, "size")
+        assert excinfo.value.code == 10
+        await _fail(client, "/rest/getAlbumList2", 10, type="newest", size=bad)
+
+
 async def test_get_artists_ignores_music_folder_id(client):
     await _seed_index_fixture(client)
     plain = (await _ok(client, "/rest/getArtists"))["artists"]

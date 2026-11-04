@@ -104,14 +104,15 @@ async def _song_redirect(db, raw_song_id: str) -> Response:
     try:
         track_id = parse_song_id(raw_song_id)
     except ValueError:
-        # The shared parser's int() caps past ~4300 digits (SubsonicError is
-        # not a ValueError — the shape-70s propagate untouched);
-        # playlists_api._song_payload_items precedent.
+        # Belt-and-suspenders: the shared parser is now self-bounded
+        # (carried (d), 2026-11-04: 70 on both int()'s digit cap and the
+        # SQLite ceiling), so no ValueError escapes by design; the wrap
+        # stays so a parser regression can never 500 this surface.
         raise SubsonicError(70, WRONG_ID) from None
     try:
         row = await get_track_by_id(db, track_id)
     except OverflowError:
-        # Huge-but-parsable ids must not OverflowError the bind (70, 500).
+        # Belt-and-suspenders for the bind, same reasoning as above.
         raise SubsonicError(70, WRONG_ID) from None
     if row is None or row["artwork_url"] is None:
         raise SubsonicError(70, WRONG_ID)

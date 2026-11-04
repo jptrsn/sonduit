@@ -85,7 +85,7 @@ from app.subsonic.auth import authenticate
 from app.subsonic.catalog import fetch_albums
 from app.subsonic.catalog_api import WRONG_ID, _child, _starred, _user_ratings
 from app.subsonic.envelope import Params, SubsonicError, ok, require
-from app.subsonic.ids import cover_song_id, parse_song_id
+from app.subsonic.ids import _MAX_SQLITE_INT, cover_song_id, parse_song_id
 
 # Same shape as router.Handler (the import direction is router -> playlists_api,
 # so the alias is mirrored here rather than imported to avoid a cycle).
@@ -122,9 +122,9 @@ SONG_PAYLOAD_KEYS = (
 # PlaylistKindError error_type carried in the message.
 SMART_READONLY_MESSAGE = "smart_playlist_readonly: smart playlists are read-only"
 
-# SQLite INTEGER ceiling: id params are bounded BEFORE any bind, so no repo
-# call can OverflowError on an oversized (but int()-able) client integer.
-_MAX_SQLITE_INT = 2**63 - 1
+# SQLite INTEGER ceiling (ids.py's shared constant, carried (d)): id params
+# are bounded BEFORE any bind, so no repo call can OverflowError on an
+# oversized (but int()-able) client integer.
 
 
 def _parse_playlist_id(value: str) -> int:
@@ -273,15 +273,16 @@ async def _song_payload_items(db, raw_ids: list[str]) -> list[dict]:
         try:
             track_id = parse_song_id(raw)
         except ValueError:
-            # parse_song_id's int() raises ValueError past 4300 digits
-            # (SubsonicError is NOT a ValueError subclass — envelope's own
-            # 70s propagate untouched).
+            # Belt-and-suspenders: the shared parser is self-bounded since
+            # carried (d) 2026-11-04 (70 on int()'s ~4300-digit cap and on
+            # >_MAX_SQLITE_INT); SubsonicError is NOT a ValueError
+            # subclass — envelope's own 70s propagate untouched either way.
             raise SubsonicError(70, WRONG_ID) from None
         try:
             row = await get_track_by_id(db, track_id)
         except OverflowError:
-            # The shared parser is unbounded: a huge-but-parsable id must
-            # not OverflowError the bind (U4 answers 70, never 500).
+            # Belt-and-suspenders for the bind (the parser's ceiling bound
+            # makes this unreachable by design; U4 answers 70, never 500).
             raise SubsonicError(70, WRONG_ID) from None
         if row is None:
             raise SubsonicError(70, WRONG_ID)

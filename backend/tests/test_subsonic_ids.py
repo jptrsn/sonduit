@@ -311,3 +311,29 @@ def test_parse_song_id_rejects_malformed_and_foreign_shapes_with_70(value):
         parse_song_id(value)
     assert excinfo.value.code == 70
     assert excinfo.value.message == "Wrong ID sent from the client"
+
+
+# --- parse_song_id: oversized digits (carried item (d), 2026-11-04) -------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "tr-" + "9" * 400,  # past int()'s ~4300-digit ValueError cap
+        "tr-9223372036854775808",  # 2**63: over the SQLite INTEGER ceiling
+        "tr-" + "9" * 30,  # comfortably over the ceiling, under the cap
+    ],
+)
+def test_parse_song_id_bounds_oversized_digits_with_70(value):
+    """(d): unbounded int() meant ValueError past ~4300 digits and
+    OverflowError at the SQL bind between 2**63 and that cap — both 500s.
+    An id over the SQLite INTEGER ceiling can never be issued, so it is
+    the same wrong-id answer as any malformed shape (code 70), decided in
+    the shared parser so EVERY call site is bounded before any bind."""
+    with pytest.raises(SubsonicError) as excinfo:
+        parse_song_id(value)
+    assert excinfo.value.code == 70
+
+
+def test_parse_song_id_accepts_the_ceiling_itself():
+    assert parse_song_id("tr-9223372036854775807") == 2**63 - 1
