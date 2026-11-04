@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 import app.playback.plan as plan_module
+from app.api.playback import PlanItem
 from app.db import (
     PlaylistNotFound,
     add_items,
@@ -131,6 +132,23 @@ async def test_static_plan_order_fields_and_chain(db):
     # `track` is the DB row object (the playlist-item row get_items returns).
     rows = await get_items(db, "test-user", meta)
     assert [i["track"] for i in plan.items] == rows
+
+
+async def test_plan_duration_casts_float_member_to_int(db):
+    # PR #29 review round 1 (same class as the Subsonic (c) adjudication):
+    # PlanItem.duration is frozen int | None, so a REAL (MA-float) member
+    # ValidationError'd every plan endpoint to a 500. ONE int() at the
+    # _item_from_row projection, truncation like _child/_playlist; the
+    # `track` row stays verbatim (frozen D6) -- the faithful DB row is
+    # pinned on both sides.
+    meta = await create_playlist(db, "test-user", "FLOATS")
+    await add_items(db, "test-user", meta["id"], [_item("f1", "Half", duration=61.5)])
+    rows = await get_items(db, "test-user", meta)
+    assert rows[0]["duration"] == 61.5  # DB stays faithful (trigger-(a))
+    plan = await build_plan(db, "test-user", playlist_id=meta["id"])
+    assert plan.items[0]["duration"] == 61 and isinstance(plan.items[0]["duration"], int)
+    assert plan.items[0]["track"]["duration"] == 61.5  # row verbatim
+    PlanItem(**plan.items[0])  # the frozen response model accepts it (was a 500)
 
 
 async def test_smart_plan_order_equals_get_items(db):
