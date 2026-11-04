@@ -147,3 +147,13 @@ envelope/auth (quote U1's spec shapes verbatim in the brief).
   the album's TRACK count, and clients key on the name, not the
   semantics. Renaming to `songCount` would deviate from the de facto
   protocol. Do not "fix" this. (`catalog_api.py` carries the comment.)
+- **(b) getArtists/getIndexes share the RULE, not the keys.** Both index
+  endpoints apply `_index_letter` to their own source string
+  (artist-group name / album first-seen stored artist). Per-entry rule
+  identity is the invariant (pinned by
+  `test_indexes_and_artists_share_index_letter_rule`); cross-endpoint
+  letter identity is NOT required — an album merged via a shared
+  `mb_album_id` can be filed under its first-seen artist's letter while
+  a member artist forms no artist group at all. Accepted by human
+  decision 2026-11-04; do not "unify" the endpoints by re-keying
+  getIndexes off artist-group rows.

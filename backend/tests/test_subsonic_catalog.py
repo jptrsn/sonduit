@@ -424,6 +424,49 @@ async def test_index_letters_sorted_across_letters(client):
     assert [e["name"] for i in indexes["index"] for e in i["artist"]] == ["Y", "X", "Z"]
 
 
+async def test_indexes_and_artists_share_index_letter_rule(client):
+    # U2 spec (b), adjudicated 2026-11-04 (carried-items pass): the two
+    # index endpoints share ONE keying rule -- _index_letter -- applied to
+    # each endpoint's own source string (artist-group name / album's
+    # first-seen stored artist). This pins the rule per entry, not just
+    # the sorted letters, so an edit that makes either side diverge fails
+    # here. The drift arm (album "Shared": two tracks merged via a shared
+    # mb_album_id, stored artist = first-seen "Bee", member artist
+    # "aardvark" never forming an artist group) shows cross-endpoint
+    # letter identity is NOT the invariant -- per-entry rule identity is.
+    await _track(
+        client, "local", "s1", "Shared One", artist="Bee", album="Shared", mb_album_id="mb-drift"
+    )
+    await _track(
+        client,
+        "local",
+        "s2",
+        "Shared Two",
+        artist="aardvark",
+        album="Shared",
+        mb_album_id="mb-drift",
+    )
+    await _track(client, "local", "s3", "Digits", artist="404 Club", album="Digits LP")
+    await _track(client, "local", "s4", "Nothing", artist="", album="Empty LP")
+    artists = (await _ok(client, "/rest/getArtists"))["artists"]["index"]
+    for bucket in artists:
+        for entry in bucket["artist"]:
+            assert bucket["name"] == catalog_api._index_letter(entry["name"]), entry
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]["index"]
+    for bucket in indexes:
+        for entry in bucket["artist"]:
+            assert bucket["name"] == catalog_api._index_letter(entry["artist"]), entry
+    assert [i["name"] for i in artists] == ["#", "B"]  # "#" sorts first (byte order)
+    assert [e["name"] for i in artists for e in i["artist"]] == ["", "404 Club", "Bee"]
+    assert [i["name"] for i in indexes] == ["#", "B"]
+    shared = [e for i in indexes for e in i["artist"] if e["name"] == "Shared"]
+    assert len(shared) == 1 and shared[0]["artist"] == "Bee"  # first-seen member
+    # The dead-end case, pinned as accepted behavior: "aardvark" is a
+    # track artist but forms no artist group, so it has no getArtists
+    # bucket -- getIndexes' B is not required to mirror getArtists' keys.
+    assert "aardvark" not in [e["name"] for i in artists for e in i["artist"]]
+
+
 async def test_get_artists_ignores_music_folder_id(client):
     await _seed_index_fixture(client)
     plain = (await _ok(client, "/rest/getArtists"))["artists"]
