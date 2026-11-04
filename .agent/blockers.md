@@ -79,3 +79,9 @@ Format for new entries (append at the bottom, keep numbers):
   full-track stream-URL assumption was reintroduced anywhere (invariant 18
   held under review). Status stays **open**: the limitation is upstream in
   MA 2.10.x; U4/U5 ship the UI over the same seam.
+- Tripwire (2026-11-04, human decision): `tests/test_ma_queue_client.py::
+  test_b2_tripwire_mockma_has_no_stream_url_command` pins that MockMA —
+  our proxy for the MA command surface — answers 400 "unknown command"
+  for every stream-URL-shaped command name. If MA ships the command API,
+  the mock drift will fail this test; then re-open B2 and revisit
+  invariant 18 rather than deleting the pin.

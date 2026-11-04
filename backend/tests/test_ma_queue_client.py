@@ -482,3 +482,36 @@ async def test_mockma_play_is_deterministic_and_unknown_queue_400s() -> None:
     assert response.status_code == 400
     assert response.headers["content-type"].startswith("text/plain")
     assert response.text
+
+
+async def test_b2_tripwire_mockma_has_no_stream_url_command() -> None:
+    """B2 (blockers.md) / invariant 18 tripwire.
+
+    Verified against MA 2.10.6: the command API mints no per-item stream
+    URL (0 of 186 commands; ``StreamDetails.path`` is serialize-omit), so
+    full-track URLs only exist as queue-session URLs (play_media, shipped
+    PR #20) and the only item-keyed URL is the 60 s preview token route.
+    Plans therefore carry ``stream_url: None`` and previews resolve lazily.
+
+    If this test fails because one of these command names now ANSWERS in
+    MockMA, that means MA grew the command API we were missing — do not
+    just delete the entry: re-open B2, revisit invariant 18, and re-decide
+    whether full-track sync can bypass the queue flow.
+    """
+    mock = MockMA()
+    for command in (
+        "music/get_stream_url",
+        "music/stream_url",
+        "music/tracks/stream",
+        "player_queues/get_stream_url",
+        "players/get_stream_url",
+        "streams/get_url",
+    ):
+        request = httpx.Request(
+            "POST",
+            f"{BASE}/api",
+            content=json.dumps({"message_id": "m-b2", "command": command, "args": {}}).encode(),
+        )
+        response = mock.handler(request)
+        assert response.status_code == 400, command
+        assert "unknown command" in response.text, command
