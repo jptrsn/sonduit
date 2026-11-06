@@ -47,6 +47,17 @@ def resolve_allow_ip(override: str | None = None) -> str | None:
     value = raw.strip()
     if not value:
         return None
+    if "%" in value:
+        # A link-local scope id can never appear on a connection peer
+        # (uvicorn presents the bare address), so a scoped value would
+        # validate yet never match -- the same silent-denial class the
+        # canonicalization exists to kill: gate OFF, loudly.
+        logger.error(
+            "%s=%r carries an IPv6 scope id no peer can present; ingress gate stays OFF",
+            ALLOWLIST_ENV,
+            value,
+        )
+        return None
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:

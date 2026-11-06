@@ -109,7 +109,7 @@ point (plus the `_album` aggregate), mirroring U4's `_playlist` ruling —
 floats no longer reach the wire; pins: DB stays faithful, `10.5→10`,
 `212.4→212`. (d) the oversized-digit 500 class is closed **at the shared
 parsers**: `parse_song_id` bounds `int()`'s ~4300-digit ValueError and
-`> _MAX_SQLITE_INT` with code 70, `_int_param` likewise with code 10
+`> MAX_SQLITE_INT` with code 70, `_int_param` likewise with code 10
 (invalid-rating keeps its frozen code 0), the constant lives in `ids.py`
 imported by `playlists_api`; U4's per-site wraps remain as
 belt-and-suspenders; reviewer controls (`setRating id="tr-"+"9"*400`,

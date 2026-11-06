@@ -150,3 +150,12 @@ def test_resolve_canonicalizes_and_rejects_garbage(
 def test_predicate_matches_post_canonicalization() -> None:
     assert peer_allowed("2001:DB8::1", "2001:db8::1") is True  # uvicorn sends canonical peers
     assert peer_allowed("172.30.32.002", "172.30.32.2") is False  # malformed peer never trusted in
+
+
+def test_resolve_rejects_scoped_ipv6(caplog: pytest.LogCaptureFixture) -> None:
+    # Review round 2: ipaddress happily parses fe80::1%eth0, but a
+    # connection peer is presented bare by uvicorn -- a scoped allow value
+    # would validate and never match (silent denial of the real host).
+    # Gate OFF with a loud log, like any other unusable value.
+    assert resolve_allow_ip("fe80::1%eth0") is None
+    assert "scope id" in caplog.text

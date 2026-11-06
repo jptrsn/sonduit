@@ -479,6 +479,10 @@ async def test_child_and_album_durations_cast_floats_to_int(client):
     assert (half["duration"], nine["duration"]) == (10.5, 201.9)  # DB stays faithful
     song = (await _ok(client, "/rest/getSong", id=song_id(half["id"])))["song"]
     assert song["duration"] == 10 and isinstance(song["duration"], int)
+    # nine is the distinguishing member: round(201.9)=202 != int(201.9)=201,
+    # so this arm (not 10.5, where both agree) pins truncation (review R2).
+    nine_song = (await _ok(client, "/rest/getSong", id=song_id(nine["id"])))["song"]
+    assert nine_song["duration"] == 201
     album = (await _ok(client, "/rest/getAlbum", id=album_id("Floats", "FD", None)))["album"]
     assert album["duration"] == 212 and isinstance(album["duration"], int)  # int(212.4)
 
