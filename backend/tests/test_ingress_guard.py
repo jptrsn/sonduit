@@ -159,3 +159,12 @@ def test_resolve_rejects_scoped_ipv6(caplog: pytest.LogCaptureFixture) -> None:
     # Gate OFF with a loud log, like any other unusable value.
     assert resolve_allow_ip("fe80::1%eth0") is None
     assert "scope id" in caplog.text
+
+
+def test_resolve_folds_ipv4_mapped_values() -> None:
+    # Round-3 nit: ipaddress parses '::ffff:172.30.32.2' but str() gives
+    # the hex form, unmatchable against dotted-quad peers (uvicorn binds
+    # IPv4) -- an operator's mapped entry must fold to the mapped v4
+    # rather than silently deny the host it meant to allow.
+    assert resolve_allow_ip("::ffff:172.30.32.2") == "172.30.32.2"
+    assert peer_allowed("172.30.32.2", "172.30.32.2") is True

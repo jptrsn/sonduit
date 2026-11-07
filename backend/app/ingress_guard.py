@@ -59,10 +59,16 @@ def resolve_allow_ip(override: str | None = None) -> str | None:
         )
         return None
     try:
-        return str(ipaddress.ip_address(value))
+        address = ipaddress.ip_address(value)
     except ValueError:
         logger.error("%s=%r is not an IP address; ingress gate stays OFF", ALLOWLIST_ENV, value)
         return None
+    # Round-3 nit: an IPv4-mapped v6 value str()s to the hex form
+    # ('::ffff:172.30.32.2' -> '::ffff:ac1e:2002'), which could never
+    # match the dotted-quad peers uvicorn presents (IPv4 --host) --
+    # the same silent-denial class as the scope id, so fold to the
+    # mapped v4 rather than deny quietly.
+    return str(getattr(address, "ipv4_mapped", None) or address)
 
 
 def peer_allowed(peer: str | None, allow_ip: str) -> bool:
