@@ -11,6 +11,17 @@ _STATIC_ENV_VARS = ("SONDUIT_STATIC_DIR",)
 
 _SUBSONIC_ENV_VARS = ("SUBSONIC_USERNAME", "SUBSONIC_PASSWORD", "SUBSONIC_API_KEYS")
 
+_INGRESS_ENV_VARS = ("SONDUIT_INGRESS_ALLOWLIST",)
+
+
+@pytest.fixture(autouse=True)
+def _ingress_env_scrubbed(monkeypatch):
+    """Hermeticity (B1 gate): create_app resolves SONDUIT_INGRESS_ALLOWLIST
+    at factory time, so a value exported on the dev host would silently
+    403 every non-loopback test peer."""
+    for name in _INGRESS_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture(autouse=True)
 def _ha_env_scrubbed(monkeypatch):

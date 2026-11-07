@@ -424,6 +424,84 @@ async def test_index_letters_sorted_across_letters(client):
     assert [e["name"] for i in indexes["index"] for e in i["artist"]] == ["Y", "X", "Z"]
 
 
+async def test_indexes_and_artists_share_index_letter_rule(client):
+    # U2 spec (b), adjudicated 2026-11-04 (carried-items pass): the two
+    # index endpoints share ONE keying rule -- _index_letter -- applied to
+    # each endpoint's own source string (artist-group name / album's
+    # first-seen stored artist). This pins the rule per entry, not just
+    # the sorted letters, so an edit that makes either side diverge fails
+    # here. The drift arm (album "Shared": two tracks merged via a shared
+    # mb_album_id, stored artist = first-seen "Bee", member artist
+    # "aardvark" never forming an artist group) shows cross-endpoint
+    # letter identity is NOT the invariant -- per-entry rule identity is.
+    await _track(
+        client, "local", "s1", "Shared One", artist="Bee", album="Shared", mb_album_id="mb-drift"
+    )
+    await _track(
+        client,
+        "local",
+        "s2",
+        "Shared Two",
+        artist="aardvark",
+        album="Shared",
+        mb_album_id="mb-drift",
+    )
+    await _track(client, "local", "s3", "Digits", artist="404 Club", album="Digits LP")
+    await _track(client, "local", "s4", "Nothing", artist="", album="Empty LP")
+    artists = (await _ok(client, "/rest/getArtists"))["artists"]["index"]
+    for bucket in artists:
+        for entry in bucket["artist"]:
+            assert bucket["name"] == catalog_api._index_letter(entry["name"]), entry
+    indexes = (await _ok(client, "/rest/getIndexes"))["indexes"]["index"]
+    for bucket in indexes:
+        for entry in bucket["artist"]:
+            assert bucket["name"] == catalog_api._index_letter(entry["artist"]), entry
+    assert [i["name"] for i in artists] == ["#", "B"]  # "#" sorts first (byte order)
+    assert [e["name"] for i in artists for e in i["artist"]] == ["", "404 Club", "Bee"]
+    assert [i["name"] for i in indexes] == ["#", "B"]
+    shared = [e for i in indexes for e in i["artist"] if e["name"] == "Shared"]
+    assert len(shared) == 1 and shared[0]["artist"] == "Bee"  # first-seen member
+    # The dead-end case, pinned as accepted behavior: "aardvark" is a
+    # track artist but forms no artist group, so it has no getArtists
+    # bucket -- getIndexes' B is not required to mirror getArtists' keys.
+    assert "aardvark" not in [e["name"] for i in artists for e in i["artist"]]
+
+
+async def test_child_and_album_durations_cast_floats_to_int(client):
+    # (c) adjudicated 2026-11-04 (carried-items pass): MA media_duration
+    # floats are stored verbatim (trigger-(a)) but the protocol types
+    # duration as int seconds -- ONE cast in _child (every Child surface,
+    # incl. playlist entries) and the _album aggregate, int() truncation
+    # like _playlist's. Pins value AND type: 10.5 -> 10, not 11 (not the
+    # ratings half-up convention) and never 10.5 on the wire.
+    half = await _track(client, "local", "fd1", "Half", artist="FD", album="Floats", duration=10.5)
+    nine = await _track(client, "local", "fd2", "Nine", artist="FD", album="Floats", duration=201.9)
+    assert (half["duration"], nine["duration"]) == (10.5, 201.9)  # DB stays faithful
+    song = (await _ok(client, "/rest/getSong", id=song_id(half["id"])))["song"]
+    assert song["duration"] == 10 and isinstance(song["duration"], int)
+    # nine is the distinguishing member: round(201.9)=202 != int(201.9)=201,
+    # so this arm (not 10.5, where both agree) pins truncation (review R2).
+    nine_song = (await _ok(client, "/rest/getSong", id=song_id(nine["id"])))["song"]
+    assert nine_song["duration"] == 201
+    album = (await _ok(client, "/rest/getAlbum", id=album_id("Floats", "FD", None)))["album"]
+    assert album["duration"] == 212 and isinstance(album["duration"], int)  # int(212.4)
+
+
+async def test_get_song_and_int_params_bound_oversized_digits(client):
+    # Carried (d), 2026-11-04: getSong id="tr-"+"9"*400 answered 500
+    # (ValueError past int()'s ~4300-digit cap) and oversized-but-able
+    # OverflowError'd the bind; digit params (size/offset/count) had the
+    # same two cliffs. Shared-parser bound: id -> 70, param -> 10.
+    for bad_id in ("tr-" + "9" * 400, "tr-9223372036854775808"):
+        await _fail(client, "/rest/getSong", 70, id=bad_id)
+    for bad in ("9" * 400, "9223372036854775808"):
+        with pytest.raises(catalog_api.SubsonicError) as excinfo:
+            catalog_api._int_param(bad, "size")
+        assert excinfo.value.code == 10
+        await _fail(client, "/rest/getAlbumList2", 10, type="newest", size=bad)
+    assert catalog_api._int_param("9223372036854775807", "size") == 2**63 - 1
+
+
 async def test_get_artists_ignores_music_folder_id(client):
     await _seed_index_fixture(client)
     plain = (await _ok(client, "/rest/getArtists"))["artists"]

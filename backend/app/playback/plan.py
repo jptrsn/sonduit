@@ -73,6 +73,18 @@ class Plan:
     items: list[dict] = field(default_factory=list)
 
 
+def _plan_duration(row: dict) -> int | None:
+    """ONE cast for the PlanItem.duration projection (PR #29 review round 1,
+    same ruling as the Subsonic ``_child``/(c) cast): MA ``media_duration``
+    floats ride trigger-(a) into the DB verbatim, and ``PlanItem.duration``
+    is frozen ``int | None`` (api/playback.py) — uncast, one REAL member
+    ValidationError'd every plan endpoint to a 500. Truncation matches
+    ``_child``/``_playlist``; the ``track`` row stays verbatim (frozen D6).
+    """
+    duration = row.get("duration")
+    return None if duration is None else int(duration)
+
+
 def _item_from_row(row: dict, next_row: dict | None) -> dict:
     """One PlanItem (frozen field set) projected from an indexed row.
 
@@ -96,7 +108,7 @@ def _item_from_row(row: dict, next_row: dict | None) -> dict:
         "provider": provider,
         "provider_item_id": provider_item_id,
         "stream_url": None,
-        "duration": row.get("duration"),
+        "duration": _plan_duration(row),
         "artwork_url": row.get("artwork_url"),
         "next_hint": next_hint,
         "title": row.get("title"),

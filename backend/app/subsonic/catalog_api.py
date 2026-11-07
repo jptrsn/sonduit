@@ -42,7 +42,7 @@ from app.db.repositories import starred_tracks
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, ArtistGroup, fetch_albums, fetch_artists
 from app.subsonic.envelope import Params, SubsonicError, ok, require
-from app.subsonic.ids import cover_song_id, parse_song_id, song_id
+from app.subsonic.ids import MAX_SQLITE_INT, cover_song_id, parse_song_id, song_id
 
 # Same shape as router.Handler (the import direction is router -> catalog_api,
 # so the alias is mirrored here rather than imported to avoid a cycle).
@@ -130,7 +130,14 @@ def _child(
         "mediaType": "song",
     }
     if row["duration"] is not None:
-        child["duration"] = row["duration"]
+        # The ONE cast for Child.duration (mirrors _playlist's ruling in
+        # playlists_api): MA media_duration floats ride the DB untouched
+        # (trigger-(a) insertion), and the protocol types duration as
+        # integer seconds. Every Child surface — catalog, scrobbles,
+        # now-playing, playlist entries — passes through here, so int()
+        # here is what keeps them all byte-equal by type. Truncation,
+        # same as _playlist (the ratings convention is NOT duration's).
+        child["duration"] = int(row["duration"])
     if row["artwork_url"] is not None:
         child["coverArt"] = cover_song_id(row["id"])
     if row["mb_track_id"] is not None:
@@ -167,7 +174,10 @@ def _album(album: AlbumGroup, ratings: dict[int, int]) -> dict:
         "artist": album.artist or "",
         "artistId": album.artist_id,
         "songCount": album.song_count,
-        "duration": album.duration,
+        # The aggregate's ONE cast (AlbumGroup.duration is a sum of member
+        # durations — int-or-float depending on what MA sent); same rule as
+        # _child's (int() truncation, the _playlist convention).
+        "duration": int(album.duration),
         "created": album.created,
     }
     if album.play_count:
@@ -209,10 +219,20 @@ def _int_param(value: str, name: str) -> int:
     """Strict decimal parse: the raw string must be ASCII digits only. The
     protocol calls anything else malformed -> error 10, so Python ``int()``
     leniencies (Arabic-Indic digits, ``_`` separators, whitespace padding,
-    ``+``/``-`` signs) are rejected, not normalised."""
+    ``+``/``-`` signs) are rejected, not normalised. Oversized decimals —
+    past ``int()``'s ~4300-digit ValueError cap, and over
+    ``MAX_SQLITE_INT`` (these values ride SQL binds: LIMIT/OFFSET/count)
+    — answer the same 10 instead of crashing 500 (carried (d),
+    2026-11-04; same shared-parser discipline as ``parse_song_id``)."""
     if not (value.isascii() and value.isdigit()):
         raise SubsonicError(10, f"Invalid {name} parameter")
-    return int(value)
+    try:
+        parsed = int(value)
+    except ValueError:
+        raise SubsonicError(10, f"Invalid {name} parameter") from None
+    if parsed > MAX_SQLITE_INT:
+        raise SubsonicError(10, f"Invalid {name} parameter")
+    return parsed
 
 
 def _parse_size(value: str | None) -> int:
@@ -394,6 +414,11 @@ async def get_music_directory(request, p: Params) -> Response:
             "id": artist.id,
             "name": artist.name or "",
             "child": [
+                # ``albumCount`` on an album-under-artist directory entry
+                # carries the album's TRACK count — de facto Subsonic
+                # convention (Subsonic/Navidrome do this; clients read the
+                # key name). Not a typo for songCount; U2 spec (a)
+                # adjudicated 2026-11-04, see unit-02 errata note.
                 {"id": a.id, "name": a.name or "", "isDir": True, "albumCount": a.song_count}
                 for a in albums
             ],

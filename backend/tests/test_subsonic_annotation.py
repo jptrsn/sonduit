@@ -872,6 +872,26 @@ async def test_setrating_unknown_track_70_without_insert(client):
     assert rows == []
 
 
+async def test_oversized_params_answer_envelope_not_500(client):
+    """Carried (d), 2026-11-04 (reviewer controls): these answered 500 on
+    main — int()'s ValueError past ~4300 digits and the SQL bind's
+    OverflowError between 2**63 and that cap, both unbounded in the
+    shared parsers. The bound lives in the parsers (parse_song_id -> 70,
+    _int_param -> 10), so every call site answers the envelope."""
+    oversized_ids = ("tr-" + "9" * 400, "tr-9223372036854775808")
+    for bad_id in oversized_ids:
+        await _fail(client, "/rest/setRating", 70, id=bad_id, rating="3")
+        await _fail(client, "/rest/star", 70, id=bad_id)
+        await _fail(client, "/rest/scrobble", 70, id=bad_id)
+    # (not 10: the frozen U3 contract answers the envelope code 0 for ANY
+    # invalid rating, oversized included -- test_setrating... pins at :846)
+    await _fail(client, "/rest/setRating", 0, id="tr-1", rating="9" * 400)
+    # search2/3 take songCount/albumCount/artistCount; `count` is legacy
+    # search's -- an ignored param must not mask the bound, so probe both.
+    await _fail(client, "/rest/search", 10, any="x", count="9" * 400)
+    await _fail(client, "/rest/search3", 10, query="x", songCount="9" * 400)
+
+
 async def test_setrating_rerate_replaces_single_row(client):
     row = await _track(client, "local", "r5", "Rerated", artist="Ann", album="Alpha")
     await _ok(client, "/rest/setRating", id=song_id(row["id"]), rating="5")

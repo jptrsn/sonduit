@@ -38,6 +38,12 @@ options:
   SUBSONIC_USERNAME: ""
   SUBSONIC_PASSWORD: ""
   SUBSONIC_API_KEYS: ""
+  # Ingress source-IP gate (blocker B1, HA app security docs): when set,
+  # only this peer IP — plus in-container loopback for the image
+  # HEALTHCHECK — reaches port 8099; everything else is a 403 before any
+  # routing. Empty (the default) keeps the gate off for the dev/compose
+  # loop; a Supervisor install sets the HA host IP (172.30.32.2).
+  SONDUIT_INGRESS_ALLOWLIST: ""
 schema:
   MA_BASE_URL: str
   MA_ACCESS_TOKEN: password
@@ -45,3 +51,4 @@ schema:
   SUBSONIC_USERNAME: str
   SUBSONIC_PASSWORD: password
   SUBSONIC_API_KEYS: password
+  SONDUIT_INGRESS_ALLOWLIST: str

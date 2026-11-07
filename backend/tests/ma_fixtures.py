@@ -629,7 +629,9 @@ class MockMA:
                 # PlayerUnavailableError; mock simplification (1), 400 not 500).
                 return httpx.Response(400, text=f"Queue {queue_id} is not available")
             # The mock is replace-semantics: the "option" arg is accepted and
-            # deliberately ignored (sonduit only ever sends "replace").
+            # deliberately ignored (sonduit only ever sends "replace"), as is
+            # "shuffle" (sonduit only ever sends False — the 2026-11-04 F3
+            # resolution; the mock's queue snapshot has no shuffle dimension).
             self.queues[queue_id] = {
                 "state": "playing",
                 "current_index": 0,

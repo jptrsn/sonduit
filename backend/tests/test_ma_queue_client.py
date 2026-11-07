@@ -18,8 +18,8 @@ PlayerQueue, QueueItem) — intent "Verified external facts" 2-3, 11-12:
   "limit", "offset": 0}`` (limit never > 500, fact 11); ``QueueItem`` has NO
   top-level ``uri`` key — the uri comes from ``media_item.uri`` — and its
   ``streamdetails`` never carries a ``path`` key (serialize="omit", fact 5).
-- ``player_queues/play_media`` args ``{"queue_id", "media", "option"}``;
-  ``music/item_by_uri`` args ``{"uri"}``.
+- ``player_queues/play_media`` args ``{"queue_id", "media", "option",
+  "shuffle": False}``; ``music/item_by_uri`` args ``{"uri"}``.
 """
 
 import inspect
@@ -145,7 +145,10 @@ async def test_list_players_posts_players_all_and_types_result() -> None:
 
 async def test_queue_play_media_single_call_exact_payload() -> None:
     """Criterion 2: queue_play_media sends exactly one player_queues/play_media
-    with args {"queue_id", "media": [<uris in order>], "option": "replace"}."""
+    with args {"queue_id", "media": [<uris in order>], "option": "replace",
+    "shuffle": False} (shuffle:False pinned — human decision 2026-11-04,
+    F3 resolution: the queue's own shuffle state must not reorder a
+    positional plan)."""
     requests: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -160,7 +163,12 @@ async def test_queue_play_media_single_call_exact_payload() -> None:
         await client.aclose()
     assert len(requests) == 1
     assert requests[0]["command"] == "player_queues/play_media"
-    assert requests[0]["args"] == {"queue_id": KITCHEN, "media": uris, "option": "replace"}
+    assert requests[0]["args"] == {
+        "queue_id": KITCHEN,
+        "media": uris,
+        "option": "replace",
+        "shuffle": False,
+    }
 
 
 async def test_queue_play_media_unknown_queue_raises_api_error() -> None:
@@ -474,3 +482,36 @@ async def test_mockma_play_is_deterministic_and_unknown_queue_400s() -> None:
     assert response.status_code == 400
     assert response.headers["content-type"].startswith("text/plain")
     assert response.text
+
+
+async def test_b2_tripwire_mockma_has_no_stream_url_command() -> None:
+    """B2 (blockers.md) / invariant 18 tripwire.
+
+    Verified against MA 2.10.6: the command API mints no per-item stream
+    URL (0 of 186 commands; ``StreamDetails.path`` is serialize-omit), so
+    full-track URLs only exist as queue-session URLs (play_media, shipped
+    PR #20) and the only item-keyed URL is the 60 s preview token route.
+    Plans therefore carry ``stream_url: None`` and previews resolve lazily.
+
+    If this test fails because one of these command names now ANSWERS in
+    MockMA, that means MA grew the command API we were missing — do not
+    just delete the entry: re-open B2, revisit invariant 18, and re-decide
+    whether full-track sync can bypass the queue flow.
+    """
+    mock = MockMA()
+    for command in (
+        "music/get_stream_url",
+        "music/stream_url",
+        "music/tracks/stream",
+        "player_queues/get_stream_url",
+        "players/get_stream_url",
+        "streams/get_url",
+    ):
+        request = httpx.Request(
+            "POST",
+            f"{BASE}/api",
+            content=json.dumps({"message_id": "m-b2", "command": command, "args": {}}).encode(),
+        )
+        response = mock.handler(request)
+        assert response.status_code == 400, command
+        assert "unknown command" in response.text, command

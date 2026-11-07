@@ -123,3 +123,37 @@ def test_dockerignore_keeps_dev_host_state_out_of_the_build_context():
         "backend/tests/",
     } - entries
     assert not missing, f".dockerignore missing entries: {sorted(missing)}"
+
+
+def _block_keys(text: str, block: str) -> list[str]:
+    """Top-level keys of a `block:` mapping, two-space indent, terminated
+    by the next unindented content line (dependency-free, file style)."""
+    keys: list[str] = []
+    in_block = False
+    for line in text.splitlines():
+        if re.match(rf"^{block}:\s*(#.*)?$", line):
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        match = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*):", line)
+        if match:
+            keys.append(match.group(1))
+        elif line.strip() and not line.startswith((" ", "#")):
+            break
+    return keys
+
+
+def test_every_option_has_a_schema_entry():
+    # PR #29 review round 1/2 (home-assistant-apps "App configuration"):
+    # the Supervisor validates and presents options via `schema` -- an
+    # option missing there cannot be set through the supported flow
+    # (documented "Option '...' does not exist in the schema"). B1's
+    # operator duty depends on SONDUIT_INGRESS_ALLOWLIST being settable,
+    # so the class is pinned, not just the one key.
+    text = CONFIG.read_text()
+    options = _block_keys(text, "options")
+    assert options, "options block not parsed"
+    assert set(options) <= set(_block_keys(text, "schema")), (
+        f"options without schema entries: {sorted(set(options) - set(_block_keys(text, 'schema')))}"
+    )

@@ -64,7 +64,8 @@ ride trigger-(a) untouched — the list path had cast, the detail path
 hadn't, so a REAL member duration rendered list≠detail and off the
 int-typed OS table); oversized digit params (>4300 digits / >2**63-1)
 answered plain-text 500s until round 3 — parse-site bounds before any bind
-now answer 70 (the shared `parse_song_id` stays unbounded by scope). U5
+now answer 70 (the shared parser itself got the same bound 2026-11-04 —
+see the carried-items dispositions below). U5
 `unit-05-rest-media` is DONE (merged as PR #28, merge commit c3088b7;
 3 build steps + 2 review rounds — round 1 request-changes, round 2
 approve; 13 findings fixed; final gates 1069 backend passed/3-skip, ruff
@@ -83,27 +84,37 @@ its full surface: Subsonic envelope/four-method auth/credentials/system
 (U1), catalog ids + read-only endpoints (U2), annotations/scrobble/
 now-playing + schema v5 (U3), playlists over the frozen repos (U4),
 media redirects (U5). Next intents are the human's sequencing call.
-Carried from intent 5 for the human: the `shuffle:false` question and B2
-(disposition execution note recorded at U2's merge; blocker stays open).
-Two U2 frozen-spec questions escalated to the human for a decision before
-U3/U5 consumers harden against them: (a) the artist-directory child's
-`albumCount` key (frozen spec line 62 prescribes it but it carries a song
-count; `songCount` may be intended), and (b) whether getArtists (indexed by
-artist group) and getIndexes (each album keyed by its own stored artist)
-should share one letter-keying. Two more, found in U4's review loop and
-held OUT of U4's blast radius because both live in merged U2/U3 code
-(fixing them re-opens U2's byte-exact pins — a human-sized call, not a
-silent widening): (c) `catalog_api._child` renders `Child.duration` raw,
-so a REAL (MA-float) member duration surfaces as a float Child field on
-the five U2 endpoints + getPlaylist entries (the U4 PLAYLIST payload cast
-at the choke point is `cb6b873`; the entry level is not covered); (d) the
-oversized-digit crash class (`int()`'s 4300-digit ValueError, SQLite
-INTEGER OverflowError at bind) still 500s on merged U2/U3 endpoints via
-the unbounded shared parsers (reviewer control on main:
-`setRating id="tr-"+"9"*400` → 500) — U4's own surfaces are bounded
-(`_MAX_SQLITE_INT` + wraps, round-3 fix), a catalog/annotation follow-up
-should bound `parse_song_id`/album/artist-id parsing the same way and pin
-it.
+Carried from intent 5 for the human: the `shuffle:false` question —
+**RESOLVED 2026-11-04** (human chose option A: the client sends
+`shuffle: False` on every `player_queues/play_media`; disposition recorded
+under intent-5 fact 3, pins updated) — and B2 (disposition execution note
+recorded at U2's merge; blocker stays open, upstream — drift tripwire
+added 2026-11-04: `test_b2_tripwire_mockma_has_no_stream_url_command`).
+B1 was **resolved 2026-11-04** (human chose option A): env-gated ingress
+source-IP allowlist (`app/ingress_guard.py`, `SONDUIT_INGRESS_ALLOWLIST`,
+off by default, loopback always, operator duty to set it on submission —
+see blockers.md resolution note).
+The four U2/U3 carried questions were **all dispositioned by the human on
+2026-11-04** (carried-items pass, gates 1087/3 + ruff clean, all
+UNCOMMITTED pending the human's commit call): (a) the artist-directory
+child's `albumCount` is **intentional** — de facto Subsonic convention
+(album-children carry the track count under that key; clients read the
+key name), comment in `catalog_api.py`, errata note (a) in the U2 spec —
+do not rename to `songCount`. (b) getArtists/getIndexes share the
+**rule** (`_index_letter`), not the letter keys — per-entry rule identity
+pinned by `test_indexes_and_artists_share_index_letter_rule`, accepted
+dead-end drift arm included; errata note (b) in the U2 spec. (c)
+`Child.duration` now gets **one `int()` cast** at the `_child` choke
+point (plus the `_album` aggregate), mirroring U4's `_playlist` ruling —
+floats no longer reach the wire; pins: DB stays faithful, `10.5→10`,
+`212.4→212`. (d) the oversized-digit 500 class is closed **at the shared
+parsers**: `parse_song_id` bounds `int()`'s ~4300-digit ValueError and
+`> MAX_SQLITE_INT` with code 70, `_int_param` likewise with code 10
+(invalid-rating keeps its frozen code 0), the constant lives in `ids.py`
+imported by `playlists_api`; U4's per-site wraps remain as
+belt-and-suspenders; reviewer controls (`setRating id="tr-"+"9"*400`,
+star/scrobble/getSong same shapes, oversized count/songCount/rating)
+pinned envelope-not-500.
 Intent 5's decisive fact (full-track queue stream URLs are never exposed to
 MA clients — playback resolves by delegating to `player_queues/play_media`,
 option `replace`) is recorded in `.ai-dlc/playback-plan-api/intent.md`

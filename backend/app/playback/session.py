@@ -97,14 +97,15 @@ async def start_playback(
     a None snapshot (defensive) yields the idle shape and unenriched items.
     Zero writes (invariant 2).
 
-    Ordering assumption (review F3): the frozen `queue_play_media` arg set
-    ({queue_id, media, option}, MA 2.10.6 fact 3) omits `shuffle`, so MA
-    follows the queue's own shuffle setting (player_queues controller.py:
-    513-517 @ 2.10.6). The index-position enrichment (`queue_item_id` /
-    `next_hint.queue_item_id`) therefore assumes the queue plays in sent
-    order — a user-enabled shuffle inside the MA UI mislabels ids. v1 ships
-    no shuffle control (D8.4 out of scope); the fix is a spec change to send
-    `shuffle: false`, never a silent edit.
+    Ordering (review F3, RESOLVED 2026-11-04): the frozen
+    ``queue_play_media`` arg set ({queue_id, media, option}) omitted
+    ``shuffle``, which let MA follow the queue's own persisted shuffle
+    setting (player_queues controller.py:513-517 @ 2.10.6) — a user-enabled
+    shuffle inside the MA UI would have mislabeled the index-position
+    enrichment (``queue_item_id`` / ``next_hint.queue_item_id``). The human
+    approved the spec change: the client now sends ``shuffle: False`` on
+    every launch (see ``queue_play_media``'s docstring); v1 still ships no
+    shuffle control (D8.4 out of scope).
     """
     _validated(selector)
     await _require_player(ma, player_id)

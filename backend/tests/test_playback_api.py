@@ -329,8 +329,9 @@ def test_play_playlist_single_play_media_call_and_enriched_readback(ma_client):
             "queue_id": KITCHEN,
             "media": ["local://track/k0", "local://track/k1", "local://track/k2"],
             "option": "replace",
+            "shuffle": False,
         }
-    ]  # EXACTLY one, args verbatim (D6)
+    ]  # EXACTLY one, args verbatim (D6; shuffle:False per the 2026-11-04 F3 resolution)
     assert set(body) == {"selector", "playlist", "generated_at", "items", "queue"}
     assert body["selector"] == "playlist_id"
     assert body["playlist"] == {"id": pid, "name": "PL", "is_smart": False}
@@ -357,7 +358,12 @@ def test_play_track_id_pin_single_play_media_call_and_enriched_readback(ma_clien
     body = response.json()
 
     assert _args_for(mock, "player_queues/play_media") == [
-        {"queue_id": KITCHEN, "media": ["local://track/k1"], "option": "replace"}
+        {
+            "queue_id": KITCHEN,
+            "media": ["local://track/k1"],
+            "option": "replace",
+            "shuffle": False,
+        }
     ]  # EXACTLY one, the pinned URI verbatim (D6)
     assert _commands(mock) == [
         "players/all",
@@ -387,7 +393,12 @@ def test_play_unindexed_provider_item_id_single_play_media_call(ma_client):
     body = response.json()
 
     assert _args_for(mock, "player_queues/play_media") == [
-        {"queue_id": KITCHEN, "media": [f"{SPOTIFY}://track/T1"], "option": "replace"}
+        {
+            "queue_id": KITCHEN,
+            "media": [f"{SPOTIFY}://track/T1"],
+            "option": "replace",
+            "shuffle": False,
+        }
     ]  # EXACTLY one, composed URI verbatim (D2/D6)
     assert _commands(mock) == [
         "players/all",
@@ -555,7 +566,7 @@ def test_play_empty_playlist_200_empty_items(ma_client):
     assert body["items"] == []
     assert body["queue"] == {"queue_id": KITCHEN, "state": "playing", "current_index": 0}
     assert _args_for(mock, "player_queues/play_media") == [
-        {"queue_id": KITCHEN, "media": [], "option": "replace"}
+        {"queue_id": KITCHEN, "media": [], "option": "replace", "shuffle": False}
     ]
 
 
