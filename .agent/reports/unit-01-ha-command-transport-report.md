@@ -1,6 +1,42 @@
 # Report — unit-01 `ha-command-transport` (2026-11-08)
 
-STATUS: IN PROGRESS (Step 1 landed; Step 2 next)
+STATUS: BUILD COMPLETE (Steps 1–2 landed; gates green; awaiting review)
+
+GO/NO-GO CHECK — every Completion Criterion → the OBSERVED entry that
+covers it:
+  - Two-subscribe bootstrap in exact order (fact 1): Step 2 test 1
+    (request-log order + per-type subscriptions).
+  - Command frame routed verbatim once; state callback sees nothing;
+    media_player filter intact: Step 2 tests 2/3.
+  - Non-media_player state_changed dropped by both channels (known-present
+    control included): Step 2 test 4.
+  - Command-callback exception → one log line, both channels survive:
+    Step 2 test 5.
+  - Either subscribe failing ends the session; reconnect re-subscribes
+    BOTH (invariant 22): Step 2 test 6 + the appended
+    test_ha_listener reconnect test.
+  - Without command_callback: exactly one subscribe frame; existing
+    `test_ha_listener.py` unmodified: Step 2 test 7 + append-only diff
+    verified (`git diff 6da4643..66063ee`: 114 insertions, **0 deletions**
+    — existing tests byte-identical) + full suite green.
+  - MockHA records fire_event payloads + existing `ha_ws_mock` consumers
+    (intent 6) green unmodified: Step 1 OBSERVED (targeted 156 passed) +
+    full-suite runs.
+  - Gates: see GATES. Frontend untouched (N/A — `git status` shows no
+    `frontend/` paths).
+  Invariants: 21 (one client, request-log proof), 22 (test 6), 23
+  (behaviour observed via command logs/caplog, not implementation
+  restatement).
+
+NOT VERIFIED — and why
+  - A real HA accepting `subscribe_events` for the custom `sonduit_command`
+    type through the supervisor proxy (fact 5's admin inference) — mock-
+    verified only; live confirmation is U5's manual (human) smoke checklist
+    (tests-only device policy).
+  - Nothing else — all unit criteria are observable against the mocks.
+
+UNKNOWN
+  - none
 
 ## Step 1 — events module + mock extensions
 
@@ -142,3 +178,12 @@ DEVIATIONS
     "the two channels never cross" — the command channel consumes the
     frame and the state callback starves (degenerate config, U2-U4
     never pass state_changed).
+
+GATES (orchestrator's own final verbatim runs, BUILD_VERIFIED)
+  uv run pytest -q:              `1102 passed, 3 skipped, 1 warning in 44.62s`
+                                 (baseline 1093/3 + 9 new tests)
+  uv run ruff check .:           `All checks passed!`
+  uv run ruff format --check .:  `103 files already formatted`
+  frontend quartet: N/A — no unit file under frontend/ (git status clean
+  of frontend paths).
+  Commits: 6da4643 (S1), 66063ee (S2); tree clean, pushed.
