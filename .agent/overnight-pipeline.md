@@ -54,50 +54,36 @@ re-litigate):**
    0/4 short-scope tasks, all prior reviews clean). This amends invariant
    3's "never writes feature code" for build steps only.
 
-## Current state & next work (updated 2026-10-21 — ingress-ui run re-instantiated)
+## Current state & next work (updated 2026-11-07 — ha-media-player-bridge run re-instantiated)
 
-**Intent 2 `lazy-indexing-telemetry`** is COMPLETE: **U1 merged (PR #6,
-`be5153e`)**, **U2 merged (PR #7, `4e2f12c`)**, **U3 merged (PR #8,
-`12d8df6`)** — all under the per-build-step flow (adaptation 3); each
-review r1 was APPROVE, with minor findings fixed pre-merge. The full run
-record is the ledger (`.agent/reports/overnight-ledger-lazy-indexing.md`,
-ends PIPELINE COMPLETE); per-unit evidence is in the three phase reports.
-No work remains for that intent.
+**Intents 1–6 are COMPLETE and merged to `main`** (backend-foundation PRs
+#1–#5, lazy-indexing-telemetry #6–#8, playlist-engine #9–#11, ingress-ui
+#12–#18, playback-plan-api, subsonic-api #24–#28). main is at **1093
+backend tests green (3 skipped), re-verified 2026-11-07 at
+re-instantiation** (HEAD `07761c3`); run records are the ledgers
+(`.agent/reports/overnight-ledger*.md`) + per-unit phase reports in
+`.agent/reports/`.
 
-**Intent 3 `playlist-engine`** (`.ai-dlc/playlist-engine/`: `intent.md`
-with the rule grammar + compilation semantics, the field×operator matrix,
-the CRUD/API contract (D1–D8), plus three unit specs) is **COMPLETE**:
-**U1 merged (PR #9, `2e40b5b`)**, **U2 merged (PR #10, `2d736f2`)**,
-**U3 merged (PR #11, `f637a51`)** — built in the main session per
-adaptation 4 (the 2026-10-19 run stopped at U1/S1 on the immutable
-output-budget blocker; resumed as a main-session build, 2026-10-19/20).
-Each unit went build → PR → review → (fix → re-review) → merge; the full
-run record is the ledger
-`.agent/reports/overnight-ledger-playlist-engine.md` (ends "ALL UNITS
-DONE"); per-unit evidence is in the three phase reports. main is at 525
-tests green. **Container verification (docker build / compose up) is the
-one deferred manual item** — recorded in each phase report's NOT VERIFIED
-(tests-only device policy).
+**The live run is intent 7 `ha-media-player-bridge`** — elaborated
+2026-11-07 (attended; `.ai-dlc/ha-media-player-bridge/`: `intent.md`
+D1–D7 + Verified external facts 1–13 [HA core 2025.10.2, HA supervisor,
+HA apps/media-source/websocket docs, MA server 2.10.6,
+music-assistant-models 1.1.205] + five unit specs; report
+`.agent/reports/ha-media-player-bridge-elaboration-report.md`). **D1/D3/D5
+were approved by the human 2026-11-07** (subscribe_events transport,
+command surface + taxonomy, MA-builtin mirror) — do not re-litigate the
+rejected alternatives without new evidence. The run configuration below is
+the live `ha-media-player-bridge` run; it starts with the Kickoff message
+in a fresh session. **Container verification (docker build / compose up)
+remains the standing deferred manual item** — tests-only device policy;
+this intent's manual items additionally include the live supervisor-admin
+smoke checklist (U5's `docs/ha-bridge.md`).
 
-**Next: intent 4 `ingress-ui`** — the consumer of the D7 API contract
-intent 3 froze. Elaborated 2026-10-20 (`.ai-dlc/ingress-ui/`: `intent.md`
-with design decisions D1–D11, the Verified external facts, the frontend
-`quality_gates` frontmatter, and six unit specs; merged as `2b4a783`). The
-run configuration below is the **live `ingress-ui` run**, re-instantiated
-2026-10-21 from the elaborated intent: the six-unit chain, the seven gates
-with per-unit applicability, a fresh ledger, and the frontend
-review-grounding libraries pre-indexed in docs-mcp. It starts with the
-Kickoff message in a fresh session.
-
-The previous run (`backend-foundation`, U1–U4) is COMPLETE: all units built,
-reviewed, and merged (PRs #1–#4), plus a post-run container-verification
-defect fix (PR #5, merged as `6ec7330`; report in
-`.agent/reports/container-verification-report.md`). Its run configuration is
-superseded by the one below and preserved in git history (commit `15ee939`).
-The run ledgers (`.agent/reports/overnight-ledger.md`,
-`.agent/reports/overnight-ledger-f1-nosync.md`,
-`.agent/reports/overnight-ledger-lazy-indexing.md`,
-`.agent/reports/overnight-ledger-playlist-engine.md`) are run history.
+Prior configurations are preserved in git history (`15ee939`
+backend-foundation, `2b06543` lazy-indexing, `55f8fcd` playlist-engine,
+and the ingress-ui configuration as merged at `2b4a783`); intents 5 and 6
+ran from the backlog's Resume playbook (re-instantiated per intent) with
+their run records in the ledgers + phase reports.
 
 ## Assumptions (checked at instantiation)
 
@@ -129,28 +115,28 @@ adaptation (adaptations happen before kickoff only).
 A fresh session must be able to execute the entire run from this document +
 this section alone.
 
-**The configuration below is the live `ingress-ui` run**
-(re-instantiated 2026-10-21 from the elaborated intent in
-`.ai-dlc/ingress-ui/`, merged as `2b4a783`). It supersedes the completed
-`playlist-engine` configuration (2026-10-19), which is preserved in git
-history (commit `55f8fcd`), which in turn superseded the
-`lazy-indexing-telemetry` configuration (commit `2b06543`), which in turn
-superseded the `backend-foundation` configuration (commit `15ee939`).
+**The configuration below is the live `ha-media-player-bridge` run**
+(re-instantiated 2026-11-07 from the elaborated, human-approved intent in
+`.ai-dlc/ha-media-player-bridge/`). It supersedes the `ingress-ui`
+configuration (re-instantiated 2026-10-21, merged run recorded through PRs
+#12–#18); prior configurations are preserved in git history (commits
+`15ee939`, `2b06543`, `55f8fcd`, and `2b4a783`).
 
 | Key | Value |
 |---|---|
 | `repo` | `jptrsn/sonduit`, remote `origin` (`git@github.com:jptrsn/sonduit.git`), base branch `main`, merge style **merge commit** (`gh pr merge <n> --merge`) |
-| `units` | Strict chain (each depends on the previous): **U1** `unit-01-library-api` — branch `ai-dlc/ingress-ui/unit-01-library-api` — spec `.ai-dlc/ingress-ui/unit-01-library-api.md` — "Library Catalog + Rating API (`GET /api/tracks`, `PUT /api/tracks/{id}/rating`)" — backend discipline. **U2** `unit-02-spa-serving` — branch `ai-dlc/ingress-ui/unit-02-spa-serving` — spec `.ai-dlc/ingress-ui/unit-02-spa-serving.md` — "SPA Static Serving (resolver + Ingress parity)" — backend discipline. **U3** `unit-03-spa-foundation` — branch `ai-dlc/ingress-ui/unit-03-spa-foundation` — spec `.ai-dlc/ingress-ui/unit-03-spa-foundation.md` — "SPA Scaffold (toolchain, shell, api client, e2e harness, packaging)" — frontend discipline (creates `frontend/`; CI gains the `frontend`/`e2e` jobs here). **U4** `unit-04-providers-browse` — branch `ai-dlc/ingress-ui/unit-04-providers-browse` — spec `.ai-dlc/ingress-ui/unit-04-providers-browse.md` — "Providers Tree, Browse & Search (virtualized table)" — frontend discipline. **U5** `unit-05-library-playlists` — branch `ai-dlc/ingress-ui/unit-05-library-playlists` — spec `.ai-dlc/ingress-ui/unit-05-library-playlists.md` — "Library, Star Ratings, Static Playlists & Context Menus" — frontend discipline. **U6** `unit-06-smart-rule-editor` — branch `ai-dlc/ingress-ui/unit-06-smart-rule-editor` — spec `.ai-dlc/ingress-ui/unit-06-smart-rule-editor.md` — "Smart Playlists — Catalog-Driven Rule Editor (Material Modal)" — frontend discipline, **TDD discipline** per its spec frontmatter (each build step starts from the step's failing tests) |
-| `prior state` | Intents 1 (`backend-foundation`, PRs #1–#5), 2 (`lazy-indexing-telemetry`, PRs #6–#8), and 3 (`playlist-engine`, PRs #9–#11) are fully merged to `main`; the suite is **525 backend tests green (re-verified 2026-10-21 at re-instantiation)**. The frozen D7 playlist API contract + structured error model + grammar 422 `input`-node shape, the `rule_fields_catalog()` payload, the provider browse/search/scope API, the Ingress middleware (invariants 10/14), the TestClient + temp-file-DB + mocked-MA fixtures, and the placeholder static panel are shipped. Nothing of intent 4 is built: no `app/api/tracks.py`, no `resolve_static_dir()`, no `frontend/`, no `backend/tests/mock_ma_server.py`, no Dockerfile node stage, no CI frontend/e2e jobs. First unit starts at build (Step 1, U1); Step 0 opens no PR |
+| `units` | Strict chain (each depends on the previous): **U1** `unit-01-ha-command-transport` — branch `ai-dlc/ha-media-player-bridge/unit-01-ha-command-transport` — spec `.ai-dlc/ha-media-player-bridge/unit-01-ha-command-transport.md` — "HA Command Transport — Multi-Event Subscription + Command Delivery" — backend discipline, **TDD** (defines `app/ha/events.py` + the frozen event contract; each build step starts from the step's failing tests). **U2** `unit-02-play-playlist-service` — branch `ai-dlc/ha-media-player-bridge/unit-02-play-playlist-service` — spec `.ai-dlc/ha-media-player-bridge/unit-02-play-playlist-service.md` — "play_playlist Command over the Frozen Seam". **U3** `unit-03-playback-events` — branch `ai-dlc/ha-media-player-bridge/unit-03-playback-events` — spec `.ai-dlc/ha-media-player-bridge/unit-03-playback-events.md` — "sonduit_playback Events". **U4** `unit-04-media-source-mirror` — branch `ai-dlc/ha-media-player-bridge/unit-04-media-source-mirror` — spec `.ai-dlc/ha-media-player-bridge/unit-04-media-source-mirror.md` — "Opt-in Mirror into MA Builtin Playlists" (D5 — approved 2026-11-07). **U5** `unit-05-integration-surface` — branch `ai-dlc/ha-media-player-bridge/unit-05-integration-surface` — spec `.ai-dlc/ha-media-player-bridge/unit-05-integration-surface.md` — "Add-on Options, Automation Docs, Full-Bridge Acceptance Journey". All backend discipline; no unit touches `frontend/` |
+| `prior state` | Intents 1–6 are fully merged to `main` (PRs #1–#28 + the intent-5 chain); the suite is **1093 backend tests green / 3 skipped (re-verified 2026-11-07 at re-instantiation, main @ `07761c3`)**; frontend 305 unit + 38 e2e green. Shipped and REUSED (not rebuilt): the frozen `app/playback/session.py::start_playback` seam (docstring names intent 7), public `HAEventListener.call()` + `_safe_call` + bootstrap, `TelemetryPipeline._apply_play/_apply_skip` + `Transition`, `app/db/users.py::resolve_user_id` (invariant 7), `app/db/playlists.py` repos + `get_items` compiler, `ma/client.py` `_command` client + `MAError` taxonomy, `app/ha_options.py` options bridge, `MockHAServer`/`MockMA` (both **extend-only** — existing commands' behaviour is the regression criterion), conftest env-scrub fixtures. Nothing of intent 7 is built: no `app/ha/events.py`, no `app/ha/bridge.py`, no `app/media_source/`, no second `subscribe_events` in the listener, no `event_sink` in the pipeline, no playlist/task commands in `ma/client.py`, no new `app/config.yaml` options, no `docs/`. First unit starts at build (Step 1, U1 red run); Step 0 opens no PR |
 | `standing file` | `AGENTS.md` — "Done means" there: the three quality gates green; behaviour observed via the test suite; report in `.agent/reports/`; `invariants.md` updated |
-| `gates` | Seven commands (the intent frontmatter's `quality_gates`): backend trio — `cd backend && uv run pytest -q`; `cd backend && uv run ruff check .`; `cd backend && uv run ruff format --check .` — and frontend quartet — `cd frontend && npm run test:unit`; `cd frontend && npm run lint`; `cd frontend && npm run build`; `cd frontend && npm run test:e2e`. **Applicability**: U1–U2 touch only `backend/` → the three backend gates only; U3–U6 run **all seven** (`frontend/` exists from U3). CI (`.github/workflows/ci.yaml`) gains the `frontend` and `e2e` jobs in U3 (re-instantiator's choice, recorded here: **independent of the `gates` job** — no dependency, all three run on PRs), so `CI_GREEN` covers them from U3 onward. **No unit this run adds a backend dependency** — `uv.lock` is untouched, no `uv sync` needed. U3 commits `frontend/package-lock.json`; every later step uses `npm ci` (never `npm install`). The `test:e2e` gate needs the Playwright chromium browser: `~/Library/Caches/ms-playwright` currently holds `chromium-1228` — if the pinned @playwright/test 1.56.1 wants a different revision, the gate's error names the exact one-time `npx playwright install` command (run in `frontend/`) |
+| `gates` | Seven commands (the intent frontmatter's `quality_gates`): backend trio — `cd backend && uv run pytest -q`; `cd backend && uv run ruff check .`; `cd backend && uv run ruff format --check .` — and frontend quartet — `cd frontend && npm run test:unit`; `cd frontend && npm run lint`; `cd frontend && npm run build`; `cd frontend && npm run test:e2e`. **Applicability**: no unit of this run touches `frontend/` → per-step and per-unit gates are the **backend trio**; the frontend quartet runs as untouched-code regressions at U5's final gate pass (its spec: "all seven"), as the intent-5/6 runs did. CI (`gates` job) covers the backend trio on every PR → `CI_GREEN`. **No unit this run adds a backend dependency** — `uv.lock` untouched, no `uv sync`; no `package.json`/`package-lock.json` edits (forbidden). `test:e2e` needs Playwright chromium (`~/Library/Caches/ms-playwright` — verified working at re-instantiation: 38 passed) |
 | `report format` | `.agent/reports/unit-NN-<slug>-report.md` per `.agent/verification-protocol.md` — mandatory fields: status line, GO/NO-GO CHECK, OBSERVED, NOT VERIFIED, DEVIATIONS, GATES, UNKNOWN |
-| `external deps` | **None — none at all.** The SPA (U3–U6) talks only to sonduit's own API (intent "Data sources"); e2e runs the **standalone mock MA** — `backend/tests/mock_ma_server.py` (built in U3: a small ASGI server reusing `tests/ma_fixtures.py` data, port 12291) under uvicorn, started by `frontend/scripts/start-e2e.mjs` (app on 18099, HA env scrubbed) — no live services (AGENTS.md). The `client` test fixture still carries the mocked MA (httpx MockTransport / `ma_fixtures.py`, unchanged, from intent 1/2 conftest). If a live MA/HA instance is ever pointed at a build, it holds the user's real library — read-only, never modify |
-| `device policy` | **Not applicable — tests-only** (standing, user decision 2026-10-12). No container, no docker compose, no docker build. Observation: pytest (U1–U2, real temp-file SQLite + TestClient) and vitest + Playwright e2e (U3–U6, uvicorn + the standalone mock MA, both Ingress shapes — intent D10). Exactly one unit criterion defers to the report's NOT VERIFIED section on container grounds: U3's Dockerfile node stage (file-shape check only; `docker build` is manual (human) work). The e2e data dir `frontend/.e2e-data/` is gitignored and wiped on start. Nothing else to clean up beyond git state |
-| `review grounding` | Procedure: the `agentic-code-review` skill (docs-mcp-grounded, evidence per finding, consolidated report + verdict). Grounding libraries (pre-indexed in docs-mcp): as-is from the prior runs — `fastapi`, `pydantic`, `aiosqlite`, `httpx`, `pytest`, `pytest-asyncio`, `music-assistant`, `home-assistant`, `home-assistant-apps`, `docker`, `code-review-guide`, `websockets` — plus this run's additions, pre-indexed 2026-10-21: `@mui/material@7.3.11`, `@tanstack/react-virtual@3.14.21`, `react-router-dom@7.18.4`, `vite@6.4.4`; and `vitest@3.2.4`, `playwright@1.56.1` (already indexed; match the D9 pins). Contract: `.agent/invariants.md`. Open defects that must not be re-reported: `.agent/blockers.md` (B1 ingress port, B2 full-track stream URLs). Unit spec: the unit's own file |
-| `unit exceptions` | None — all six units go through the same build → PR → review → merge flow (the per-unit gate applicability is the `gates` value, not an exception) |
+| `external deps` | **None — none at all.** The bridge talks only to mocked HA (`backend/tests/ha_ws_mock.py::MockHAServer`, extended per U1's frozen contract: per-event-type subscriptions, `fire_event` recording, `send_command_event`) and mocked MA (`tests/ma_fixtures.py::MockMA`, extended per U4 only — existing commands frozen). Stdlib + httpx/FastAPI/Pydantic already present (AGENTS.md ask-before-adding rule satisfied by intent D-list: zero new deps). If a live MA/HA instance is ever pointed at a build, it holds the user's real library — read-only, never modify |
+| `device policy` | **Not applicable — tests-only** (standing, user decision 2026-10-12). No container, no docker compose, no docker build. Observation: pytest (real temp-file SQLite + TestClient + `MockHAServer`/`MockMA` command logs). Deferred manual (human) items, each recorded in the unit report's NOT VERIFIED: the two `app/config.yaml` options parsed by a real Supervisor install (invariant 20); the live supervisor-admin smoke checklist (fire `sonduit_command` from dev-tools → `sonduit_command_result` visible → MA player starts → mirrored playlists visible/playable in the real HA media browser) — specified in U5's `docs/ha-bridge.md`, executed by the human post-merge. Nothing else to clean up beyond git state |
+| `review grounding` | Procedure: the `agentic-code-review` skill (docs-mcp-grounded, evidence per finding, consolidated report + verdict). Grounding libraries (indexed in docs-mcp): `fastapi`, `pydantic`, `aiosqlite`, `httpx`, `pytest`, `pytest-asyncio`, `websockets`, `code-review-guide`, `docker`, plus the intent's external-fact sources — `home-assistant`, `home-assistant-apps` (HA core/websocket/apps/media-source behaviour; re-index via `docs-mcp_scrape_docs`/`refresh_version` if a reviewer needs a page the partial scrape lacks) and `music-assistant` (MA playlist/queue/background-task commands). Reviewers cite facts against `intent.md` "Verified external facts" 1–13, not memory. Contract: `.agent/invariants.md`. Open defects that must not be re-reported: `.agent/blockers.md` (B1 ingress port — resolved with operator duty; B2 full-track stream URLs — open/upstream, tripwire test must stay green). Unit spec: the unit's own file |
+| `unit exceptions` | None for the flow — all five units go through the same build → PR → review → merge. Serial-unit edits to earlier units' files are allowed only where the spec names them (U2 `main.py`, U3 `main.py`, U4 `bridge.py`/`api/playlists.py`/`main.py`, U5 `app/config.yaml`) — the intent-6 U5 public-`call()` precedent |
 | `review cap` | 3 |
-| `ledger path` | `.agent/reports/overnight-ledger-ingress-ui.md` — **gitignored (the `.agent/reports/overnight-ledger*.md` pattern, confirmed in `.gitignore` 2026-10-21), must never be committed** |
+| `ledger path` | `.agent/reports/overnight-ledger-ha-media-player-bridge.md` — **gitignored (the `.agent/reports/overnight-ledger*.md` pattern), must never be committed** |
+| `build delegation` | Per the backlog Resume playbook (authorized 2026-10-30, used intents 4–6): build steps run in fresh-context opencode `task` sub-agents, **one spec build step per agent, serially**, strict file-ownership lists, frozen contracts quoted verbatim in the brief, no question tool, no git by sub-agents. **Fallback (standing decision 2026-10-19, adaptation 4):** if a step's sub-agent returns the documented empty-output signature (`reasoning=16384, output=0, finish=length`), that step is built incrementally in the main session (one file/increment per turn, affected tests after each, gates before the per-step commit). Orchestrator keeps contracts, integration fixes, gates, commits, PR/review/merge, ledger |
 
 ## Process invariants — do not re-litigate mid-run
 
@@ -270,14 +256,10 @@ subagent's summary.
    `git checkout main && git pull && git checkout -b <branch N>`.
 2. Record the verification plan in the ledger: **tests-only policy — no
    container** (adaptation 1); the unit's completion criteria are the
-   acceptance test. Observation device per unit: U1–U2 — the pytest suite
-   (real temp-file SQLite + TestClient; the `client` fixture carries the
-   mocked MA; neither unit makes MA/HA calls); U3–U6 — vitest (jsdom +
-   testing-library, fetch stubbed per D9) + Playwright e2e against the real
-   stack (uvicorn + the standalone mock MA, both Ingress shapes — intent
-   D10). One criterion defers to the report's NOT VERIFIED section on
-   container grounds: U3's Dockerfile node stage (manual (human)
-   `docker build`).
+   acceptance test. Observation device: the run configuration's
+   `device policy` row (this run: the pytest suite for all units — real
+   temp-file SQLite + TestClient + `MockHAServer`/`MockMA` command logs;
+   the manual (human) smoke items are named there).
 3. **Build-step plan.** If the unit spec has a `## Build steps` section, use
    it as the plan (verify it covers every completion criterion; note any
    gap in the ledger). Otherwise derive the plan from the unit spec's Scope

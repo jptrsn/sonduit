@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-03, intent 6 `subsonic-api` **CONSTRUCTION COMPLETE** — U1–U5 all merged as PRs #24–#28; nothing in-flight; human decisions listed below)
+## Next up (updated 2026-11-07, intent 7 `ha-media-player-bridge` **APPROVED — CONSTRUCTION STARTING** (D1/D3/D5 approved as specced 2026-11-07); intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -121,6 +121,31 @@ option `replace`) is recorded in `.ai-dlc/playback-plan-api/intent.md`
 ("Verified external facts") and its five phase reports; do not "improve" it
 back into per-item full-track URL assumptions (invariant 18 / B2 territory).
 
+Intent 7 `ha-media-player-bridge` was **elaborated 2026-11-07** (attended
+session; report `.agent/reports/ha-media-player-bridge-elaboration-report.md`):
+`.ai-dlc/ha-media-player-bridge/` holds `intent.md` (D1–D7 + "Verified
+external facts" 1–13, grounded in HA core 2025.10.2, HA supervisor, HA
+apps/media-source/websocket docs, MA server 2.10.6 and
+music-assistant-models 1.1.205) and five unit specs
+(`unit-01-ha-command-transport` [tdd] → `unit-02-play-playlist-service` →
+`unit-03-playback-events` → `unit-04-media-source-mirror` →
+`unit-05-integration-surface`, strict serial, backend-only; `status:
+approved`). **The three forks were approved by the human 2026-11-07 as
+specced: D1** inbound transport = second `subscribe_events` on the
+existing `HAEventListener` (rejected: `hassio.addon_stdin` — second inbound
+transport outside `app/ha/`, `stdin: true`, untestable lifecycle); **D3**
+command whitelist (`play_playlist`, `sync_playlists`) + result-event
+taxonomy (MA player id as the player param, v1); **D5** the §6.5 media-
+source **wording bend** — an add-on cannot register a HA media source
+(fact 7) and `/media` m3u files are MIME-filtered out of existence (fact
+8), so playlists reach the HA media browser by an opt-in **mirror into MA
+builtin playlists** (the flow MA's own `save_as_playlist` uses, fact 10),
+option `SONDUIT_MA_PLAYLIST_MIRROR` default off. Fact 5 (the supervisor's
+proxied Core session is admin — `config/auth/list` is `@require_admin`) is
+a source-proven inference whose live confirmation is U5's manual smoke
+checklist. Do not re-litigate the rejected alternatives without new
+evidence.
+
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for intent 4, re-instantiated per intent):**
 branch `ai-dlc/<intent-slug>/unit-01-<unit>` from `main`; read the unit
@@ -159,7 +184,11 @@ its own webServer at run end, so a true reuse-server check needs
 track identities + stamped playlist names (invariant 28); MUI Rating
 clear-clicks need explicit clientX/Y.
 
-What the merged surface gives the next intent: the full intent 1–5 stack —
+What the merged surface gives intent 7 (and later): the full intent 1–6
+stack — plus intent 6's `app/subsonic/` surface, the public
+`HAEventListener.call` (id-correlated, safe under the subscribe loop —
+intent 7's `fire_event` rides it) and `MockHAServer` (extend-only: its
+U1 adds per-event-type subscriptions + `fire_event` recording), and:
 `app/ma/` client + queue seam (U1) and `MockMA`/`mock_ma_server` (both
 extendable; existing commands' behaviour is a regression criterion),
 `app/playback/plan.build_plan` (read-only plan; zero writes — invariant 2)
@@ -229,7 +258,7 @@ already exist from intent 1 (schema v2), verified during elaboration.
 | 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **done** (PRs #12–#18 merged, 2026-10-30; manual container item closed) |
 | 5 | `playback-plan-api` | Provider-agnostic playback plan + MA queue delegation (stream-URL resolution), per-user source preference | **done** (PRs #19–#23 merged, 2026-11-01) |
 | 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
-| 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | queued |
+| 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | **construction in progress** (elaborated + approved 2026-11-07) |
 | 8 | `local-file-sync` | Manifest-based offline sync of local-library files to clients | queued |
 | 9 | `multi-user-ui-stats` | Per-user surfacing, affinity score + "Surprise me", listening stats | queued |
 
