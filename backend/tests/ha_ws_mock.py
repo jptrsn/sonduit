@@ -5,7 +5,9 @@ Speaks the minimal HA WS protocol (intent 2 "Verified external facts" #2
 get_states, subscribe_events, media_source/resolve_media, and event
 injection. Unit-01 exercises the listener against it; unit-03 reuses it
 for end-to-end tests; unit-05 added the resolve_media answer, per-command
-last-request recording, and the black-hole knob.
+last-request recording, and the black-hole knob; the ha-media-player-bridge
+unit-01 added per-event-type subscriptions, the recorded fire_event
+command, and send_command_event.
 """
 
 import asyncio
@@ -17,7 +19,12 @@ from urllib.parse import quote
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 
+from app.ha.events import COMMAND_EVENT
+
 TIME_FIRED = "2026-10-15T00:00:00.000000Z"
+
+EVENT_ORIGIN = "LOCAL"
+FIRE_EVENT_CONTEXT = {"id": "mock-fire-event-context", "user_id": "supervisor", "parent_id": None}
 
 RESOLVE_MEDIA = "media_source/resolve_media"
 DEFAULT_RESOLVE_MEDIA_RESULT = {
@@ -41,7 +48,20 @@ class _Connection:
     def __init__(self, ws: ServerConnection) -> None:
         self.ws = ws
         self.received: list[dict[str, Any]] = []
-        self.subscribed = False
+        # event_type -> id of the subscribe_events command that created the
+        # subscription (HA echoes that id as "id" on delivered event frames).
+        # The None key is HA's "all events" subscribe (no event_type key).
+        self.subscriptions: dict[str | None, Any] = {}
+
+    @property
+    def subscribed_types(self) -> set[str | None]:
+        return set(self.subscriptions)
+
+    def is_subscribed(self, event_type: str) -> bool:
+        return event_type in self.subscriptions or None in self.subscriptions
+
+    def subscription_id(self, event_type: str) -> Any:
+        return self.subscriptions.get(event_type, self.subscriptions.get(None))
 
 
 class MockHAServer:
@@ -81,6 +101,9 @@ class MockHAServer:
         # Last request payload per command type, across all connections
         # (unit 05 assertions; frames include the listener-owned "id").
         self.last_requests: dict[str, dict[str, Any]] = {}
+        # Full fire_event command payloads the server answered, in order
+        # (ha-media-player-bridge U1; black-holed fire_events are not here).
+        self.fired_events: list[dict[str, Any]] = []
         self.connection_times: list[float] = []
 
     @property
@@ -95,7 +118,7 @@ class MockHAServer:
     @property
     def subscribed_count(self) -> int:
         """Active connections that have completed subscribe_events."""
-        return sum(1 for conn in self._connections if conn.subscribed)
+        return sum(1 for conn in self._connections if conn.is_subscribed("state_changed"))
 
     async def start(self) -> "MockHAServer":
         self._server = await serve(self._handler, "127.0.0.1", 0)
@@ -130,8 +153,14 @@ class MockHAServer:
             }
         )
 
-    async def send_event(self, event: dict[str, Any]) -> None:
-        """Inject one event-bus message to every subscribed connection."""
+    async def send_event(self, event: dict[str, Any], event_type: str | None = None) -> None:
+        """Inject one event-bus message to connections subscribed to the type.
+
+        The delivered type defaults to the event dict's own ``event_type``
+        (HA's shape), overridable via ``event_type`` for callers that want
+        the frame merged verbatim while steering delivery.
+        """
+        etype = event.get("event_type", "state_changed") if event_type is None else event_type
         message = {
             "type": "event",
             "event": {
@@ -141,8 +170,38 @@ class MockHAServer:
             },
         }
         for conn in list(self._connections):
-            if not conn.subscribed:
+            if not conn.is_subscribed(etype):
                 continue
+            with suppress(Exception):
+                await conn.ws.send(json.dumps(message))
+
+    async def send_command_event(
+        self,
+        data: dict[str, Any],
+        context_user_id: str | None = None,
+        event_type: str = COMMAND_EVENT,
+    ) -> None:
+        """Inject one command-bus event frame to connections subscribed to the type.
+
+        Mirrors HA's delivered frame: the subscription id (the id of the
+        ``subscribe_events`` command that created it) as "id", plus the
+        fixture ``origin``/``time_fired`` and a context carrying
+        ``user_id`` when one is given.
+        """
+        for conn in list(self._connections):
+            if not conn.is_subscribed(event_type):
+                continue
+            message = {
+                "id": conn.subscription_id(event_type),
+                "type": "event",
+                "event": {
+                    "event_type": event_type,
+                    "data": data,
+                    "origin": EVENT_ORIGIN,
+                    "time_fired": TIME_FIRED,
+                    "context": {"user_id": context_user_id},
+                },
+            }
             with suppress(Exception):
                 await conn.ws.send(json.dumps(message))
 
@@ -170,7 +229,7 @@ class MockHAServer:
                     if not accepted:
                         # HA closes with 4001 (unauthorized) after auth_invalid.
                         await ws.close(code=4001)
-                elif mtype in ("get_states", "subscribe_events", RESOLVE_MEDIA):
+                elif mtype in ("get_states", "subscribe_events", "fire_event", RESOLVE_MEDIA):
                     if mtype in self.fail_commands:
                         result: dict[str, Any] = {
                             "id": message.get("id"),
@@ -189,7 +248,9 @@ class MockHAServer:
                             "result": self.states,
                         }
                     elif mtype == "subscribe_events":
-                        conn.subscribed = True
+                        # Missing event_type key => HA's "all events"
+                        # subscribe, tracked under the None sentinel.
+                        conn.subscriptions[message.get("event_type")] = message.get("id")
                         result = {
                             "id": message.get("id"),
                             "type": "result",
@@ -200,6 +261,14 @@ class MockHAServer:
                         # Recorded above, never answered (unknown-command
                         # convention: silence). Tests drive teardown.
                         continue
+                    elif mtype == "fire_event":
+                        self.fired_events.append(message)
+                        result = {
+                            "id": message.get("id"),
+                            "type": "result",
+                            "success": True,
+                            "result": {"context": FIRE_EVENT_CONTEXT},
+                        }
                     else:
                         answer = self.resolve_media_result
                         if self.resolve_media_echo:
