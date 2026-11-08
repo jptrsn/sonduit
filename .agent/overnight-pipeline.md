@@ -91,18 +91,18 @@ their run records in the ledgers + phase reports.
   `general` type) alongside a long-lived orchestrator. ✅
 - git + **GitHub** as the remote, with the **`gh` CLI** (auth, PRs, checks,
   comments, merge). ✅ `jptrsn/sonduit`, `gh` authenticated as `jptrsn`
-  (re-verified 2026-10-21).
-- **CI that runs on PRs.** ✅ `.github/workflows/ci.yaml` — currently the
-  `gates` job (backend trio); U3 adds the `frontend` and `e2e` jobs
-  (node 24) to the workflow.
+  (re-verified 2026-11-08 in preflight).
+- **CI that runs on PRs.** ✅ `.github/workflows/ci.yaml` — the `gates`
+  job (backend trio) + the `frontend`/`e2e` jobs (shipped by intent 4;
+  untouched-code regressions this run).
 - A **standing instructions file** at the repo root. ✅ `AGENTS.md`.
 - Discrete, spec'd **units of work**. ✅
-  `.ai-dlc/ingress-ui/unit-*.md` (intent 4, elaborated 2026-10-20).
-- A way to **observe behaviour**. ✅ pytest suite (real temp-file SQLite —
-  U1–U2's observation device — mocked MA in the `client` fixture,
-  TestClient) + from U3, vitest (jsdom + testing-library) and Playwright
-  e2e against the real stack (uvicorn + the standalone mock MA, both
-  Ingress shapes — intent D10) — see adaptation 1.
+  `.ai-dlc/ha-media-player-bridge/unit-*.md` (intent 7, elaborated +
+  human-approved 2026-11-07).
+- A way to **observe behaviour**. ✅ pytest suite (real temp-file SQLite,
+  TestClient, `MockHAServer` + `MockMA` command logs — the observation
+  device for every unit this run) — see adaptation 1; the frontend
+  quartet runs only at U5 as untouched-code regressions.
 - **node + npm on the host** (required by the frontend gates and the e2e
   gate). ✅ node v24.16.0 / npm 11.13.0 (re-verified 2026-10-21; the
   Dockerfile stage uses `node:24-slim`).
@@ -201,7 +201,7 @@ Read .agent/overnight-pipeline.md and execute it from the start, using the run c
 ## The ledger
 
 `<ledger path>` from the Run configuration (this run:
-`.agent/reports/overnight-ledger-ingress-ui.md`) — append-only, the
+`.agent/reports/overnight-ledger-ha-media-player-bridge.md`) — append-only, the
 single source of truth across subagent boundaries and orchestrator
 compaction. Created by the orchestrator in Step 0. It is run scratch, not a
 deliverable, and **must never be committed** (confirm it is gitignored in
@@ -321,7 +321,7 @@ subagent's summary.
 3. Gate `MERGED`. Ledger entry with the merge SHA.
 4. `git checkout main && git pull`.
 5. **AI-DLC state sync** (adaptation 2): in
-   `.ai-dlc/ingress-ui/unit-NN-<slug>.md`, change the frontmatter
+   `.ai-dlc/ha-media-player-bridge/unit-NN-<slug>.md`, change the frontmatter
    `status: pending` → `status: completed`; commit to `main` with message
    `docs(ai-dlc): mark unit-NN-<slug> completed`. Ledger entry.
 
@@ -329,11 +329,10 @@ subagent's summary.
 
 Ledger entry `PIPELINE COMPLETE` (or `PIPELINE STOPPED — <reason>`)
 containing: every PR with its number, state and head SHA; what was merged;
-what is left for the human — this run: the U3 Dockerfile node-stage
-container build (manual (human) work, in that unit's NOT VERIFIED)
-— COMPLETED 2026-10-30 attended, addendum in
-`.agent/reports/container-verification-report.md`;
-everything else tests-only; every ASSUMPTIONS and BLOCKED entry from the
+what is left for the human — this run: the two `app/config.yaml` options
+parsed by a real Supervisor install, and the live supervisor-admin smoke
+checklist in `docs/ha-bridge.md` (U5's NOT VERIFIED); everything else
+tests-only; every ASSUMPTIONS and BLOCKED entry from the
 ledger; device state: n/a (tests-only, no container).
 The session's last message mirrors this summary.
 
@@ -349,7 +348,7 @@ Standing instructions: read AGENTS.md at the repository root before doing anythi
 This is an UNATTENDED run. There is no human at the terminal and nothing you do will be approved interactively:
 - NEVER call the `question` tool (or any human-confirmation tool), and never run anything that blocks on input (no `git rebase -i`, no `--interactive` flags, no editors).
 - If something is ambiguous, choose the minimal interpretation consistent with the unit spec, record it under ASSUMPTIONS in your report, and proceed. Do not widen scope to fix adjacent problems.
-- If you are truly blocked (a gate fails three times on the same fix, the verification environment is gone and cannot be recreated, the spec is ambiguous in a way that changes the shape of the build): stop working. Append a ledger entry to .agent/reports/overnight-ledger-ingress-ui.md (reason, exact git state, the next action a human or fresh session would take), commit your current work ("WIP: " prefix if gates do not pass), push the branch, and return a summary that starts with "BLOCKED:".
+- If you are truly blocked (a gate fails three times on the same fix, the verification environment is gone and cannot be recreated, the spec is ambiguous in a way that changes the shape of the build): stop working. Append a ledger entry to `.agent/reports/overnight-ledger-ha-media-player-bridge.md` (reason, exact git state, the next action a human or fresh session would take), commit your current work ("WIP: " prefix if gates do not pass), push the branch, and return a summary that starts with "BLOCKED:".
 ```
 
 ## Hard blocker policy
@@ -373,8 +372,9 @@ with the final summary naming the blocker. It does not attempt the next unit.
   check .`, `cd backend && uv run ruff format --check .`) for every unit;
   the frontend quartet (`cd frontend && npm run test:unit`, `cd frontend &&
   npm run lint`, `cd frontend && npm run build`, `cd frontend && npm run
-  test:e2e`) from U3 onward (per-unit applicability in the run
-  configuration). `uv` is installed on the host; Python 3.12 per the locked
+  test:e2e`) — this run: backend trio for every step/unit; the quartet
+  once at U5's final gate pass as untouched-code regressions (run
+  configuration `gates`). `uv` is installed on the host; Python 3.12 per the locked
   stack; `uv.lock` is committed from intent 1 onward — use `uv sync
   --frozen` for a reproducible env. node v24.16.0 / npm 11.13.0 on the host
   (re-verified 2026-10-21); `frontend/package-lock.json` is committed from
@@ -393,29 +393,24 @@ with the final summary naming the blocker. It does not attempt the next unit.
   .venv/bin/python -m pytest -q` (same interpreter and packages, no uv env
   check or lock) — a venv-direct run is valid gate evidence; record it as
   such in the ledger. Do not kill other sessions' uvx/MCP processes.
-- **No live services — none needed this run.** The SPA (U3–U6) talks only
-  to sonduit's own API; e2e runs a **standalone mock MA**
-  (`backend/tests/mock_ma_server.py`, built in U3 — a small ASGI server
-  reusing `tests/ma_fixtures.py` data, port 12291) under uvicorn, started
-  by `frontend/scripts/start-e2e.mjs` — no live MA/HA. U1–U2 make no MA/HA
-  calls either (local catalog + static serving); the `client` test fixture
-  still carries the mocked MA (httpx MockTransport / `ma_fixtures.py`,
-  from intents 1/2) and the intent-2 telemetry loop stays disabled under
-  the conftest env scrub. If a live MA/HA instance is ever pointed at a
+- **No live services — none needed this run.** The bridge is exercised
+  entirely against `MockHAServer` (`backend/tests/ha_ws_mock.py`,
+  extended in U1) and `MockMA` (`backend/tests/ma_fixtures.py`,
+  extended in U4 only — existing commands frozen); the `client` test
+  fixture carries the mocked MA (httpx MockTransport / `ma_fixtures.py`,
+  from intents 1/2) and the telemetry loop / HA env stay disabled under
+  the conftest env scrub (extended for this intent's two new options). If a live MA/HA instance is ever pointed at a
   build, it holds the user's real library — read-only, never modify. The
   only other network dependency is the GitHub remote.
 - **Docker** is installed on the host but is **not** part of this run
   (tests-only policy, adaptation 1). Do not run docker build / compose in
-  an unattended session. U3 adds the Dockerfile `node:24-slim` frontend
-  stage; its container build is the one deferred manual item (that unit's
-  NOT VERIFIED).
+  an unattended session. The deferred manual (human) items are the two
+  `app/config.yaml` options parsed by a real Supervisor install and the
+  live supervisor-admin smoke checklist (U5's `docs/ha-bridge.md`).
 - **Merge style**: merge commits; PRs go to `main`.
 - **Review worktree**: `git worktree add /tmp/sonduit-review-pr<n> <branch>`;
   install deps there (`cd backend && uv sync`) or symlink the main checkout's
-  venv; from U3, also `cd frontend && npm ci` (the e2e gate is
-  self-contained — playwright's `webServer` starts uvicorn + the mock MA —
-  and uses the host's shared `~/Library/Caches/ms-playwright` browser
-  cache).
+  venv (backend trio only — no frontend work this run).
 - **Subagent empty-return signature (diagnosed 2026-10-15):** a model call
   that spends its entire output token budget on reasoning (`tokens:
   reasoning=16384, output=0`, `finish: "length"`) makes opencode treat the
@@ -435,29 +430,29 @@ with the final summary naming the blocker. It does not attempt the next unit.
    Fix subagent spawns (they remain subagents): if one returns empty, apply
    the same check + one-retry rule that Step 1 used to.
 - **Spec**: `project_specification.md` (§1 architecture, §4 schema, §6
-  settled design decisions); this run's intent spec
-  `.ai-dlc/ingress-ui/intent.md` (design decisions D1–D11: one-build-
-  every-path duality, static-dir resolver, three-pane layout, virtualized
-  table data sources, rule-editor model + 422 `input`-node surfacing,
-  context-menu flows, no-identity-headers, artwork fallback, frontend
-  dependency budget, test strategy, v1 scope guards — plus the five
-  Verified external facts: HA Ingress headers / path forwarding, supervisor
-  identity headers, MA imageproxy URLs, npm registry pins) and unit specs
-  under `.ai-dlc/ingress-ui/`. The `.ai-dlc/` files are specs + backlog —
-  the pipeline does not run AI-DLC's own execute flow.
-- **Suite state at kickoff**: 525 backend tests green at main (re-verified
-  2026-10-21 at re-instantiation); the schema (v2) is frozen — no unit this
-  run adds schema DDL (U1's two routes are thin wrappers over the existing
-  `list_tracks`/`set_user_rating` repositories; the D7 contract is
-  untouched).
+  settled design decisions — §6.5 LOCKED is this intent's mandate); this
+  run's intent spec `.ai-dlc/ha-media-player-bridge/intent.md` (design
+  decisions D1–D7: subscribe_events transport, frozen event names, command
+  whitelist + result taxonomy, telemetry-sourced playback events, the
+  approved MA-builtin media-source mirror, zero new routes, extend-only
+  mocks + B2 — plus Verified external facts 1–13, HA core 2025.10.2 / HA
+  supervisor / MA 2.10.6 / music-assistant-models 1.1.205) and unit specs
+  under `.ai-dlc/ha-media-player-bridge/`. The `.ai-dlc/` files are specs +
+  backlog — the pipeline does not run AI-DLC's own execute flow.
+- **Suite state at kickoff**: 1093 backend tests green at main
+  (re-verified 2026-11-07 at re-instantiation); no unit this run adds
+  schema DDL (the bridge is event-bus + MA-WS-command code; the frozen
+  `start_playback` seam is the playback contract, untouched).
 
 ## Prompt templates
 
 Each template = the unattended contract (above, verbatim) + the task block.
 The Review and Fix templates are spawned with the Task tool,
-`subagent_type: general`. The **Build step template is not spawned this
-run** — per adaptation 4 its Scope / Verify / Handoff paragraphs are the
-main session's per-step checklist (Step 1.4a). The orchestrator fills the
+`subagent_type: general`. The Build step template is spawned **per
+build step** per the run configuration's `build delegation` row (backlog
+Resume playbook; fresh opencode task sub-agents, no git by sub-agents,
+orchestrator commits) — with the adaptation-4 main-session incremental
+build as the documented fallback on the empty-return signature. The orchestrator fills the
 `<…>` values from the run configuration; the contract and the standing
 lines are never edited.
 
@@ -465,20 +460,20 @@ lines are never edited.
 
 ```
 Your task: implement build step <k> of <K> for Phase U<N> (<unit slug>) of
-ingress-ui: <step subject, verbatim from the unit spec's
+ha-media-player-bridge: <step subject, verbatim from the unit spec's
 Build steps section>. Branch <branch> is checked out; steps 1..<k-1> are
 committed and pushed (their report sections describe what already exists).
 
 Read, in order — only what this step needs:
 1. The unit spec's Build steps section + the completion criteria this step
-   must satisfy: .ai-dlc/ingress-ui/unit-NN-<slug>.md
+   must satisfy: .ai-dlc/ha-media-player-bridge/unit-NN-<slug>.md
 2. .agent/invariants.md — the index first, then only the invariants the
    unit spec or this step cites.
-3. The D-decisions the unit spec cites: .ai-dlc/ingress-ui/intent.md
-   (the D-decisions D1–D11 are the contract; the intent's Verified external
-   facts — HA Ingress headers / path forwarding, supervisor identity
-   headers, MA imageproxy URLs, npm registry pins — are the external
-   fact-check source).
+3. The D-decisions the unit spec cites: .ai-dlc/ha-media-player-bridge/intent.md
+   (D1–D7 are the contract; the intent's Verified external facts 1–13 —
+   HA core 2025.10.2 / HA supervisor / HA apps + media-source docs / MA
+   2.10.6 / music-assistant-models 1.1.205 — are the external fact-check
+   source).
 4. The existing code of the files you will touch or call, and the previous
    step's report section: .agent/reports/unit-NN-<slug>-report.md
 
@@ -486,20 +481,19 @@ Scope: implement ONLY step <k> — <files this step creates/modifies, verbatim
 from the plan>. Do not implement later steps. Do not refactor files owned by
 earlier steps except where this step's spec requires it (then record it as a
 DEVIATION). Verification policy: tests-only — no container; behaviour is
-observed through (U1–U2) the pytest suite (real temp-file SQLite + TestClient
-— these units make no MA/HA calls, so their tests need no service mocks) and
-(U3–U6) vitest (jsdom + testing-library, fetch stubbed per D9) + Playwright
-e2e against the real stack (uvicorn + the standalone mock MA, both Ingress
-shapes — intent D10). The one container-bound criterion this run (U3's
-Dockerfile node stage) is NOT VERIFIED — manual (human) work.
+observed through the pytest suite (real temp-file SQLite + TestClient +
+MockHAServer/MockMA command logs). The container-bound criteria (Supervisor
+option parse, live supervisor-admin smoke) are NOT VERIFIED — manual
+(human) work per the run configuration's device policy.
 
 Verify: all applicable `<gates>` green (run configuration `gates` +
-applicability: U1–U2 the backend trio — `cd backend && uv run pytest -q`,
-`uv run ruff check .`, `uv run ruff format --check .`; U3–U6 all seven,
-adding `cd frontend && npm run test:unit`, `npm run lint`, `npm run build`,
-`npm run test:e2e`). Then commit AND push to origin <branch> (commit
-message explains why, per AGENTS.md; this pipeline's commit+push steps are
-the explicit authorization AGENTS.md requires).
+applicability: this run every step uses the backend trio — `cd backend &&
+uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check .`).
+Per the run configuration's `build delegation` row, build sub-agents do
+NOT run git: leave the tree changed-but-clean-of-junk and the orchestrator
+commits AND pushes (commit message explains why, per AGENTS.md; this
+pipeline's commit+push steps are the explicit authorization AGENTS.md
+requires).
 
 Handoff (file-based — the next step's session sees only these): append a
 "## Step <k> — <subject>" section to
@@ -528,35 +522,29 @@ Load the `agentic-code-review` skill and follow it.
 
 Repo facts: checkout at /Users/oblivious/Documents/sonduit (do all work in
 your own worktree: git worktree add /tmp/sonduit-review-pr<n> <branch>;
-cd backend && uv sync there, or symlink the main checkout's venv; from U3
-also cd frontend && npm ci). The diff is `gh pr diff <n>` — never the
-worktree's branch state. Quality gates to run in the worktree: the backend
-trio (cd backend && uv run pytest -q, uv run ruff check ., uv run ruff
-format --check .) and, U3–U6, the frontend quartet (cd frontend && npm run
-test:unit, npm run lint, npm run build, npm run test:e2e — the e2e gate is
-self-contained: playwright's webServer starts uvicorn + the mock MA) — the
-unit's behaviour verification is already recorded in the phase report —
-cite it, do not re-run it. Grounding libraries are pre-indexed in docs-mcp:
-fastapi, pydantic, aiosqlite, httpx, pytest, pytest-asyncio,
-music-assistant, home-assistant, home-assistant-apps, docker,
-code-review-guide, websockets, @mui/material, @tanstack/react-virtual,
-react-router-dom, vite, vitest, playwright.
+cd backend && uv sync there, or symlink the main checkout's venv). The
+diff is `gh pr diff <n>` — never the worktree's branch state. Quality gates
+to run in the worktree: the backend trio (cd backend && uv run pytest -q,
+uv run ruff check ., uv run ruff format --check .) — the unit's behaviour
+verification is already recorded in the phase report — cite it, do not
+re-run it. Grounding libraries are pre-indexed in docs-mcp: fastapi,
+pydantic, aiosqlite, httpx, pytest, pytest-asyncio, websockets,
+code-review-guide, music-assistant, home-assistant, home-assistant-apps.
 
 Repo-specific review focus: .agent/invariants.md is a contract — a finding
 that conflicts with a numbered invariant is a fact-check against the
 invariant's WHY, not a style opinion. .agent/blockers.md lists open defects
-that are deliberately unfixed; do not re-report them as new. Unit spec:
-.ai-dlc/ingress-ui/unit-NN-<slug>.md. The intent's design decisions D1–D11
-(.ai-dlc/ingress-ui/intent.md) pin the one-build-every-path duality (D1),
-the static-dir resolver (D2), the three-pane layout (D3), the table data
-sources (D4), the rule-editor model + 422 `input`-node surfacing (D5), the
-context-menu flows (D6), the no-identity-headers rule (D7), the artwork
-fallback (D8), the dependency budget (D9), the test strategy (D10), and the
-v1 scope guards (D11) — treat them as settled; a finding that contradicts
-them must bring its own primary-source evidence. The intent's five Verified
-external facts (HA Ingress headers / path forwarding, supervisor identity
-headers, MA imageproxy URLs, npm registry pins) are the external-behaviour
-fact-check source.
+that are deliberately unfixed; do not re-report them as new (B1 resolved
+with operator duty; B2 open/upstream — its tripwire test must stay green).
+Unit spec: .ai-dlc/ha-media-player-bridge/unit-NN-<slug>.md. The intent's
+design decisions D1–D7 (.ai-dlc/ha-media-player-bridge/intent.md) pin the
+subscribe_events transport (D1), frozen event names (D2), the command
+whitelist + result taxonomy (D3), telemetry-sourced playback events (D4),
+the MA-builtin media-source mirror (D5), zero new routes (D6), and
+extend-only mocks + B2 (D7) — treat them as settled (human-approved
+2026-11-07); a finding that contradicts them must bring its own
+primary-source evidence. The intent's Verified external facts 1–13 are the
+external-behaviour fact-check source.
 
 You are read-only toward the repo and GitHub: no edits to tracked files, no
 push, no merge, no gh writes (no PR comments — the orchestrator posts your
@@ -583,9 +571,8 @@ FINDINGS (round <r>):
 
 Verification policy: tests-only — no container. Any behaviour change is
 observed by extending or re-running the unit's observation device per its
-completion criteria (U1–U2 the pytest suite; U3–U6 the vitest suite
-and/or the e2e specs) — append the evidence to the phase report's OBSERVED
-section.
+completion criteria (the pytest suite with MockHAServer/MockMA command
+logs) — append the evidence to the phase report's OBSERVED section.
 
 Before returning: all applicable gates pass in the tree; each finding's resolution
 appended to the phase report under a "## Review round <r>" heading; committed
