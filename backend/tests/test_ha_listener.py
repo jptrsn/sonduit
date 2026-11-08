@@ -701,3 +701,117 @@ async def test_concurrent_calls_answer_with_their_own_media_content_id() -> None
             await listener.stop()
     finally:
         await server.stop()
+
+
+# ---------------------------------------------------------------------------
+# ha-media-player-bridge unit 01 (appended): second-subscribe cases with
+# command_callback set (frozen contract: two subscribe_events on the ONE
+# client, invariant 21; reconnect re-runs the whole bootstrap).
+# ---------------------------------------------------------------------------
+
+
+class CommandRecorder:
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def __call__(self, event: dict) -> None:
+        self.events.append(event)
+
+
+async def test_reconnect_reestablishes_both_subscriptions_with_command_callback() -> None:
+    from app.ha.events import COMMAND_EVENT
+    from tests.ha_ws_mock import EVENT_ORIGIN, TIME_FIRED
+
+    tv = make_state("media_player.tv", "playing", media_content_id="spotify--s://track/1")
+    server = await MockHAServer(token="tok", states=[tv]).start()
+    try:
+        recorder = Recorder()
+        commands = CommandRecorder()
+        config = HAConfig(ws_url=server.uri, token="tok", enabled=True)
+        listener = HAEventListener(
+            config,
+            recorder,
+            command_callback=commands,
+            command_event_type=COMMAND_EVENT,
+            min_delay=0.05,
+        )
+        await listener.start()
+        try:
+
+            def both_subscribed() -> bool:
+                return any(
+                    {"state_changed", COMMAND_EVENT} <= conn.subscribed_types
+                    for conn in server._connections
+                )
+
+            await wait_for(both_subscribed)
+            await server.drop()
+            await wait_for(lambda: not listener.connected)
+            # The reconnect re-ran the WHOLE bootstrap: both subscribe
+            # frames are present on the second connection.
+            await wait_for(
+                lambda: (
+                    len(server.received) >= 2
+                    and [m.get("type") for m in server.received[1]]
+                    == ["auth", "get_states", "subscribe_events", "subscribe_events"]
+                )
+            )
+            await wait_for(both_subscribed)
+            await wait_for(lambda: listener.connected)
+            # Both channels are live again after the reconnect.
+            data = {"action": "resume"}
+            await server.send_command_event(data, context_user_id="u1")
+            await wait_for(lambda: len(commands.events) == 1)
+            assert commands.events[0] == {
+                "event_type": COMMAND_EVENT,
+                "data": data,
+                "origin": EVENT_ORIGIN,
+                "time_fired": TIME_FIRED,
+                "context": {"user_id": "u1"},
+            }
+            new = make_state("media_player.tv", "paused")
+            await server.send_state_changed("media_player.tv", None, new)
+            # Two bootstrap seeds (initial + reconnect) + this live event.
+            await wait_for(lambda: len(recorder.calls) == 3)
+            assert recorder.calls[-1] == ("media_player.tv", None, new)
+        finally:
+            await listener.stop()
+    finally:
+        await server.stop()
+
+
+async def test_one_subscribe_frame_per_event_type_with_command_callback() -> None:
+    # Subscribe-count parity (fact 1): exactly two subscribe_events frames
+    # across the connection, one per event type, no duplicates; the
+    # state_changed-only count (subscribed_count) stays 1.
+    from app.ha.events import COMMAND_EVENT
+
+    server = await MockHAServer(token="tok").start()
+    try:
+        recorder = Recorder()
+        commands = CommandRecorder()
+        config = HAConfig(ws_url=server.uri, token="tok", enabled=True)
+        listener = HAEventListener(
+            config,
+            recorder,
+            command_callback=commands,
+            command_event_type=COMMAND_EVENT,
+        )
+        await listener.start()
+        try:
+            await wait_for(
+                lambda: any(
+                    {"state_changed", COMMAND_EVENT} <= conn.subscribed_types
+                    for conn in server._connections
+                )
+            )
+            await asyncio.sleep(0.15)  # settle: nothing else subscribes
+            subs = [
+                m for conn in server.received for m in conn if m.get("type") == "subscribe_events"
+            ]
+            assert [m.get("event_type") for m in subs] == ["state_changed", COMMAND_EVENT]
+            assert server.subscribed_count == 1
+        finally:
+            await listener.stop()
+    finally:
+        await server.stop()

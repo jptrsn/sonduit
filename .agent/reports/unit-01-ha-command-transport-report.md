@@ -38,3 +38,107 @@ DEVIATIONS
   - Spec's "new `fire_event(...)` client-side handler" clarified as
     server-side handling of the client's `fire_event` command frame (same
     edit).
+
+## Step 2 — transport TDD
+
+OBSERVED
+  - TDD red (tests written first, verbatim): '8 failed, 20 passed, 1
+    warning in 2.00s' — the 8 failures were the 6 new-behaviour tests in
+    test_ha_bridge_transport.py plus the 2 appended tests in
+    test_ha_listener.py, all 'TypeError: HAEventListener.__init__() got
+    an unexpected keyword argument 'command_callback''. The
+    no-command_callback byte-identical regression test passed already
+    (guards existing behaviour; nothing to turn red).
+  - GREEN targeted (verbatim): '28 passed, 1 warning in 2.95s'
+    (test_ha_bridge_transport.py + test_ha_listener.py).
+  - GREEN full (verbatim): '1102 passed, 3 skipped, 1 warning in
+    44.72s' (baseline 1093 passed / 3 skipped + 9 new tests).
+  - Gates: ruff check 'All checks passed!'; ruff format --check '103
+    files already formatted' (the three owned files were run through
+    ruff format after --check flagged them; no behavioural change).
+  - Implementation (backend/app/ha/listener.py): module-level
+    'CommandCallback = Callable[[dict[str, Any]], Awaitable[None]]';
+    keyword-only 'command_callback'/'command_event_type' ctor params;
+    _bootstrap sends, after the state_changed subscribe and only when
+    both params are set, exactly '{"type": "subscribe_events",
+    "event_type": <command_event_type>}' via the SAME _call — either
+    subscription's error/non-success raises HACommandError into the
+    existing bootstrap-failure session-end path (invariant 22 now guards
+    two subs; reconnect re-runs the whole bootstrap); _dispatch routes
+    'event["event_type"] == command_event_type' to the new
+    _safe_call_command (one logger.exception line, swallowed, read loop
+    survives) BEFORE and outside the media_player. prefix filter, then
+    returns; state_changed keeps the existing filter → callback.
+    Auth/backoff/start/stop/connected/call/_call/_safe_call/seed
+    markers/ha_ws_mock.py untouched.
+  - What each new test in test_ha_bridge_transport.py proves:
+    1. fresh_connect_subscribes_both_event_types_in_order — request log
+       is exactly auth → get_states → subscribe_events(state_changed) →
+       subscribe_events(sonduit_command), second frame key-for-key
+       (minus listener-owned id), subscribed_types == {state_changed,
+       sonduit_command}, subscribed_count == 1 (fact 1, one sub per type).
+    2. command_event_delivers_exact_event_dict_to_command_callback —
+       send_command_event({"action": "play_playlist"},
+       context_user_id="u1") delivers the frame's event dict verbatim
+       (event_type/data/origin/time_fired/context) exactly once; state
+       callback empty (channel isolation + once-only delivery).
+    3. media_player_state_changed_reaches_only_the_state_callback —
+       state frame → state callback with exact (entity, old, new) tuple;
+       command callback empty (isolation, other direction).
+    4. non_media_player_state_changed_is_dropped_by_both_channels —
+       light.kitchen state_changed dropped by the unchanged filter and
+       never leaks to the command channel; known-present control
+       (media_player event still flows) rules out a dead loop.
+    5. raising_command_callback_is_logged_once_and_loop_survives —
+       caplog: exactly one ERROR from app.ha.listener mentioning
+       "command"; both channels deliver afterwards; connected stays
+       True (_safe_call discipline mirrored for the command channel).
+    6. second_subscribe_failure_ends_session_and_reconnect_resubscribes_both
+       — the command-subscribe result rewritten to an HA error frame
+       ends the session (connection_count grows), the request log shows
+       the FULL bootstrap a second time (auth, get_states, both
+       subscribe_events), both subscriptions live again, both channels
+       functional post-reconnect (invariant 22 over two subs).
+    7. without_command_callback_bootstrap_is_byte_identical — exactly
+       one subscribe_events across ALL connection logs, subscribed_count
+       == 1, subscribed_types == {state_changed}, seed marker intact
+       (regression criterion; complements the unmodified 26 existing
+       test_ha_listener tests).
+  - Appended tests in test_ha_listener.py (append-only; no existing line
+    touched): test_reconnect_reestablishes_both_subscriptions_with_command_callback
+    (server.drop() → reconnect → full bootstrap twice, both channels
+    deliver, exact event dict + exact state tuple) and
+    test_one_subscribe_frame_per_event_type_with_command_callback
+    (subscribe-count parity: exactly two subscribe_events frames across
+    all connections, one per event type, subscribed_count == 1).
+
+DEVIATIONS
+  - Task brief said to use "the mock's existing command-blacklist/failure
+    knob" for the second-subscribe error frame; 'fail_commands' keys on
+    the command TYPE only and both subscriptions share the type
+    'subscribe_events' — setting it fails the state_changed subscribe
+    before the second frame is ever sent. Implemented instead with a
+    per-test server-side ws proxy that rewrites the first
+    command-subscribe RESULT frame to the HA error shape — the
+    established _HeldConnection precedent from this suite's own
+    test_ha_listener.py — with a SERVER-wide one-shot flag (the
+    listener's command-subscribe id is session-global via _next_id, so
+    a per-proxy flag would fail every reconnect's command subscribe
+    too). ha_ws_mock.py stayed untouched (not an owned file).
+  - Red→green iteration corrected two self-contradictory conditions in
+    MY OWN new tests (never existing ones, no weakening): the command
+    recorder raised on every event while test 5 asserted one total log
+    line (recorder now raises on the first event only; test still
+    asserts exactly one ERROR line per raising call, loop survival, and
+    both channels afterwards), and a reconnect-test wait on
+    old_state-is-not-None for a frame sent with old_state=None (now
+    exact call-count == 3 plus exact call tuple).
+  - Spec observations (reported, NOT fixed — frozen-contract gaps for
+    the orchestrator): (a) spec does not define command_callback set
+    with command_event_type=None; implemented fail-closed — no second
+    subscribe frame, callback unreachable (never a silent all-events
+    subscribe, never a half-subscribed zombie). (b) spec does not
+    define command_event_type == "state_changed"; implemented per
+    "the two channels never cross" — the command channel consumes the
+    frame and the state callback starves (degenerate config, U2-U4
+    never pass state_changed).

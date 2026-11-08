@@ -33,6 +33,11 @@ logger = logging.getLogger(__name__)
 # seed marker units 02/03 key on.
 StateCallback = Callable[[str, dict[str, Any] | None, dict[str, Any] | None], Awaitable[None]]
 
+# Callback receiving the raw ``event`` dict of a command-bus frame (the
+# ha-media-player-bridge unit-01 frozen contract):
+# {"id"?, "event_type", "data", "origin", "time_fired", "context"}.
+CommandCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
 MEDIA_PLAYER_PREFIX = "media_player."
 STATE_CHANGED = "state_changed"
 
@@ -80,9 +85,13 @@ class HAEventListener:
         max_delay: float = DEFAULT_MAX_DELAY,
         auth_failed_delay: float = DEFAULT_AUTH_FAILED_DELAY,
         open_timeout: float = DEFAULT_OPEN_TIMEOUT,
+        command_callback: CommandCallback | None = None,
+        command_event_type: str | None = None,
     ) -> None:
         self._config = config
         self._callback = callback
+        self._command_callback = command_callback
+        self._command_event_type = command_event_type
         self._min_delay = min_delay
         self._max_delay = max_delay
         self._auth_failed_delay = auth_failed_delay
@@ -259,6 +268,15 @@ class HAEventListener:
                 if isinstance(entity_id, str) and entity_id.startswith(MEDIA_PLAYER_PREFIX):
                     await self._safe_call(entity_id, None, state)
         await self._call(ws, {"type": "subscribe_events", "event_type": STATE_CHANGED})
+        # ha-media-player-bridge U1 frozen contract: a second subscription
+        # on the SAME connection (invariant 21 — no second client), one per
+        # event type. Either subscribe failing raises HACommandError here,
+        # and the existing bootstrap-failure path ends the session
+        # (invariant 22); reconnect re-runs the whole bootstrap.
+        if self._command_callback is not None and self._command_event_type is not None:
+            await self._call(
+                ws, {"type": "subscribe_events", "event_type": self._command_event_type}
+            )
 
     async def _call(self, ws: ClientConnection, message: dict[str, Any]) -> Any:
         """Send an id'd command and await its result message.
@@ -301,7 +319,19 @@ class HAEventListener:
         if message.get("type") != "event":
             return
         event = message.get("event")
-        if not isinstance(event, dict) or event.get("event_type") != STATE_CHANGED:
+        if not isinstance(event, dict):
+            return
+        # Command channel first and OUTSIDE the media_player. filter: a
+        # command frame is delivered verbatim to command_callback; the two
+        # channels never cross (frozen contract).
+        if (
+            self._command_callback is not None
+            and self._command_event_type is not None
+            and event.get("event_type") == self._command_event_type
+        ):
+            await self._safe_call_command(event)
+            return
+        if event.get("event_type") != STATE_CHANGED:
             return
         data = event.get("data")
         if not isinstance(data, dict):
@@ -358,6 +388,14 @@ class HAEventListener:
             await self._callback(entity_id, old_state, new_state)
         except Exception:
             logger.exception("HA state callback failed for %s", entity_id)
+
+    async def _safe_call_command(self, event: dict[str, Any]) -> None:
+        # Mirror _safe_call's discipline for the command channel: one log
+        # line, exception swallowed, the read loop survives (frozen contract).
+        try:
+            await self._command_callback(event)
+        except Exception:
+            logger.exception("HA command callback failed for %s", self._command_event_type)
 
     @staticmethod
     async def _recv_json(ws: ClientConnection) -> Any:
