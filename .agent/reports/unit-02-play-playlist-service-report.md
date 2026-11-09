@@ -123,3 +123,110 @@ GATES
 
 UNKNOWN — behaviour you could not explain
   - none
+
+## Step 2 — happy path + zero writes + wiring
+
+FILES — created/modified (owned: main.py wiring lines only, the two test files)
+  - `backend/app/main.py` (modified, wiring only): `from app.ha.bridge
+    import HaBridge` + `from app.ha.events import COMMAND_EVENT` added to
+    the top-level import block; inside the existing `if ha.enabled:` block
+    the listener is constructed with `command_callback=lambda event:
+    bridge.handle_command(event), command_event_type=COMMAND_EVENT` (deferred
+    closure over the later-constructed `bridge`), then `bridge =
+    HaBridge(database, ma, listener)`; `bridge: HaBridge | None = None`
+    declared beside pipeline/listener; `application.state.ha_bridge =
+    bridge` added next to `application.state.ha_listener`. Tokenless /
+    HA-disabled ⇒ listener and bridge both stay None, no second subscribe
+    (nothing else changed; S1's/telemetry's existing wiring lines untouched).
+  - `backend/tests/test_ha_bridge_command.py` (extended, appended section
+    only — S1's tests/imports untouched): `_seed_frozen_playlist` (the
+    test_playback_api `_seed_playlist` verbatim: provider_item_id `f"k{i}"`)
+    + `test_play_media_args_are_the_frozen_intent5_set` +
+    `test_success_command_writes_nothing`.
+  - `backend/tests/test_telemetry_app.py` (extended, appended-only — zero
+    existing lines modified, including the import block; the S2 tests carry
+    function-local imports for the frozen U1 names `COMMAND_EVENT` /
+    `COMMAND_RESULT_EVENT` and `KITCHEN`):
+    `test_ha_enabled_startup_subscribes_both_channels_and_round_trips` +
+    `test_tokenless_startup_attaches_neither_listener_nor_bridge`.
+
+OBSERVED — action → result, per criterion
+  - Criterion 1 (deep play_media pins via the bridge, inherited intent-5):
+    `sonduit_command {action: play_playlist, playlist_id: <seeded k0/k1/k2>,
+    player_id: kitchen-speaker}` (default user) ⇒ MockMA received EXACTLY
+    ONE `player_queues/play_media` whose args dict equals the intent-5
+    frozen set byte-equal (structure copied from
+    test_playback_api.py:327): `{"queue_id": KITCHEN, "media":
+    ["local://track/k0","local://track/k1","local://track/k2"], "option":
+    "replace", "shuffle": False}` — seed order preserved; observed through
+    the bridge path, not HTTP. Result event: `items == 3`, `queue` keys
+    exactly {queue_id, state, current_index} (full D3 shape left to S1's
+    success test — no duplicate full-shape pin).
+  - Criterion 2 (zero writes, success branch): side-connection SELECT
+    dumps (the `_dump`/`_zero_writes` helper: tracks, playlist_items,
+    user_ratings, playlists + (id, play_count, skip_count)) byte-identical
+    before/after a successful command run; the MockMA log proves the
+    command really played (anti-vacuous-pass control). Counters move only
+    via telemetry (invariant 2).
+  - Criterion 3 (cross-user) / 6 (delivery failure): already covered by S1
+    (`test_cross_user_playlist_surfaces_as_not_found`,
+    `test_result_delivery_failure_is_logged_never_raises`) — not
+    duplicated per the step brief.
+  - Criterion 7 (wiring both directions, through real `create_app`):
+    HA-enabled + MockHAServer ⇒ after lifespan startup the single
+    connection (invariant 21) shows subscriptions to BOTH `state_changed`
+    (via `subscribed_count == 1`) and `sonduit_command` (U1's
+    `conn.is_subscribed` surface); `app.state.ha_bridge is not None`; full
+    round-trip: playlist seeded via POST /api/playlists (default user) ⇒
+    `server.send_command_event({action: play_playlist, playlist_id,
+    player_id: KITCHEN})` ⇒ `fired_events` records exactly one
+    `sonduit_command_result` with `ok: True`, `action: play_playlist`,
+    `items: 2`, `queue.queue_id == KITCHEN` — the acceptance-shaped proof
+    the lambda→bridge→seam→fire_event chain is live end-to-end.
+    Tokenless (HA_WS_URL at a live mock, no tokens) ⇒ `ha_listener is
+    None`, `ha_bridge is None`, `server.connection_count == 0` (no
+    subscribe of sonduit_command either), `fired_events == []` — intent-6
+    behaviour untouched.
+
+ASSUMPTIONS
+  - `resolve_user_id(None)` fallback = default user (S1-pinned): the
+    telemetry round-trip seeds without `X-Remote-User-Id` and injects with
+    `send_command_event`'s default `context_user_id=None` — same namespace.
+  - The lambda returning `bridge.handle_command(event)`'s coroutine
+    satisfies U1's `CommandCallback = Callable[[dict], Awaitable[None]]`
+    (coroutine objects implement Awaitable); no mypy gate exists in the
+    trio.
+
+DEVIATIONS
+  - Wiring closure: the frozen contract's literal
+    `command_callback=bridge.handle_command` is impossible at listener
+    construction (HaBridge takes the listener — chicken-and-egg); the
+    step brief sanctioned the deferred lambda. Chosen over a module-level
+    closure factory: minimal diff, and the lambda is invoked only from a
+    delivered event, long after `bridge` is bound in `create_app`.
+  - `test_telemetry_app.py` import block left byte-identical per the
+    append-only constraint ⇒ the two frozen-name/KITCHEN imports are
+    function-local in the round-trip test (top-level merge would have
+    tripped ruff I001 against the untouched block). Noted for review.
+  - No existing test lines modified in either test file (deep pins are new
+    tests, not edits of S1's success test).
+
+NOT VERIFIED
+  - Live `fire_event` admin privilege end-to-end (fact 5) — U5's manual
+    smoke list (unchanged from S1).
+  - Container checks (docker build / compose up) — manual per tests-only
+    policy.
+
+GATES
+  uv run pytest -q:
+    1139 passed, 3 skipped, 1 warning in 61.07s   (baseline 1135/3 + 4 new)
+    targeted: 37 passed, 1 warning in 36.12s / 36.11s (ran twice, stable)
+  uv run ruff check .:
+    All checks passed!
+  uv run ruff format --check .:
+    105 files already formatted
+
+UNKNOWN — behaviour you could not explain
+  - none
+
+commit SHA: pending (orchestrator)

@@ -515,3 +515,79 @@ async def test_identity_resolves_from_context_user_id(tmp_path):
             # applies its own "default" fallback.
             event_data = await _send(h, _play(default_pid), context_user_id=42)
             assert event_data["ok"] is True and event_data["items"] == 2
+
+
+# ------------------------------------------------- S2: deep pins + zero writes
+#
+# Step 2 (unit spec): the inherited intent-5 play_media arg pins observed
+# through the bridge path — byte-equal to
+# test_playback_api.py::test_play_playlist_single_play_media_call_and_enriched_readback's
+# frozen arg set (D6; shuffle:False per the 2026-11-04 F3 resolution) — and
+# the explicit success-branch zero-write pin (invariant 2: the seam writes
+# nothing; play/skip counters move ONLY via telemetry, never the command).
+
+
+def _seed_frozen_playlist(client: TestClient, *, user: str | None = None):
+    """Seed the intent-5 frozen playlist (the test_playback_api.py
+    _seed_playlist verbatim: provider_item_id f"k{i}") so the deep
+    play_media args are byte-equal to that suite's frozen set
+    (local://track/k0|k1|k2)."""
+    items = [
+        {
+            "provider": "local",
+            "provider_item_id": f"k{i}",
+            "title": f"Track {i}",
+            "duration": 100 + i,
+        }
+        for i in range(3)
+    ]
+    headers = {"X-Remote-User-Id": user} if user else None
+    response = client.post(
+        "/api/playlists", json={"name": "FROZEN", "items": items}, headers=headers
+    )
+    assert response.status_code == 201
+    return response.json()["id"]
+
+
+async def test_play_media_args_are_the_frozen_intent5_set(tmp_path):
+    """Criterion 1 + inherited intent-5 pins (test_playback_api.py:327): a
+    play_playlist command for a seeded playlist sends EXACTLY ONE
+    player_queues/play_media whose args equal the frozen set — seed-order
+    URIs k0/k1/k2, option "replace", shuffle False — observed through the
+    bridge (the seam owns the budget; never re-implemented, invariants
+    8/18). The result event carries items == 3 and exactly the three
+    frozen queue keys (the full D3 success shape is pinned by S1's
+    success test — not restated here)."""
+    async with _harness(tmp_path) as h:
+        pid = _seed_frozen_playlist(h.client)
+        with _zero_writes(h.db_path):
+            event_data = await _send(h, _play(pid))
+            assert _ma_args(h, "player_queues/play_media") == [
+                {
+                    "queue_id": KITCHEN,
+                    "media": ["local://track/k0", "local://track/k1", "local://track/k2"],
+                    "option": "replace",
+                    "shuffle": False,
+                }
+            ]  # EXACTLY one, args verbatim (D6)
+        assert event_data["ok"] is True
+        assert event_data["items"] == 3
+        assert set(event_data["queue"]) == {"queue_id", "state", "current_index"}
+
+
+async def test_success_command_writes_nothing(tmp_path):
+    """Criterion 2 / invariant 2 (the seam writes nothing): a fully
+    successful play_playlist leaves tracks, playlist_items, user_ratings,
+    playlists and the (id, play_count, skip_count) tuple byte-identical
+    across the run (side-connection SELECT dumps, the
+    test_unindexed_plan_writes_nothing pattern). The counters moving ONLY
+    via telemetry (unit-03) means they must be untouched by the command —
+    and the MockMA log proves the command actually played, so a vacuous
+    pass (a dead bridge leaving the DB "unchanged") is ruled out."""
+    async with _harness(tmp_path) as h:
+        pid = _seed_frozen_playlist(h.client)
+        before = _dump(h.db_path)
+        event_data = await _send(h, _play(pid))
+        assert event_data["ok"] is True and event_data["items"] == 3
+        assert any(body.get("command") == "player_queues/play_media" for _, body in h.mock.requests)
+        assert _dump(h.db_path) == before
