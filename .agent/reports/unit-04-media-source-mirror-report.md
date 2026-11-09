@@ -242,3 +242,87 @@ playlist_tracks); NEW cold-process test pins zero writes for a fresh
 coordinator; client + mock + tests extended accordingly (gates 1196/3-skip).
 Flagged for review round 1: this is a spec-wording deviation accepted by
 the orchestrator with the reasoning above.
+
+## Step 3 — triggers + option + command action (orchestrator-built)
+
+The S3 build sub-agent returned empty (reasoning=16384/output=0
+fallback signature); built in the main session per the documented
+fallback. Files: api/playlists.py (six hook lines / seven mutating
+actions), ha/bridge.py (optional mirror + sync_playlists action +
+per-action payload schema), main.py (_playlist_mirror_enabled +
+coordinator lifecycle), mirror.py (stop()), conftest scrub, tests
+(+3 bridge, +7 wiring incl. option matrix/coalescing/startup/stop).
+
+The bridge validation refactor (_REQUIRED_FIELDS per-action schema)
+keeps unit-02's pinned matrix green UNMODIFIED: valid playlist_id/
+player_id still echo (incl. the unknown-action echo case); absence is
+only an error for the action that requires the field.
+
+---
+
+STATUS: BUILD COMPLETE (Steps 1–3 landed; gates green; awaiting review)
+
+GO/NO-GO CHECK — every unit-04 Completion Criterion → the OBSERVED entry:
+  - Criterion 1 (convergence: one marker per playlist, ordered URIs,
+    smart computed membership): S2 test_sync_converges_store_to_desired
+    (MockMA store + direct get_items comparison, facts 9/11).
+  - Criterion 2 (idempotence, zero writes): S2 test_second_sync_issues_
+    only_reads -- reads only (library_items + playlist_tracks), ZERO
+    create/add/remove/tasks; + cold-process zero-write test (stateless
+    read, Step-2 addendum).
+  - Criterion 3 (drift/rename/stray): S3/S2 drift tests (delete+recreate
+    observed in the command log; stray removed next sync).
+  - Criterion 4 (hostile names): sanitize property tests (a/b, c\d, x..y,
+    ...., marker-shaped, empty) + is_safe-clean asserts + create-rejection
+    isolation (logged, sync continues).
+  - Criterion 5 (task paths): pending→success poll (9 tasks/get for 3
+    playlists), FAILED → MirrorError (MAError subclass pinned), other
+    playlists still synced; timeout → MirrorError.
+  - Criterion 6 (triggers): seven actions each observed to trigger a
+    delta library_items (mark-based); rapid mutations ⇒ started==2/
+    finished==2/library_items==2 (coalesced); startup sync lands with
+    option true (scheduled, not awaited — request_sync task-spawn is
+    structural); sync_playlists ok:true immediate + backgrounded /
+    disabled member when off; malformed request_id still visible.
+  - Criterion 7 (option off default): coordinator never constructed;
+    FULL-run log zero music/playlists/* and zero tasks/get across the
+    seven-action sequence + startup; unparseable ⇒ off + one named
+    WARNING; helper unit table.
+  - Criterion 8 (regression): U2 bridge suite green (play_playlist +
+    validation matrix UNMODIFIED), B2 tripwire green, get_stream_url
+    never called (no MA stream command exists in MockMA); full suite
+    below.
+  - Gates: backend trio; no frontend/ paths touched.
+
+NOT VERIFIED — and why
+  - Real MA builtin playlists appearing in a real HA media browser and
+    playing through MA (facts 10/13) — MA-side behaviour, container/
+    human smoke (U5 checklist); tests-only device policy.
+  - Real background-task timings — the poll loop is mock-verified
+    (knob-driven pending→success + FAILED + monkeypatched timeout).
+  - Live startup-sync wall-clock non-blocking claim — structural
+    (request_sync spawns a task; the lifespan never awaits it) + the
+    scheduled-sync observation; no timing assertion made.
+
+UNKNOWN — none
+
+GATES (orchestrator's own final verbatim runs)
+  uv run pytest -q:              `1206 passed, 3 skipped, 1 warning in 127.59s`
+  uv run ruff check .:           `All checks passed!`
+  uv run ruff format --check .:  `109 files already formatted`
+  Commits: ec26d63 (S1), 36ecee3+aa58af5 (S2 + contract addendum),
+  b6ee4cc (S3); pushed. frontend quartet N/A.
+
+DEVIATIONS (unit-level, consolidated)
+  - Step-2 contract call (detailed above): stateless playlist_tracks read
+    supersedes the build's _pushed cache; criterion 2 wording = "reads
+    only, zero write commands" (the membership read is necessary —
+    library_items carries no URIs).
+  - S3 built in the main session (build sub-agent empty-return fallback).
+  - Wiring tests live in test_media_source_mirror.py rather than
+    extending test_playlists_api.py (the mutation-hook observation is
+    mirror-side; test_playlists_api.py untouched ⇒ intent-2 regression
+    stays pristine).
+  - Bridge __init__ gained an optional trailing `mirror=None` (existing
+    constructions unaffected); validation restructured to _REQUIRED_FIELDS
+    (behaviour-preserving; U2 suite green unmodified).
