@@ -222,3 +222,23 @@ DEVIATIONS
     monkeypatched-sanitize injection path (the brief's preferred
     route); stray/rejection pre-seeding injects directly into
     mock.playlists.
+
+### Step 2 addendum — orchestrator contract call (supersedes the `_pushed` ASSUMPTION above)
+
+The spec's step-3 "identical ordered track-URI list" test is unsatisfiable
+from the frozen five client methods (library_items carries no URIs — fact
+11). The build resolved it with an in-memory `_pushed` cache; that makes
+the idempotence criterion hold only per-instance — the D5 startup trigger
+would delete+recreate EVERY mirrored playlist on every boot (a write
+storm). Orchestrator replaced it with the stateless `playlist_tracks`
+read (intent fact 9's verified command; the client section is
+"extend-only, command strings verbatim from fact 9", so this is inside the
+contract; MA source @2.10.6 `playlists.py:126-132` pins the arg name
+`provider_instance_id_or_domain` — the public docs page's
+`provider_instance_or_domain` is wrong; source wins per the AGENTS
+fixtures-drift rule). Consequences: criterion 2's wording reads
+"reads only, zero write commands" (library_items + per-playlist
+playlist_tracks); NEW cold-process test pins zero writes for a fresh
+coordinator; client + mock + tests extended accordingly (gates 1196/3-skip).
+Flagged for review round 1: this is a spec-wording deviation accepted by
+the orchestrator with the reasoning above.
