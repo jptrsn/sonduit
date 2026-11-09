@@ -12,13 +12,24 @@ Verification is against MockHAServer only (tests-only policy).
 import asyncio
 import json
 import logging
+from contextlib import suppress
 
+import pytest
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from app.ha.config import HAConfig
-from app.ha.events import COMMAND_EVENT
-from app.ha.listener import STATE_CHANGED, HAEventListener
-from tests.ha_ws_mock import EVENT_ORIGIN, TIME_FIRED, MockHAServer, make_state
+from app.ha.events import COMMAND_EVENT, COMMAND_RESULT_EVENT
+from app.ha.listener import STATE_CHANGED, HACommandError, HAEventListener
+from tests.ha_ws_mock import (
+    EVENT_ORIGIN,
+    FIRE_EVENT_CONTEXT,
+    TIME_FIRED,
+    CommandRecorder,
+    MockHAServer,
+    make_state,
+    wait_for,
+)
 
 
 class StateRecorder:
@@ -29,27 +40,6 @@ class StateRecorder:
         self, entity_id: str, old_state: dict | None, new_state: dict | None
     ) -> None:
         self.calls.append((entity_id, old_state, new_state))
-
-
-class CommandRecorder:
-    def __init__(self, raise_first: bool = False) -> None:
-        self.events: list[dict] = []
-        self.raise_first = raise_first
-
-    async def __call__(self, event: dict) -> None:
-        self.events.append(event)
-        if self.raise_first and len(self.events) == 1:
-            raise RuntimeError("command callback exploded")
-
-
-async def wait_for(condition, timeout: float = 3.0) -> None:
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while loop.time() < deadline:
-        if condition():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"condition not met within {timeout:.1f}s")
 
 
 def _subscribed_types(server: MockHAServer) -> set[str | None]:
@@ -243,6 +233,8 @@ class _CommandSubscribeErrorOnce:
         self._command_sub_ids: set = set()
 
     async def __aiter__(self):
+        # Async generator function (yield-based): the listener's
+        # ``async for raw in ws`` iterates the coroutine's async-iterator result.
         try:
             while True:
                 raw = await self._ws.recv()
@@ -367,4 +359,136 @@ async def test_without_command_callback_bootstrap_is_byte_identical() -> None:
         finally:
             await listener.stop()
     finally:
+        await server.stop()
+
+
+# ---------------------------------------------------------------------------
+# Review round 1: F1 (fire_event coverage through the public call() seam),
+# F2 (half-configured command params), F4 (mock send_event override +
+# all-events sentinel self-coverage).
+# ---------------------------------------------------------------------------
+
+
+async def test_fire_event_via_public_call_records_payload_and_replies_context() -> None:
+    # Frozen-contract criterion "(tests)": U2/U3 fire command results
+    # through the listener's public call() — the mock's server-side
+    # fire_event handling must reply the HA-standard result frame and
+    # record the full request payload. The fail_commands test below is the
+    # negative control giving the `success` key teeth (a success:false
+    # answer raises instead of returning).
+    server = await MockHAServer(token="tok").start()
+    try:
+        _, listener = await _connect(server, CommandRecorder())
+        try:
+            event_data = {"entity_id": "media_player.tv", "accepted": True}
+            result = await listener.call(
+                {
+                    "type": "fire_event",
+                    "event_type": COMMAND_RESULT_EVENT,
+                    "event_data": event_data,
+                }
+            )
+            # call() returns the result frame's `result` only when
+            # success is not false; the context is the fixed fixture.
+            assert result == {"context": FIRE_EVENT_CONTEXT}
+            assert len(server.fired_events) == 1
+            entry = server.fired_events[0]
+            assert {k: v for k, v in entry.items() if k != "id"} == {
+                "type": "fire_event",
+                "event_type": COMMAND_RESULT_EVENT,
+                "event_data": event_data,
+            }
+            assert isinstance(entry["id"], int)  # listener-owned id recorded
+        finally:
+            await listener.stop()
+    finally:
+        await server.stop()
+
+
+async def test_fire_event_failure_via_public_call_raises_and_is_not_recorded() -> None:
+    # The fail_commands knob must answer a fire_event frame with the HA
+    # error shape: the public call() raises HACommandError (mirroring the
+    # documented public-call semantics — caller-only failure, session
+    # alive) and nothing lands in fired_events (record happens only on the
+    # success branch).
+    server = await MockHAServer(token="tok", fail_commands={"fire_event"}).start()
+    try:
+        _, listener = await _connect(server, CommandRecorder())
+        try:
+            with pytest.raises(HACommandError, match="fire_event"):
+                await listener.call(
+                    {
+                        "type": "fire_event",
+                        "event_type": COMMAND_RESULT_EVENT,
+                        "event_data": {"nope": True},
+                    }
+                )
+            assert server.fired_events == []
+            assert listener.connected is True  # public failure ends no session
+            assert listener._pending == {}
+        finally:
+            await listener.stop()
+    finally:
+        await server.stop()
+
+
+def test_half_configured_command_params_raise_value_error() -> None:
+    # Review round 1 (F2): exactly one of the pair set used to be silently
+    # fail-closed (no subscribe, no dispatch, no log) — a U2 wiring typo
+    # would ship a bridge that never receives commands. It is now a loud
+    # ValueError naming both params. Neither-set stays byte-identical
+    # (test_without_command_callback_bootstrap_is_byte_identical) and
+    # both-set works as specced (every test above).
+    config = HAConfig(ws_url="ws://127.0.0.1:1", token="tok", enabled=True)
+    with pytest.raises(ValueError, match="command_callback and command_event_type"):
+        HAEventListener(config, StateRecorder(), command_callback=CommandRecorder())
+    with pytest.raises(ValueError, match="command_callback and command_event_type"):
+        HAEventListener(config, StateRecorder(), command_event_type=COMMAND_EVENT)
+
+
+async def test_mock_send_event_type_override_and_all_events_sentinel() -> None:
+    # Harness self-coverage (the two branches existing consumers never
+    # exercise): send_event's event_type override steers delivery to that
+    # type's subscribers ONLY (the event dict itself is merged verbatim),
+    # and an all-events subscribe (no event_type key -> None sentinel)
+    # receives every frame. A and all_events are the known-present
+    # controls for c's silence.
+    server = await MockHAServer(token="tok").start()
+
+    async def subscribe(event_type: str | None, message_id: int) -> ClientConnection:
+        ws = await connect(server.uri)
+        assert json.loads(await ws.recv())["type"] == "auth_required"
+        await ws.send(json.dumps({"type": "auth", "access_token": "tok"}))
+        assert json.loads(await ws.recv())["type"] == "auth_ok"
+        frame = {"type": "subscribe_events", "id": message_id}
+        if event_type is not None:
+            frame["event_type"] = event_type
+        await ws.send(json.dumps(frame))
+        result = json.loads(await ws.recv())
+        assert result == {"id": message_id, "type": "result", "success": True, "result": None}
+        return ws
+
+    sub_a = await subscribe("custom_a", 1)  # target of the override
+    sub_all = await subscribe(None, 2)  # HA "all events" sentinel
+    sub_c = await subscribe("custom_c", 3)  # must not see the custom_a frame
+    try:
+        assert [conn.subscribed_types for conn in server._connections] == [
+            {"custom_a"},
+            {None},
+            {"custom_c"},
+        ]
+        event = {"event_type": "custom_c", "data": {"n": 1}}
+        await server.send_event(event, event_type="custom_a")
+        frame_a = json.loads(await asyncio.wait_for(sub_a.recv(), 2.0))
+        assert frame_a["type"] == "event"
+        assert frame_a["event"]["event_type"] == "custom_c"  # dict merged verbatim
+        assert frame_a["event"]["data"] == {"n": 1}
+        frame_all = json.loads(await asyncio.wait_for(sub_all.recv(), 2.0))
+        assert frame_all["event"]["event_type"] == "custom_c"  # all-events gets it too
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(sub_c.recv(), 0.2)
+    finally:
+        for ws in (sub_a, sub_all, sub_c):
+            with suppress(Exception):
+                await ws.close()
         await server.stop()

@@ -19,7 +19,14 @@ from websockets.exceptions import ConnectionClosedOK
 import app.ha.listener as listener_module
 from app.ha.config import HAConfig
 from app.ha.listener import HACommandError, HAEventListener
-from tests.ha_ws_mock import RESOLVE_MEDIA, BlackHoleServer, MockHAServer, make_state
+from tests.ha_ws_mock import (
+    RESOLVE_MEDIA,
+    BlackHoleServer,
+    CommandRecorder,
+    MockHAServer,
+    make_state,
+    wait_for,
+)
 
 
 class Recorder:
@@ -30,16 +37,6 @@ class Recorder:
         self, entity_id: str, old_state: dict | None, new_state: dict | None
     ) -> None:
         self.calls.append((entity_id, old_state, new_state))
-
-
-async def wait_for(condition, timeout: float = 3.0) -> None:
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while loop.time() < deadline:
-        if condition():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"condition not met within {timeout:.1f}s")
 
 
 def _listener(server_uri: str, recorder: Recorder, **backoff) -> HAEventListener:
@@ -708,14 +705,6 @@ async def test_concurrent_calls_answer_with_their_own_media_content_id() -> None
 # command_callback set (frozen contract: two subscribe_events on the ONE
 # client, invariant 21; reconnect re-runs the whole bootstrap).
 # ---------------------------------------------------------------------------
-
-
-class CommandRecorder:
-    def __init__(self) -> None:
-        self.events: list[dict] = []
-
-    async def __call__(self, event: dict) -> None:
-        self.events.append(event)
 
 
 async def test_reconnect_reestablishes_both_subscriptions_with_command_callback() -> None:

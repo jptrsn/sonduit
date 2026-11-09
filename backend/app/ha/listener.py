@@ -88,6 +88,12 @@ class HAEventListener:
         command_callback: CommandCallback | None = None,
         command_event_type: str | None = None,
     ) -> None:
+        if (command_callback is None) != (command_event_type is None):
+            raise ValueError(
+                "command_callback and command_event_type must be set together: got "
+                f"command_callback={'set' if command_callback is not None else 'None'}, "
+                f"command_event_type={'set' if command_event_type is not None else 'None'}"
+            )
         self._config = config
         self._callback = callback
         self._command_callback = command_callback

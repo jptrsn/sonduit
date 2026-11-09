@@ -44,6 +44,34 @@ def make_state(entity_id: str, state: str, **attributes: Any) -> dict[str, Any]:
     }
 
 
+async def wait_for(condition, timeout: float = 3.0) -> None:
+    """Poll ``condition`` until true; fail the test after ``timeout`` seconds."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"condition not met within {timeout:.1f}s")
+
+
+class CommandRecorder:
+    """Async ``command_callback`` double: records each delivered event dict.
+
+    With ``raise_first`` the first delivery raises — the frozen contract's
+    logged-and-swallowed command-callback path.
+    """
+
+    def __init__(self, raise_first: bool = False) -> None:
+        self.events: list[dict] = []
+        self.raise_first = raise_first
+
+    async def __call__(self, event: dict) -> None:
+        self.events.append(event)
+        if self.raise_first and len(self.events) == 1:
+            raise RuntimeError("command callback exploded")
+
+
 class _Connection:
     def __init__(self, ws: ServerConnection) -> None:
         self.ws = ws
@@ -117,7 +145,13 @@ class MockHAServer:
 
     @property
     def subscribed_count(self) -> int:
-        """Active connections that have completed subscribe_events."""
+        """Active connections whose subscriptions cover ``state_changed``.
+
+        Counts ``state_changed`` subscribers only (an all-events ``None``-
+        sentinel subscription counts too, per ``is_subscribed``); the
+        command-channel subscription is tracked separately in
+        ``subscribed_types``.
+        """
         return sum(1 for conn in self._connections if conn.is_subscribed("state_changed"))
 
     async def start(self) -> "MockHAServer":

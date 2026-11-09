@@ -187,3 +187,100 @@ GATES (orchestrator's own final verbatim runs, BUILD_VERIFIED)
   frontend quartet: N/A — no unit file under frontend/ (git status clean
   of frontend paths).
   Commits: 6da4643 (S1), 66063ee (S2); tree clean, pushed.
+
+## Review round 1
+
+- FINDING 1 (major, fact): fixed. New
+  `test_fire_event_via_public_call_records_payload_and_replies_context`
+  sends `{"type": "fire_event", "event_type": COMMAND_RESULT_EVENT,
+  "event_data": {...}}` through the listener's public `call()` on a
+  fully-bootstrapped command listener (the exact seam U2/U3 consume) and
+  asserts `call()` returns `{"context": FIRE_EVENT_CONTEXT}` (the
+  HA-standard result — `call()` returns the `result` payload only when
+  `success` is not false) and the `server.fired_events` entry carries the
+  full request payload (`type`/`event_type`/`event_data`) plus the
+  listener-owned int `id`.
+  `test_fire_event_failure_via_public_call_raises_and_is_not_recorded`
+  is the `success` negative control: with `fail_commands={"fire_event"}`
+  the `call()` raises `HACommandError`, `fired_events` stays `[]` (the
+  record happens only on the success branch), and the session stays
+  connected with `_pending` drained (the documented public-call
+  semantics — caller-only failure).
+- FINDING 2 (minor, judgment): fixed. `HAEventListener.__init__` now
+  raises `ValueError` (message names both `command_callback` and
+  `command_event_type`) when exactly one of the pair is set; pinned by
+  `test_half_configured_command_params_raise_value_error` (both
+  half-configured shapes). The frozen contract is not violated: it
+  defines both-set (unchanged, every test above still passes) and
+  neither-set (byte-identical, regression test still passes); the
+  half-configured shape was undefined — the Step-2 DEVIATIONS (a)
+  fail-closed disposition is superseded by the review instruction.
+- FINDING 3 (minor, judgment): fixed. ONE sentence added to invariant 21
+  (after the seed-marker sentence, before "Reconnect is forever"):
+  with `command_callback`/`command_event_type` set, a second
+  `subscribe_events` on the SAME connection is part of the contract —
+  one per event type, never a second client (intent 7 D1/D2, approved
+  2026-11-07) — and either subscription failing ends the session
+  (invariant 22 unchanged). Index table, numbering and every other
+  entry untouched; verified by re-read (docs change, not testable).
+- FINDING 4 (minor, judgment): fixed.
+  `test_mock_send_event_type_override_and_all_events_sentinel` —
+  direct MockHAServer test with three raw WS clients (subscribe
+  `custom_a` / all-events / `custom_c`):
+  `send_event(event, event_type="custom_a")` where the event dict's own
+  `event_type` is `custom_c` delivers ONLY to the `custom_a` subscriber
+  and the all-events subscriber — the event dict arrives verbatim (the
+  override steers delivery, it does not rewrite the dict) — and the
+  `custom_c` subscriber stays silent (the two deliveries are the
+  known-present controls). The `None` all-events sentinel branch and the
+  override branch are both exercised; the override stays (spec-mandated).
+- FINDING 5 (nit): fixed. `wait_for` and `CommandRecorder` hoisted into
+  `backend/tests/ha_ws_mock.py` (its documented shared HA-WS harness
+  role; `CommandRecorder` keeps the `raise_first` option); both test
+  files now import them — local definitions deleted, test bodies
+  untouched. `StateRecorder`/`Recorder` left alone (not on the list).
+  Note on the frozen "git-clean on test_ha_listener.py" criterion: that
+  regression gate was the intent-6 baseline check (verified append-only
+  at Step 2, 0 deletions); these are import-only changes instructed by
+  this review round — no existing test line's logic was rewritten.
+- FINDING 6 (nit): fixed. `subscribed_count` docstring now says what it
+  counts (connections whose subscriptions cover `state_changed`,
+  all-events sentinel subscribers included; the command-channel sub is
+  tracked in `subscribed_types`); one-line comment added at
+  `_CommandSubscribeErrorOnce.__aiter__` noting it is a yield-based
+  async generator function whose result `async for` iterates.
+
+OBSERVED (new tests, action → result)
+  - fire_event through public `call()` on the bootstrapped command
+    listener → returned `{"context": FIRE_EVENT_CONTEXT}`;
+    `fired_events == [{type, event_type: COMMAND_RESULT_EVENT,
+    event_data, id: <int>}]` (one entry).
+  - Same frame with `fail_commands={"fire_event"}` → `HACommandError`
+    (message names `fire_event`), `fired_events == []`, `connected`
+    stayed `True`, `_pending == {}`.
+  - `HAEventListener(config, cb, command_callback=recorder)` → `ValueError`
+    naming both params; same for `command_event_type` alone; neither-set
+    still constructs and runs byte-identical (regression test green).
+  - Three raw clients (custom_a / all-events / custom_c) →
+    `send_event(event, event_type="custom_a")` delivered the verbatim
+    `custom_c` event dict to the custom_a subscriber and the all-events
+    subscriber; the custom_c subscriber received nothing within 200 ms.
+  - Red→green note: the first draft of the new mock self-coverage test
+    asserted server-side subscription state on the client connection
+    object (AttributeError, then unhashable-set comparison) — fixed in
+    my own new test before any gate run; no shipped code was involved.
+  - Targeted (final): `uv run pytest -q tests/test_ha_bridge_transport.py
+    tests/test_ha_listener.py` → `32 passed, 1 warning in 3.21s`
+    (prior 28 + 4 new tests).
+
+GATES (final tree, verbatim)
+  uv run pytest -q:              `1106 passed, 3 skipped, 1 warning in 44.86s`
+                                  (prior 1102/3 + 4 new tests)
+  uv run ruff check .:           `All checks passed!`
+  uv run ruff format --check .:  `103 files already formatted`
+  (plain `ruff format` not run — nothing needed reformatting.)
+  frontend quartet: N/A — no frontend/ file touched
+  (`git status --short`: the five owned files only, no temp files:
+  .agent/invariants.md, backend/app/ha/listener.py,
+  backend/tests/ha_ws_mock.py, backend/tests/test_ha_bridge_transport.py,
+  backend/tests/test_ha_listener.py).
