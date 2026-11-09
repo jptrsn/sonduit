@@ -277,3 +277,27 @@ DEVIATIONS (unit-level, consolidated)
   - Test-side (S1 report): row-projection comparison instead of raw
     byte-equality (now_utc stamps differ across runs); fresh db.query
     instead of a second sqlite handle; settle via the sink's own log line.
+
+---
+
+## Review round 1 — REQUEST_CHANGES → fixed (orchestrator-posted; fixes in 731407d)
+
+Independent reviewer (worktree @ d710c8e, gates re-run green 1159,
+test_pipeline.py diff empty, HA fire_event frame docs-mcp-grounded, MockHA
+recording non-vacuous, shutdown cancellation-bounded). 13 mutation probes:
+10 caught by the existing suite; 3 survived → 1 Major + 2 Minors (+2 Nits):
+  - Major (M7): omit-when-NULL branch unpinned (row.get() mutation, which
+    emits artist:null, passed the whole suite). Fixed: new e2e seeds blank
+    artist/album ⇒ NULL row (anti-vacuous control) ⇒ payload omits the keys
+    (dict equality rejects null-valued keys).
+  - Minor 2 (M4): post-increment placement claimed but only post-DB-write
+    was observable. Fixed: peek sink reads pipeline.plays/skips too.
+  - Minor 3 (M13): no-sink log-silence unpinned (guard deletion swallowed a
+    TypeError at green gates). Fixed: no-sink test asserts zero ERROR records
+    from app.telemetry.pipeline across a real applied play.
+  - Nit 4: padded " false " → False (options.json applies values verbatim).
+  - Nit 5: sink row annotation widened to the contract's `dict | None` +
+    raising non-None guard.
+All test-only + one defensive raise; no contract change. Reviewer stated
+these closures convert to APPROVE. Gates after fixes: 1157 passed/3 skip,
+ruff clean, format 106. STATUS below updated.
