@@ -189,8 +189,11 @@ def create_app(
         try:
             yield
         finally:
-            # Listener first (no new events), then the worker; both before
-            # the DB closes, since the worker writes to it.
+            # Drain scheduled command-result fires first (they go over the
+            # listener), then listener (no new events), then the worker;
+            # all before the DB closes, since the worker writes to it.
+            if bridge is not None:
+                await bridge.drain()
             if listener is not None:
                 await listener.stop()
             if pipeline is not None:

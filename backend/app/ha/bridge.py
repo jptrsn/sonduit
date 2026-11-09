@@ -89,6 +89,17 @@ class HaBridge:
         """Extension seam for U4 (``sync_playlists``) on this registry."""
         self._actions[action] = handler
 
+    async def drain(self) -> None:
+        """Await every scheduled result fire (app shutdown).
+
+        The lifespan calls this **before** ``listener.stop()`` so a fire
+        still pending at shutdown is delivered rather than lost with the
+        loop — the frozen contract's "always exactly one result event"
+        holds through the shutdown window (unit-02 review round 1).
+        """
+        if self._pending_fires:
+            await asyncio.gather(*list(self._pending_fires), return_exceptions=True)
+
     async def handle_command(self, event: dict[str, Any]) -> None:
         """Route one delivered ``sonduit_command`` event (frozen contract).
 

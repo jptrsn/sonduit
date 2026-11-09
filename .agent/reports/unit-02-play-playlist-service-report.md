@@ -273,13 +273,14 @@ NOT VERIFIED — and why
 
 UNKNOWN — none
 
-GATES (orchestrator's own final verbatim runs, BUILD_VERIFIED)
-  uv run pytest -q:              `1139 passed, 3 skipped, 1 warning in 61.35s`
+GATES (orchestrator's own final verbatim runs, post-review-round-1)
+  uv run pytest -q:              `1141 passed, 3 skipped, 1 warning in 60.62s`
   uv run ruff check .:           `All checks passed!`
   uv run ruff format --check .:  `105 files already formatted`
-  Commits: c7677d2 (S1), fd13ca8 (S2); + orchestrator criterion-5 command-set
-  pin (this report's commit); pushed. frontend quartet N/A (no frontend/
-  files).
+  Commits: c7677d2 (S1), fd13ca8 (S2), 672cf1b (criterion-5 pin + report),
+  + post-round-1 fixes (drain + boundary tests); pushed. BUILD_VERIFIED
+  gates were 1139/3-skip; reviewer run (worktree, env-conditional skips
+  active): 1142 passed/0-skip. frontend quartet N/A (no frontend/ files).
 
 DEVIATIONS (unit-level, consolidated)
   - Fire scheduled as a strong-ref'd asyncio task rather than awaited inline:
@@ -292,3 +293,32 @@ DEVIATIONS (unit-level, consolidated)
     command(event)`) to break the listener↔bridge construction cycle while
     keeping both frozen constructor signatures; bound before any event can
     arrive.
+
+---
+
+## Review round 1 — APPROVE (orchestrator-posted; post-approval fixes below)
+
+Reviewer: independent sub-agent, worktree at head 672cf1b, gates re-run
+(1142 passed/0-skip in that env — 3 report-skips are env-conditional).
+Mutation probes: no-op `_fire` fails all 31 command-path tests; double-fire
+fails deterministically; deadlock claim independently re-derived from
+listener.py and confirmed real. docs-mcp grounded: HA fire_event shape and
+MA play_media args match real contracts; no fixture divergence. Findings:
+no Major.
+
+Post-approval fixes (this section's commit):
+  - Minor 1 (pending fires lost at shutdown): added `HaBridge.drain()`
+    (gathers `_pending_fires`, return_exceptions) and the lifespan now
+    awaits it **before** `listener.stop()` (main.py). New test
+    `test_drain_delivers_pending_result_fire_before_stop` observes the
+    scheduled fire landing via MockHA `fired_events`.
+  - Minor 2 (request_id 64 legal edge untested): added
+    `test_request_id_of_exactly_64_chars_is_accepted` (echo + ok:true);
+    off-by-one (`<= 63`) now fails the suite.
+  - Nit 3 (action omitted from error results when `data`/`action`
+    malformed): accepted as-is — a non-str/missing action cannot be echoed.
+    **Echo rule for U5 automation authors: `action` is present in the
+    result only when the action was a string; key on `ok`/`error_type`,
+    never unconditionally on `action`.**
+  - Nit 4: the inline-await deadlock trap stays documented in
+    `handle_command`'s docstring (load-bearing for U4).

@@ -331,6 +331,34 @@ async def test_success_result_is_the_d3_shape_with_request_id_echo(tmp_path):
             assert second["ok"] is True and "request_id" not in second
 
 
+async def test_request_id_of_exactly_64_chars_is_accepted(tmp_path):
+    """D3 'str <= 64' boundary (review round 1, Minor 2): exactly 64 is
+    legal and echoed. The validation matrix pins the 65-char *rejection*;
+    an off-by-one (<= 63) would keep that green while dropping valid
+    echoes, so the legal edge is pinned here too."""
+    async with _harness(tmp_path) as h:
+        pid = _seed_playlist(h.client, user="alice", name="Edge", n=1)
+        rid = "x" * 64
+        event_data = await _send(h, _play(pid, request_id=rid), context_user_id="alice")
+        assert event_data["ok"] is True and event_data["request_id"] == rid
+
+
+async def test_drain_delivers_pending_result_fire_before_stop(tmp_path):
+    """Shutdown-window delivery (review round 1, Minor 1 / frozen contract
+    'always exactly one result event'): a fire scheduled by
+    ``handle_command`` but not yet completed is delivered by ``drain()``
+    before the listener stops — the strong-ref task is neither dropped nor
+    lost with the loop. ``drain()`` is the lifespan's shutdown hook
+    (main.py); observed as the MockHA-recorded frame."""
+    async with _harness(tmp_path) as h:
+        pid = _seed_playlist(h.client, user="alice", name="Drain", n=2)
+        before = len(h.server.fired_events)
+        await h.bridge.handle_command(_event(_play(pid, request_id="d"), {"user_id": "alice"}))
+        await h.bridge.drain()
+        entry = _result_entry(h, before)
+        assert entry["ok"] is True and entry["request_id"] == "d"
+
+
 # ---------------------------------------------------------------- taxonomy
 
 
