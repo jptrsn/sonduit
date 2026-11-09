@@ -460,6 +460,30 @@ async def test_task_get_poll_sequence_transitions_running_to_success() -> None:
         await client.aclose()
 
 
+async def test_playlist_tracks_reads_ordered_uris(ma) -> None:
+    """Fact 9 (orchestrator addition, U4/S2): music/playlists/playlist_tracks
+    args {"item_id", "provider_instance_id_or_domain" == "builtin" default}
+    (playlists.py:126-132 @2.10.6) — the stateless membership read the
+    coordinator's 'identical ordered URI list' test runs on. Returns MA's
+    serialized items unchanged; missing playlist -> MAAPIError."""
+    mock, client = ma
+    created = await client.playlist_create("Road Trip")
+    uris = [f"{LOCAL}://track/f-1", f"{LOCAL}://track/f-2"]
+    await client.playlist_add_tracks(created["item_id"], uris)
+    tracks = await client.playlist_tracks(created["item_id"])
+    _, body = mock.requests[-1]
+    assert body["command"] == "music/playlists/playlist_tracks"
+    assert body["args"] == {
+        "item_id": created["item_id"],
+        "provider_instance_id_or_domain": "builtin",
+    }
+    assert [track["uri"] for track in tracks] == uris
+    from app.ma.client import MAAPIError
+
+    with pytest.raises(MAAPIError):
+        await client.playlist_tracks(99999)
+
+
 async def test_playlist_remove_deletes(ma) -> None:
     """Fact 9: music/playlists/remove args {"item_id": <db id>} — deletes
     from the store (gone from the listing)."""

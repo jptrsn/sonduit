@@ -773,6 +773,26 @@ class MockMA:
                 return httpx.Response(400, text=f"playlist {item_id} not found")
             del self.playlists[item_id]
             return _null_response()
+        if command == "music/playlists/playlist_tracks":
+            # playlists.py:126-132 tracks(item_id, provider_instance_id_or_domain,
+            # ...) -> serialized PlaylistPlayableItem list; the mirror reads the
+            # ordered "uri" field (fact 11), so the mock carries uris + minimal
+            # item identity (simplification: no full playable-item fields).
+            item_id = args.get("item_id")
+            playlist = self.playlists.get(item_id)
+            if playlist is None:
+                return httpx.Response(400, text=f"playlist {item_id} not found")
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "item_id": uri.rsplit("/", 1)[-1],
+                        "provider": uri.split("://", 1)[0],
+                        "uri": uri,
+                    }
+                    for uri in playlist["uris"]
+                ],
+            )
         if command == "tasks/get":
             task_id = args.get("task_id")
             if task_id not in self.tasks:

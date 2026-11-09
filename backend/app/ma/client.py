@@ -343,6 +343,28 @@ class MusicAssistantClient:
         """
         return await self._command("tasks/get", {"task_id": task_id})
 
+    async def playlist_tracks(
+        self, item_id: int | str, provider_instance_id_or_domain: str = "builtin"
+    ) -> list[dict]:
+        """A playlist's playable items (``music/playlists/playlist_tracks``).
+
+        MA 2.10.6 ``controllers/music/media/playlists.py:126-132``
+        ``tracks(item_id, provider_instance_id_or_domain, force_refresh,
+        allow_dynamic_tracks)`` — registered at ``playlists.py:86-88``;
+        the two defaulted args keep their MA defaults (``False``) by
+        omission (intent fact 9). Returns the serialized
+        ``PlaylistPlayableItem`` list **unchanged** — each carries at
+        least ``uri`` (the mirror compares the ordered ``uri`` list;
+        music-assistant-models, fact 11).
+        """
+        return await self._command(
+            "music/playlists/playlist_tracks",
+            {
+                "item_id": item_id,
+                "provider_instance_id_or_domain": provider_instance_id_or_domain,
+            },
+        )
+
 
 # Background-task polling bounds for the playlist mirror (unit 04 frozen
 # contract): the MirrorCoordinator (app/media_source/mirror.py) polls

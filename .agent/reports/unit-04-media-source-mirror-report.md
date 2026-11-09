@@ -90,3 +90,135 @@ DEVIATIONS
   - None beyond the assumptions above (all inside the brief's stated
     ownership: extend-only client methods, extend-only fixture handlers,
     appended tests).
+
+## Step 2 — MirrorCoordinator reconcile
+
+UNIT 04 STEP 2 (coordinator half of the frozen contract): COMPLETE
+
+- files:      backend/app/media_source/__init__.py (NEW — package marker,
+              exports MirrorCoordinator/MirrorError/sanitize),
+              backend/app/media_source/mirror.py (NEW — sanitize/marker_for/
+              parse_marker, MARKER_PREFIX, MirrorError(MAError),
+              MirrorCoordinator with request_sync coalescing + sync_once
+              reconcile + bounded _await_task over the client.py consts),
+              backend/app/db/playlists.py (ADDITIVE ONLY — appended
+              list_all_user_ids at end of file; no existing line touched),
+              backend/tests/test_media_source_mirror.py (NEW — 25 cases).
+- commit:     pending (orchestrator)
+
+GO/NO-GO CHECK
+  What it was:        the D5 reconcile — sonduit playlists → MA builtin
+                      playlists over MockMA's store: create / drift
+                      delete+recreate / stray-remove / idempotent-zero-
+                      writes, the fact-12 sanitizer, the bounded task poll,
+                      failure isolation, and coalescing — driven through
+                      the client.py S1 methods (imported, not duplicated).
+  Did you run it:     YES
+  What you observed:  tests/test_media_source_mirror.py 25 passed (ran the
+                      file 3x — stable); full suite 1194 passed / 3
+                      skipped (baseline 1169 + 25); ruff check clean;
+                      ruff format --check clean (109 files).
+
+OBSERVED — per criterion (tests are the evidence)
+  1. Convergence: test_sync_converges_store_to_desired — after sync_once()
+     the MockMA store holds EXACTLY the 3 expected markers (alice static
+     "Road Trip" 2 tracks + smart "Smart Picks" + bob "Workout"); static
+     URIs byte-equal to seed order ([local--1://track/t1,
+     spotify--s://track/t2], fact 11 form); smart membership == the same
+     direct get_items call (expected built through
+     list_all_user_ids→list_playlists→get_items); all provider "builtin".
+     test_task_poll_pending_to_success additionally pins listing→store
+     convergence with the slow knob.
+  2. Idempotence: test_second_sync_issues_only_the_listing_read — command
+     log slice after the first sync is the SET {"music/playlists/
+     library_items"} — zero create/add/remove/tasks/get; summary all
+     unchanged [1,2,3].
+  3. Drift: test_rename_recreates_and_preserves_membership (PATCH rename ⇒
+     remove(old db id, pinned in the log) + create(new marker) + add;
+     membership preserved); test_membership_drift_recreates (POST items ⇒
+     new MA item id, old gone, URIs extended);
+     test_deleted_playlists_stray_is_removed_next_sync (DELETE playlist ⇒
+     next sync playlist_remove of the stray, store empty).
+     test_defense_filter_and_stray_removal: non-sonduit builtin playlist
+     injected into the store is NEVER touched; non-conforming "sonduit · "
+     name removed as stray; marker-named provider≠builtin item left alone
+     (provider=builtin listing scoping).
+  4. Hostile names: test_sanitize_is_total_deterministic_and_safe
+     (parametrized a/b, c\d, x..y, "....", "/ \ ..", "", marker-shaped,
+     "..", "a/./b"): sanitize safe against a local is_safe_name
+     re-implementation (fact 12), idempotent, marker round-trips its id;
+     test_hostile_names_sync_as_clean_markers (the three names sync,
+     markers clean); test_unsafe_create_surfaces_as_logged_failure_and_
+     sync_continues: sanitize monkeypatched to identity (the spec's
+     "fixture bypassing sanitize" path), MockMA's fact-12 400 ⇒ one
+     WARNING line naming the marker, failed summary entry (HTTP 400 in
+     the error text), the other playlist still created, rejected create
+     left NOTHING in the store; test_remove_error_is_logged_and_the_
+     sync_continues: playlist_remove raising MAAPIError is logged,
+     stage="remove" in the summary, the other removals/creates continue.
+  5. Task paths: test_task_poll_pending_to_success — MockMA(task_running_
+     polls=2): 9 tasks/get (3 playlists × running,running,success — the
+     exact sequence S1 pins for the knob), sync completes;
+     test_add_task_failed_is_logged_and_other_playlists_still_sync —
+     task_get monkeypatched FAILED for the second add ⇒ MirrorError
+     (asserted MAError subclass) logged per-playlist, AAA still created,
+     command log for ZZZ is exactly create+add (+ its one failing poll),
+     no remove; test_add_task_timeout_raises_mirror_error_shape — status
+     forever "running" with TASK_POLL_TIMEOUT_SECONDS=0 ⇒ MirrorError
+     ("did not finish") recorded, zero polls burned, sync returns summary.
+     test_mirror_error_is_in_the_ma_error_family pins the shape.
+  6. Multi-user: test_same_named_playlists_across_users_get_distinct_
+     markers — alice+bob "Mix" ⇒ two distinct markers via #<id>; URIs
+     match each owner's get_items; list_all_user_ids == ["alice","bob"]
+     (distinct, ordered).
+  7. Zero writes (invariant 2): test_sync_writes_nothing_to_the_sonduit_db
+     — full SELECT dumps of tracks/playlists/playlist_items/user_ratings
+     (seeded incl. a user_rating) byte-identical before, between and after
+     two sync_once() runs.
+  8. Coalescing: test_request_sync_coalesces_to_one_extra_run — first sync
+     held mid-flight behind an asyncio.Event, three request_sync() calls
+     DURING it return without blocking (gate provably still unset), the
+     run completes with EXACTLY one coalesced re-run (2 starts/2 finishes
+     counting wrapper + exactly 2 library_items commands in the log).
+  Regression: full suite green (the S1 client/mock tests and the B2
+  tripwire untouched and passing).
+
+ASSUMPTIONS
+  - MA's library_items does NOT carry a playlist's track URIs (fact 11
+    Playlist shape — and S1's committed test pins the listing dict
+    WITHOUT the internal "uris" key, so the mock cannot surface them
+    either). The frozen contract's "identical name AND identical ordered
+    URI list ⇒ untouched" is therefore judged against the coordinator's
+    `_pushed` cache: the (marker, ordered-URIs) it last pushed per
+    sonduit playlist id. Consequences (documented, D5-compatible):
+    same-instance repeat syncs are zero-write (criterion 2 as specified);
+    any name/membership/order drift relative to the last push is
+    delete-and-recreate; a cold-start coordinator re-creates (unknown ⇒
+    drift), which also reconciles away MA-side edits (D5
+    source-of-truth). No client method exists to read a playlist's
+    current tracks (playlist_tracks was not in S1's committed set), and
+    client.py/ma_fixtures are outside this step's ownership — flagged for
+    the orchestrator.
+  - The task poll follows the frozen pseudocode verbatim: it polls
+    task_get even when add already returned a done status (hence one
+    tasks/get per immediate-success add).
+  - Failure isolation catches the MAError family (MAAPIError/
+    MirrorError) around each playlist's remove-old+create+add+wait unit
+    and around each stray removal; DB/structural errors propagate.
+    MockMA appends add uris synchronously, so a "FAILED" task's create+
+    add are observed in the store (asserted precisely, not assumed away).
+  - Option gating (invariant 20) lives at construction (S3 main.py never
+    builds the coordinator when SONDUIT_MA_PLAYLIST_MIRROR is off), so
+    request_sync carries no enabled flag — per the brief's stated design
+    choice for S3.
+  - list_all_user_ids is imported from app.db.playlists directly
+    (app/db/__init__.py re-exports are not this step's file).
+
+DEVIATIONS
+  - The _pushed cache (see ASSUMPTIONS) is the one interpretive addition
+    the frozen contract's URI comparison requires given the committed
+    client surface — no sonduit-DB or MA-protocol change involved.
+  - No ma_fixtures knob was needed: the create-rejection uses the
+    monkeypatched-sanitize injection path (the brief's preferred
+    route); stray/rejection pre-seeding injects directly into
+    mock.playlists.

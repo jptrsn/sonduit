@@ -422,3 +422,14 @@ async def _renumber_to(db: Database, playlist_id: int, order: list[int]) -> None
             "UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND track_id = ?",
             (new_position, playlist_id, track_id),
         )
+
+
+async def list_all_user_ids(db: Database) -> list[str]:
+    """Every user id owning at least one playlist, ascending (unit-04 spec:
+    ``SELECT DISTINCT user_id FROM playlists``).
+
+    The playlist mirror's cross-user enumeration (``MirrorCoordinator``
+    walks ``list_playlists``/``get_items`` per id); read-only (invariant 2).
+    """
+    rows = await db.query("SELECT DISTINCT user_id FROM playlists ORDER BY user_id")
+    return [row["user_id"] for row in rows]
