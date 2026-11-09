@@ -301,3 +301,11 @@ recording non-vacuous, shutdown cancellation-bounded). 13 mutation probes:
 All test-only + one defensive raise; no contract change. Reviewer stated
 these closures convert to APPROVE. Gates after fixes: 1157 passed/3 skip,
 ruff clean, format 106. STATUS below updated.
+
+## Review round 2 — APPROVE
+
+Closure verified by executed mutations (each round-1 fix's mutation flips
+the suite red: null-valued keys / pre-increment fire / guard deletion);
+fix-commit scope = tests + defensive raise only; test_pipeline.py still
+unmodified; gates 1160 passed / ruff clean / format 106. STATUS: BUILD +
+REVIEW COMPLETE (2 rounds: r1 REQUEST_CHANGES closed, r2 APPROVE).
