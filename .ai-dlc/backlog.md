@@ -171,7 +171,32 @@ whole suite), r2 approve after mutation-verified closure; `event_sink` on
 `wait_for`, two no-row paths fire nothing, sink in `create_app` gated by
 `SONDUIT_HA_PLAYBACK_EVENTS`; `test_pipeline.py` green unmodified; gates
 1157 passed/3-skip, ruff clean; report
-`.agent/reports/unit-03-playback-events-report.md`).
+`.agent/reports/unit-03-playback-events-report.md`). U4
+`unit-04-media-source-mirror` merged as PR #33 (merge `c9e760f`; 3 build
+steps — S3 built in the main session on the documented sub-agent
+empty-return fallback — + 1 review round (APPROVE, no majors; 2 minors +
+5 nits all closed post-approval; 8 mutation probes); the intent's only
+MA-write surface: 6 extend-only client methods (command strings verbatim
+from fact 9; `playlist_tracks` arg name source-verified against server
+@2.10.6 — the public docs page is wrong), `MirrorCoordinator`
+(marker-matched reconcile, delete-and-recreate on any drift, coalescing
+`request_sync`, per-playlist failure isolation) whose **stateless**
+`playlist_tracks` membership read — an orchestrator contract call over
+the build's memoized-push design, reviewer-ACCEPTED — makes a cold
+process converge to zero writes (the binding criterion-2 wording is
+"reads only, zero write commands"; the spec's older "only the
+library_items reads" phrasing is superseded); triggers = hook lines on
+all seven `/api/playlists` mutating actions **and** the three subsonic
+playlist mutators (shared `app.media_source.request_mirror_sync` glue;
+subsonic metadata-only updates trigger nothing), startup sync scheduled
+not awaited, `sync_playlists` command action (`ok` immediately, sync
+backgrounded; D3 `disabled` when off) via a per-action `_REQUIRED_FIELDS`
+schema that left unit-02's pinned validation matrix green unmodified;
+`SONDUIT_MA_PLAYLIST_MIRROR` default off through the sibling-option
+parse (unparseable → one named WARNING + off; off ⇒ coordinator never
+constructed, zero `music/playlists/*`/`tasks/get` commands observed
+anywhere, DB byte-identity across syncs); gates 1212 passed/3-skip, ruff
+clean; report `.agent/reports/unit-04-media-source-mirror-report.md`).
 
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for intent 4, re-instantiated per intent):**
