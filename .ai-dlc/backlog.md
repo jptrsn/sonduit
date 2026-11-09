@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-07, intent 7 `ha-media-player-bridge` **APPROVED — CONSTRUCTION STARTING** (D1/D3/D5 approved as specced 2026-11-07); intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28)
+## Next up (updated 2026-11-08, intent 7 `ha-media-player-bridge` **CONSTRUCTION IN PROGRESS** — U1 merged as PR #30 `1dc949b`; U2–U5 next; ledger `.agent/reports/overnight-ledger-ha-media-player-bridge.md`; intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -144,7 +144,18 @@ option `SONDUIT_MA_PLAYLIST_MIRROR` default off. Fact 5 (the supervisor's
 proxied Core session is admin — `config/auth/list` is `@require_admin`) is
 a source-proven inference whose live confirmation is U5's manual smoke
 checklist. Do not re-litigate the rejected alternatives without new
-evidence.
+evidence. **Construction run started 2026-11-08** (unattended; ledger
+`.agent/reports/overnight-ledger-ha-media-player-bridge.md`): U1
+`unit-01-ha-command-transport` merged as PR #30 (merge `1dc949b`; 2 build
+steps + 2 review rounds — r1 request-changes (1 major: mock fire_event
+coverage gap), r2 approve; 8 findings fixed; final gates 1107 backend
+passed/3-skip, ruff clean; report
+`.agent/reports/unit-01-ha-command-transport-report.md`). Its surface:
+`app/ha/events.py` (frozen `sonduit_command`/`sonduit_command_result`/
+`sonduit_playback`), listener `command_callback`/`command_event_type`
+(second `subscribe_events`, same connection — now recorded in invariant
+21; half-configured pair raises), `MockHAServer` per-type subscriptions +
+recorded `fire_event` + `send_command_event`.
 
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for intent 4, re-instantiated per intent):**
@@ -258,7 +269,7 @@ already exist from intent 1 (schema v2), verified during elaboration.
 | 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **done** (PRs #12–#18 merged, 2026-10-30; manual container item closed) |
 | 5 | `playback-plan-api` | Provider-agnostic playback plan + MA queue delegation (stream-URL resolution), per-user source preference | **done** (PRs #19–#23 merged, 2026-11-01) |
 | 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
-| 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | **construction in progress** (elaborated + approved 2026-11-07) |
+| 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | **construction in progress** (U1 merged as PR #30 `1dc949b`, 2026-11-08, 2 review rounds; U2–U5 next) |
 | 8 | `local-file-sync` | Manifest-based offline sync of local-library files to clients | queued |
 | 9 | `multi-user-ui-stats` | Per-user surfacing, affinity score + "Surprise me", listening stats | queued |
 
