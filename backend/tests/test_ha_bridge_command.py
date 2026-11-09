@@ -560,6 +560,7 @@ async def test_play_media_args_are_the_frozen_intent5_set(tmp_path):
     success test — not restated here)."""
     async with _harness(tmp_path) as h:
         pid = _seed_frozen_playlist(h.client)
+        before = len(h.mock.requests)
         with _zero_writes(h.db_path):
             event_data = await _send(h, _play(pid))
             assert _ma_args(h, "player_queues/play_media") == [
@@ -570,6 +571,17 @@ async def test_play_media_args_are_the_frozen_intent5_set(tmp_path):
                     "shuffle": False,
                 }
             ]  # EXACTLY one, args verbatim (D6)
+            # Criterion 5 / invariant 18 / B2: the command path's TOTAL MA
+            # traffic is the seam's own four commands (existence pre-check
+            # + play + readback) — no per-item stream/URL-resolution
+            # command ever appears (MA 2.10.x has none; the B2 tripwire
+            # pins the mock's shape).
+            assert sorted(body.get("command") for _, body in h.mock.requests[before:]) == [
+                "player_queues/get_active_queue",
+                "player_queues/items",
+                "player_queues/play_media",
+                "players/all",
+            ]
         assert event_data["ok"] is True
         assert event_data["items"] == 3
         assert set(event_data["queue"]) == {"queue_id", "state", "current_index"}

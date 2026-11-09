@@ -230,3 +230,65 @@ UNKNOWN — behaviour you could not explain
   - none
 
 commit SHA: pending (orchestrator)
+
+---
+
+STATUS: BUILD COMPLETE (Steps 1–2 landed; gates green; awaiting review)
+
+GO/NO-GO CHECK — every unit-02 Completion Criterion → the OBSERVED entry:
+  - Criterion 1 (play_playlist → seam → MockMA play_media replace/shuffle
+    false + exactly one ok:true result with request_id/queue/items):
+    Step 1 success test + Step 2 `test_play_media_args_are_the_frozen_
+    intent5_set` (args byte-equal to test_playback_api.py:327).
+  - Criterion 2 (every taxonomy branch → exactly one result event with its
+    error_type; validation incl. bool-`playlist_id`/65-char `request_id`):
+    Step 1 validation matrix (16 cases) + taxonomy tests.
+  - Criterion 3 (ownership, invariant 7): Step 1 cross-user
+    `playlist_not_found` (owner plays same id); non-str/absent context →
+    `default` fallback.
+  - Criterion 4 (zero writes byte-identity): Step 1 all branches + Step 2
+    `test_success_command_writes_nothing` (SELECT dumps on tracks/
+    playlist_items/user_ratings/playlists/counters).
+  - Criterion 5 (no stream URL; B2; get_stream_url never called): bridge.py
+    has zero stream/URL references (grep-verified) + orchestrator added the
+    happy-path TOTAL-command pin (only the seam's four commands:
+    players/all, play_media, get_active_queue, items — no stream/URL
+    resolution); B2 tripwire green in the full suite.
+  - Criterion 6 (result-delivery failure logs, never raises): Step 1
+    `fail_commands={"fire_event"}` → no raise, session alive, later
+    round-trip works.
+  - Criterion 7 (main.py wiring both directions): Step 2 startup matrix in
+    test_telemetry_app (HA-enabled ⇒ dual subscription + live round-trip
+    through real create_app + ha_bridge set; tokenless ⇒ no listener/bridge,
+    no WS).
+  - Gates: backend trio below; no frontend/ files (`git diff main...HEAD
+    --name-only` clean of frontend/).
+
+NOT VERIFIED — and why
+  - Live fire_event admin privilege end-to-end through the supervisor proxy
+    (fact 5) — mock-verified only; live confirmation is U5's manual (human)
+    smoke checklist (tests-only device policy).
+  - The real MA `player_queues/play_media` accepting the frozen arg set —
+    intent-5 fact-11 pins, MockMA-verified (source-verified at elaboration).
+
+UNKNOWN — none
+
+GATES (orchestrator's own final verbatim runs, BUILD_VERIFIED)
+  uv run pytest -q:              `1139 passed, 3 skipped, 1 warning in 61.35s`
+  uv run ruff check .:           `All checks passed!`
+  uv run ruff format --check .:  `105 files already formatted`
+  Commits: c7677d2 (S1), fd13ca8 (S2); + orchestrator criterion-5 command-set
+  pin (this report's commit); pushed. frontend quartet N/A (no frontend/
+  files).
+
+DEVIATIONS (unit-level, consolidated)
+  - Fire scheduled as a strong-ref'd asyncio task rather than awaited inline:
+    `handle_command` is awaited by `_dispatch`, the sole reader that resolves
+    the public `call()`'s pending future — an inline await self-deadlocks.
+    "Exactly one result event" stays observable (drain-before-assert).
+    Accepted by the orchestrator after reviewing the reasoning; flagged for
+    review round 1.
+  - main.py wiring uses a deferred closure (`lambda event: bridge.handle_
+    command(event)`) to break the listener↔bridge construction cycle while
+    keeping both frozen constructor signatures; bound before any event can
+    arrive.
