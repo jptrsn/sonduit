@@ -2,7 +2,7 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-09, intent 7 `ha-media-player-bridge` **CONSTRUCTION IN PROGRESS** — U1 `1dc949b`, U2 `baabef7`, U3 `1aab9bb` merged; U4–U5 next; ledger `.agent/reports/overnight-ledger-ha-media-player-bridge.md`; intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28)
+## Next up (updated 2026-11-10, intent 7 `ha-media-player-bridge` **CONSTRUCTION COMPLETE** — U1–U5 all merged as PRs #30–#34 (`1dc949b`, `baabef7`, `1aab9bb`, `c9e760f`, `794b8c1`); human smoke checklist `docs/ha-bridge.md` pending; ledger `.agent/reports/overnight-ledger-ha-media-player-bridge.md`; intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -196,7 +196,34 @@ schema that left unit-02's pinned validation matrix green unmodified;
 parse (unparseable → one named WARNING + off; off ⇒ coordinator never
 constructed, zero `music/playlists/*`/`tasks/get` commands observed
 anywhere, DB byte-identity across syncs); gates 1212 passed/3-skip, ruff
-clean; report `.agent/reports/unit-04-media-source-mirror-report.md`).
+clean; report `.agent/reports/unit-04-media-source-mirror-report.md`). U5
+`unit-05-integration-surface` merged as PR #34 (merge `794b8c1`; 3 build
+steps + 1 review round — APPROVE, no majors; 1 minor + 2 nits closed
+post-approval; 10 mutation probes incl. result-fire no-op/double-fire,
+shuffle exact-dict, second-sync write, sneaky UPDATE byte-compare, and
+a dropped-user probe that exposed the self-referential marker-set count,
+since fixed as a literal `marker_for` set pin); add-on options
+`SONDUIT_HA_PLAYBACK_EVENTS: "true"` / `SONDUIT_MA_PLAYLIST_MIRROR:
+"false"` (string-typed schema, WHY comments, defaults = code defaults,
+invariant 20); the full-bridge acceptance journey as ONE test through
+real `create_app` (MockHAServer + MockMA, container-exact env — API seed
+→ play_playlist with event user context → frozen intent-5 queue args →
+telemetry-driven play/skip playback events → exact counters with zero
+command-row writes → sync_playlists markers for every user → zero-write
+second sync → exactly-6-frames cap); `docs/ha-bridge.md` = the three
+copy-paste automations + all eight error_type members + D4 restart
+caveat (intent wording) + fact-2 identity note as-the-code-does + the
+NOT-VERIFIED manual smoke checklist (facts 5/13 live confirmation —
+human/container work under the tests-only device policy); pre-existing
+~10 s listener-stop teardown per live-listener TestClient test recorded
+as a FINDING (reproduced unmodified, not fixed — follow-up candidate);
+gates 1216 passed/3-skip, ruff clean; report
+`.agent/reports/unit-05-integration-surface-report.md`). **Intent 7
+construction complete 2026-11-10: five units, five PRs, six review
+rounds total (two request-changes rounds — U1 mock-coverage, U3
+omit-when-NULL — both closed by mutation-verified fixes); the intent's
+open tail is purely human: the `docs/ha-bridge.md` smoke checklist on
+real HAOS (facts 5/10/13 live confirmation).**
 
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for intent 4, re-instantiated per intent):**
@@ -310,7 +337,7 @@ already exist from intent 1 (schema v2), verified during elaboration.
 | 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **done** (PRs #12–#18 merged, 2026-10-30; manual container item closed) |
 | 5 | `playback-plan-api` | Provider-agnostic playback plan + MA queue delegation (stream-URL resolution), per-user source preference | **done** (PRs #19–#23 merged, 2026-11-01) |
 | 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
-| 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | **construction in progress** (U1 `1dc949b`, U2 `baabef7`, U3 `1aab9bb` merged 2026-11-09; U4–U5 next) |
+| 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | **construction complete** (U1–U5 merged 2026-11-09/10 as PRs #30–#34: `1dc949b`, `baabef7`, `1aab9bb`, `c9e760f`, `794b8c1`; NOT VERIFIED human smoke checklist lives in `docs/ha-bridge.md`) |
 | 8 | `local-file-sync` | Manifest-based offline sync of local-library files to clients | queued |
 | 9 | `multi-user-ui-stats` | Per-user surfacing, affinity score + "Surprise me", listening stats | queued |
 
