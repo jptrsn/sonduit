@@ -685,3 +685,38 @@ async def test_sync_playlists_validation_reuses_the_frozen_rules(tmp_path) -> No
         assert bad_request["action"] == "sync_playlists"
         sibling = await _send(h, {"action": "sync_playlist"})  # typo'd name
         assert sibling["error_type"] == "unknown_action"
+
+
+async def test_sync_playlists_ignores_fields_it_does_not_require(tmp_path) -> None:
+    """Review r1 Nit 5 (pinning the per-action payload schema from the
+    outside): sync_playlists does not require playlist_id/player_id — a
+    valid pair riding along is silently absent from the success result
+    (echo applies to error paths only), and a garbage pair changes
+    nothing: same exact ok result."""
+
+    class _StubMirror:
+        def request_sync(self) -> None:
+            pass
+
+    async with _harness(tmp_path) as h:
+        h.bridge._mirror = _StubMirror()
+        ok_valid = await _send(
+            h,
+            {
+                "action": "sync_playlists",
+                "request_id": "s3",
+                "playlist_id": "42",
+                "player_id": "player-1",
+            },
+        )
+        assert ok_valid == {"request_id": "s3", "ok": True, "action": "sync_playlists"}
+        ok_garbage = await _send(
+            h,
+            {
+                "action": "sync_playlists",
+                "request_id": "s4",
+                "playlist_id": {"bad": True},
+                "player_id": 12.5,
+            },
+        )
+        assert ok_garbage == {"request_id": "s4", "ok": True, "action": "sync_playlists"}

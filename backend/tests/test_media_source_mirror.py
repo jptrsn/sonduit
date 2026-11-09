@@ -944,3 +944,137 @@ async def test_stop_cancels_in_flight_sync_and_coord_is_reusable(client, ma) -> 
         "post-stop sync",
     )
     await coord.stop()
+
+
+# ------------------------------------------- review round 1 close-out tests ---
+
+
+def test_shared_glue_request_mirror_sync_semantics() -> None:
+    """Review r1 Minor 1: the shared glue both playlist surfaces use —
+    records request_sync when attached, total no-op when state carries
+    None (option off) or predates the attribute (defensive), never raises."""
+    from types import SimpleNamespace
+
+    from app.media_source import request_mirror_sync
+
+    calls: list[int] = []
+
+    class _Stub:
+        def request_sync(self) -> None:
+            calls.append(1)
+
+    state = SimpleNamespace(ma_playlist_mirror=_Stub())
+    attached = SimpleNamespace(app=SimpleNamespace(state=state))
+    request_mirror_sync(attached)
+    assert calls == [1]
+
+    off = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(ma_playlist_mirror=None)))
+    request_mirror_sync(off)  # option off: no-op
+    legacy = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    request_mirror_sync(legacy)  # no attribute at all: no-op, no raise
+    assert calls == [1]
+
+
+async def test_subsonic_mutations_trigger_sync(tmp_path) -> None:
+    """Review r1 Minor 1: subsonic createPlaylist/updatePlaylist/
+    deletePlaylist are the same source-of-truth writes ⇒ each triggers the
+    mirror; the accepted-and-ignored metadata-only updatePlaylist (no repo
+    call, byte-identical row) triggers NOTHING (the mutated flag)."""
+    import os
+
+    creds = {
+        "SUBSONIC_USERNAME": "alice",
+        "SUBSONIC_PASSWORD": "sesame",
+        "SUBSONIC_API_KEYS": "",
+    }
+    for k, v in creds.items():
+        os.environ[k] = v
+    mock = MockMA()
+    try:
+        client = _mirror_app(tmp_path, mock)
+        try:
+            coord = _attach(client, mock)
+            base_query = [("v", "1.16.1"), ("c", "test"), ("u", "alice"), ("p", "sesame")]
+
+            async def fire(label: str, extra: list[tuple[str, str]], expect: bool) -> None:
+                path = {
+                    "create": "/rest/createPlaylist",
+                    "update": "/rest/updatePlaylist",
+                    "update-metadata-only": "/rest/updatePlaylist",
+                    "delete": "/rest/deletePlaylist",
+                }[label]
+                if not expect:
+                    while coord._task is not None:  # quiesce: no leaked tail
+                        await asyncio.sleep(0.01)  # from the previous fire
+                mark = len(mock.requests)
+                response = client.get(path, params=base_query + extra)
+                assert response.status_code == 200, response.text
+                assert response.json()["subsonic-response"]["status"] == "ok", response.text
+                if expect:
+                    await _wait_for(
+                        lambda: "music/playlists/library_items" in _command_names(mock, mark),
+                        f"sync after subsonic {label}",
+                    )
+                else:
+                    await asyncio.sleep(0.1)
+                    assert "music/playlists/library_items" not in _command_names(mock, mark)
+
+            await fire("create", [("name", "Sonic")], True)
+            body = client.get("/rest/getPlaylists", params=base_query).json()
+            pid = str(body["subsonic-response"]["playlists"]["playlist"][0]["id"])
+            await fire("update", [("playlistId", pid), ("name", "Sonic2")], True)
+            await fire("update-metadata-only", [("playlistId", pid), ("comment", "ignored")], False)
+            await fire("delete", [("playlistId", pid)], True)
+        finally:
+            client.__exit__(None, None, None)
+    finally:
+        for k in creds:
+            os.environ.pop(k, None)
+
+
+async def test_task_status_case_insensitive(client, ma) -> None:
+    """Review r1 Nit 1: _await_task's .lower() branch pinned — an all-
+    caps SUCCESS from MA classifies as success (the defensive branch is
+    load-bearing, not dead code)."""
+    mock, ma_client = ma
+    _create(client, ALICE, name="Case", items=[_track("cs1", "C1")])
+
+    async def fake_task_get(task_id: str) -> dict:
+        return {"id": task_id, "status": "SUCCESS"}
+
+    ma_client.task_get = fake_task_get  # type: ignore[method-assign]
+    coord = MirrorCoordinator(client.app.state.db, ma_client)
+    summary = await coord.sync_once()
+    assert len(summary["created"]) == 1 and summary["failed"] == []
+
+
+async def test_duplicate_marker_items_converge(client, ma) -> None:
+    """Review r1 Nit 2: two MA items sharing one marker (manual store
+    duplication) — the canonical survives, the duplicate is strayed."""
+    mock, ma_client = ma
+    _create(client, ALICE, name="Dupe", items=[_track("dp1", "D1")])
+    coord = MirrorCoordinator(client.app.state.db, ma_client)
+    await coord.sync_once()
+    keys = list(mock.playlists)
+    assert len(keys) == 1
+    original = mock.playlists[keys[0]]
+    dup = dict(original)  # same marker, DISTINCT item_id (like a real dup)
+    dup["item_id"] = 901
+    mock.playlists[901] = dup
+    summary = await coord.sync_once()
+    assert 901 in summary["removed"]
+    assert 901 not in mock.playlists
+    assert keys[0] in mock.playlists  # canonical kept
+
+
+async def test_capped_page_ceiling_documented(client, ma, monkeypatch) -> None:
+    """Review r1 Nit 4: the single-page limit=500 read is a KNOWN ceiling —
+    >500 mirrored playlists are invisible to reconciliation. Pin the
+    constant's existence (a silent page-size change would be a behavior
+    change the spec's fact-9 contract does not authorize)."""
+    import inspect
+
+    from app.media_source.mirror import MirrorCoordinator as _MC
+
+    source = inspect.getsource(_MC.sync_once)
+    assert "limit=500" in source  # ceiling explicit and greppable

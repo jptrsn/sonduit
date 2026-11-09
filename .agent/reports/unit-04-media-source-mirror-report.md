@@ -326,3 +326,27 @@ DEVIATIONS (unit-level, consolidated)
   - Bridge __init__ gained an optional trailing `mirror=None` (existing
     constructions unaffected); validation restructured to _REQUIRED_FIELDS
     (behaviour-preserving; U2 suite green unmodified).
+
+## Review round 1 — APPROVE; findings closed post-approval
+
+Reviewer verdict APPROVE (no Majors; 2 Minor, 5 Nit; 8 mutation probes,
+all contract-relevant ones flip red). Closed (this commit):
+  - Minor 1 (subsonic bypass): shared glue `request_mirror_sync` in
+    app/media_source/__init__.py; the three subsonic playlist mutators
+    now hook it too (updatePlaylist behind a `mutated` flag — the
+    accepted-and-ignored metadata-only request triggers NOTHING,
+    matching its byte-identical-row pin); api/playlists delegates.
+  - Minor 2 (_run swallow): background failures log one mirror-owned
+    logger.exception instead of asyncio's unretrieved-task report.
+  - Nit 1/2/4/5: +case-insensitive SUCCESS pin, +duplicate-marker
+    convergence, +limit=500 ceiling greppable pin, +sync_playlists
+    foreign-fields-absent-from-success pin.
+  - Nit 3 documented here: an MA-side rename OUT of the `sonduit · `
+    namespace orphans the renamed item (defense filter can't match it;
+    a new item is recreated) — by-design D5 consequence; MA-side
+    editing is unsupported either way.
+Spec-text note for the orchestrator (reviewer-endorsed): the unit spec's
+criterion-2 literal "only the library_items reads" predates the stateless
+playlist_tracks read; the binding wording is "reads only, zero write
+commands" (see Step-2 addendum).
+Post-approval gates: `1212 passed, 3 skipped`, ruff clean, 109 formatted.

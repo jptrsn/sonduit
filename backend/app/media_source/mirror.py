@@ -134,12 +134,20 @@ class MirrorCoordinator:
         self._task = None
 
     async def _run(self) -> None:
+        # A structural sync failure (e.g. MA unreachable at startup) must
+        # surface as ONE mirror-owned log line, never as asyncio's
+        # "Task exception was never retrieved" at GC time (review round 1,
+        # Minor 2). The reconcile itself is stateless, so the next trigger
+        # re-converges; the trigger points' "never blocks, never raises"
+        # contract is preserved (this task is the caller's swallow).
         try:
             while True:
                 self._pending = False
                 await self.sync_once()
                 if not self._pending:
                     break
+        except Exception:
+            logger.exception("playlist mirror: background sync run failed")
         finally:
             self._task = None
 

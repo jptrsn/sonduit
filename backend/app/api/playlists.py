@@ -35,6 +35,7 @@ from app.db import (
 )
 from app.db.playlists import _validate_name
 from app.db.users import resolve_user_id
+from app.media_source import request_mirror_sync
 from app.playlists.rules import rule_fields_catalog
 
 router = APIRouter()
@@ -117,14 +118,12 @@ def _db(request: Request):
 
 
 def _request_mirror_sync(request: Request) -> None:
-    """D5 trigger (U4): fire-and-forget mirror sync after a successful
-    mutation. getattr-with-default keeps the hook a total no-op when the
-    mirror option is off (app.state carries None) or predates the mirror
-    surface entirely — a mutation route can never fail because of the hook
-    (request_sync itself never blocks and never raises)."""
-    mirror = getattr(request.app.state, "ma_playlist_mirror", None)
-    if mirror is not None:
-        mirror.request_sync()
+    """D5 trigger (U4): thin delegate to the shared hook glue in
+    ``app.media_source`` (also used by the subsonic playlists API — review
+    round 1, Minor 1), kept as a local name so the six mutation-hook call
+    sites read as one word each. Total no-op when the mirror is off; never
+    raises, never blocks."""
+    request_mirror_sync(request)
 
 
 def _as_request_validation_error(exc: ValidationError | ValueError) -> RequestValidationError:
