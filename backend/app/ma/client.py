@@ -259,3 +259,100 @@ class MusicAssistantClient:
         ``queue_play_media``), which the method discards.
         """
         await self._command(f"players/cmd/{action}", {"player_id": player_id})
+
+    # -- playlist mirror surface (unit 04, intent facts 9/10/11/12) ----------
+    # One command per method: the client never polls or waits (the
+    # MirrorCoordinator in app/media_source/mirror.py owns the task-poll
+    # loop against the consts below).
+
+    async def playlist_library_items(
+        self,
+        provider: str | None = None,
+        search: str | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[dict]:
+        """Library playlists (``music/playlists/library_items`` command).
+
+        MA 2.10.6 ``controllers/music/media/base.py:198-203`` registers
+        ``library_items`` under ``api_base`` "playlists" (args incl.
+        ``provider``, ``search``, ``limit`` default **500**, ``offset``,
+        ``order_by`` — intent fact 9). Returns MA's raw ``Playlist`` dicts
+        **unchanged** — each carries at least ``item_id``, ``name``,
+        ``uri``, ``provider`` (music-assistant-models ``Playlist``; fact
+        11). No normalization here: the mirror coordinator reads them raw.
+        """
+        return await self._command(
+            "music/playlists/library_items",
+            {"provider": provider, "search": search, "limit": limit, "offset": offset},
+        )
+
+    async def playlist_create(self, name: str) -> dict:
+        """Create a playlist (``music/playlists/create_playlist`` command).
+
+        MA 2.10.6 ``controllers/music/media/playlists.py:80-84`` registers
+        ``create_playlist(name, media_types?, provider_instance_or_domain?)``;
+        omitting both optional args defaults to the **builtin** provider
+        (playlists.py:160-173, fact 9). MA enforces ``is_safe_name``
+        (``helpers/security.py:33-35`` — ``/``, ``\\``, ``..`` rejected →
+        command error → ``MAAPIError``, fact 12). Returns the created
+        ``Playlist`` dict **unchanged** (carries ``item_id`` and ``uri``).
+        """
+        return await self._command("music/playlists/create_playlist", {"name": name})
+
+    async def playlist_add_tracks(self, db_playlist_id: int, uris: list[str]) -> dict:
+        """Queue adding track URIs to a playlist
+        (``music/playlists/add_playlist_tracks`` command).
+
+        MA 2.10.6 ``controllers/music/media/playlists.py:88-92`` registers
+        ``add_playlist_tracks(db_playlist_id, uris)`` and it returns a
+        ``BackgroundTask`` (fact 9/10 — MA's own
+        ``player_queues/save_as_playlist`` is exactly this create+add pair,
+        the mirror's precedent). Returns the task dict **unchanged**
+        (``{"id": ..., "status": ...}``); completion is observed by polling
+        ``task_get`` — no waiting here.
+        """
+        return await self._command(
+            "music/playlists/add_playlist_tracks",
+            {"db_playlist_id": db_playlist_id, "uris": uris},
+        )
+
+    async def playlist_remove(self, db_playlist_id: int) -> None:
+        """Delete a library playlist (``music/playlists/remove`` command).
+
+        MA 2.10.6 ``controllers/music/media/base.py:230-234`` registers
+        ``remove_item_from_library(item_id, recursive=True)`` under
+        ``api_base`` "playlists" — the db id travels as ``item_id``;
+        ``recursive`` is omitted so MA's default (True) applies. MA returns
+        None (discarded); a missing id is a command error → ``MAAPIError``.
+        """
+        await self._command("music/playlists/remove", {"item_id": db_playlist_id})
+
+    async def task_get(self, task_id: str) -> dict:
+        """Poll one background task (``tasks/get`` command).
+
+        MA 2.10.6 ``controllers/tasks/controller.py:138-141``
+        ``get_task(task_id)`` returns the ``BackgroundTask``
+        (music-assistant-models ``background_task.py``: ``id`` +
+        ``status``). ``TaskStatus`` values: ``success``/``partial_success``
+        are done, ``failed``/``cancelled`` terminal failures,
+        ``pending``/``running``/``idle``/``unknown`` in flight; MA
+        serializes the lowercase enum value, but classify
+        case-insensitively (see the consts below). Returns the dict
+        **unchanged**.
+        """
+        return await self._command("tasks/get", {"task_id": task_id})
+
+
+# Background-task polling bounds for the playlist mirror (unit 04 frozen
+# contract): the MirrorCoordinator (app/media_source/mirror.py) polls
+# ``task_get`` every TASK_POLL_INTERVAL_SECONDS up to TASK_POLL_TIMEOUT_SECONDS;
+# a FAILED/CANCELLED status or the timeout surfaces as an MAError subclass to
+# the coordinator. Status classification sets mirror music-assistant-models
+# ``background_task.py`` ``TaskStatus`` (MA serializes the lowercase enum
+# value — compare ``str(status).lower()`` against these for casing robustness).
+TASK_POLL_INTERVAL_SECONDS = 0.5
+TASK_POLL_TIMEOUT_SECONDS = 30.0
+TASK_DONE_STATUSES = frozenset({"success", "partial_success"})
+TASK_FAILED_STATUSES = frozenset({"failed", "cancelled"})
+TASK_IN_FLIGHT_STATUSES = frozenset({"pending", "running", "idle", "unknown"})

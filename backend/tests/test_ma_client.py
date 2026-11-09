@@ -337,3 +337,144 @@ async def test_config_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MA_STREAM_BASE_URL", "http://stream.local:9999/")
     cfg = MAConfig.from_env()
     assert cfg.stream_base_url == "http://stream.local:9999"
+
+
+# ---------------------------------------------------------------------------
+# Unit 04 step 1: the playlist-mirror client surface (unit-04 frozen contract,
+# intent facts 9/10/11/12). Each method must issue EXACTLY its command with
+# the pinned arg set, over MockMA's in-memory playlist store.
+# ---------------------------------------------------------------------------
+
+
+async def test_playlist_library_items_issues_pinned_command(ma) -> None:
+    """U4 criterion 5 (client half): one command, FULL pinned arg set, raw
+    Playlist dicts unchanged (fact 9/11)."""
+    mock, client = ma
+    created = await client.playlist_create("Road Trip")
+    before = len(mock.requests)
+    items = await client.playlist_library_items(provider="builtin")
+    assert len(mock.requests) == before + 1  # exactly one MA command
+    _, body = mock.requests[-1]
+    assert body["command"] == "music/playlists/library_items"
+    assert body["args"] == {"provider": "builtin", "search": None, "limit": 500, "offset": 0}
+    # Fact 11 shape passes through unchanged; the internal track list is not
+    # part of the listing dict.
+    assert items == [
+        {
+            "item_id": created["item_id"],
+            "name": "Road Trip",
+            "provider": "builtin",
+            "uri": created["uri"],
+        }
+    ]
+    # Provider filter is honored by the mock store (S2's mirror-set read).
+    assert await client.playlist_library_items(provider="spotify") == []
+
+
+async def test_playlist_library_items_honors_limit_offset(ma) -> None:
+    """U4 criterion 5 (client half): limit/offset pass through in the args
+    and slice the listing."""
+    mock, client = ma
+    await client.playlist_create("A")
+    await client.playlist_create("B")
+    page = await client.playlist_library_items(limit=1, offset=1)
+    _, body = mock.requests[-1]
+    assert body["args"] == {"provider": None, "search": None, "limit": 1, "offset": 1}
+    assert [p["name"] for p in page] == ["B"]
+
+
+async def test_playlist_create_returns_created_playlist(ma) -> None:
+    """Fact 9: create_playlist(name) — builtin default, returns the raw
+    Playlist dict (carries item_id + uri); the store holds it."""
+    mock, client = ma
+    created = await client.playlist_create("Road Trip")
+    _, body = mock.requests[-1]
+    assert body["command"] == "music/playlists/create_playlist"
+    assert body["args"] == {"name": "Road Trip"}
+    assert created["name"] == "Road Trip"
+    assert created["provider"] == "builtin"  # media_types/provider omitted
+    assert isinstance(created["item_id"], int)
+    assert created["uri"] == f"builtin://playlist/{created['item_id']}"
+    assert mock.playlists[created["item_id"]]["uris"] == []
+
+
+@pytest.mark.parametrize("bad_name", ["a/b", "c\\d", "x..y"])
+async def test_playlist_create_rejects_unsafe_name(ma, bad_name: str) -> None:
+    """Fact 12: MA's is_safe_name (helpers/security.py:33-35 @2.10.6)
+    rejects /, \\ and .. — MAAPIError, store unchanged."""
+    mock, client = ma
+    seeded = await client.playlist_create("Keep Me")
+    with pytest.raises(MAAPIError):
+        await client.playlist_create(bad_name)
+    assert list(mock.playlists) == [seeded["item_id"]]
+
+
+async def test_playlist_add_tracks_returns_background_task(ma) -> None:
+    """Fact 9/10: add_playlist_tracks(db_playlist_id, uris) returns the
+    BackgroundTask dict and appends the URIs in order."""
+    mock, client = ma
+    created = await client.playlist_create("Road Trip")
+    uris = [f"{LOCAL}://track/f-1", f"{SPOTIFY}://track/T1"]
+    task = await client.playlist_add_tracks(created["item_id"], uris)
+    _, body = mock.requests[-1]
+    assert body["command"] == "music/playlists/add_playlist_tracks"
+    assert body["args"] == {"db_playlist_id": created["item_id"], "uris": uris}
+    assert set(task) == {"id", "status"}
+    assert task["id"]
+    assert task["status"] == "success"  # default knob: completes immediately
+    assert mock.playlists[created["item_id"]]["uris"] == uris
+
+
+async def test_playlist_add_tracks_missing_playlist_raises(ma) -> None:
+    """Fact 9: a db id the store doesn't know is a command error →
+    MAAPIError."""
+    _, client = ma
+    with pytest.raises(MAAPIError):
+        await client.playlist_add_tracks(9999, [f"{LOCAL}://track/f-1"])
+
+
+async def test_task_get_returns_task_dict(ma) -> None:
+    """Fact 9: tasks/get(task_id) returns the BackgroundTask dict."""
+    mock, client = ma
+    created = await client.playlist_create("Road Trip")
+    task = await client.playlist_add_tracks(created["item_id"], [f"{LOCAL}://track/f-1"])
+    polled = await client.task_get(task["id"])
+    _, body = mock.requests[-1]
+    assert body["command"] == "tasks/get"
+    assert body["args"] == {"task_id": task["id"]}
+    assert polled == {"id": task["id"], "status": "success"}
+
+
+async def test_task_get_poll_sequence_transitions_running_to_success() -> None:
+    """Fact 9: the pending→success knob — the poll sequence a bounded
+    task_get loop observes before the done status."""
+    mock = MockMA(task_running_polls=2)
+    client = mock.client()
+    try:
+        created = await client.playlist_create("Road Trip")
+        task = await client.playlist_add_tracks(created["item_id"], [f"{LOCAL}://track/f-1"])
+        assert task["status"] == "pending"  # in flight, not done
+        statuses = [(await client.task_get(task["id"]))["status"] for _ in range(3)]
+        assert statuses == ["running", "running", "success"]
+    finally:
+        await client.aclose()
+
+
+async def test_playlist_remove_deletes(ma) -> None:
+    """Fact 9: music/playlists/remove args {"item_id": <db id>} — deletes
+    from the store (gone from the listing)."""
+    mock, client = ma
+    created = await client.playlist_create("Road Trip")
+    await client.playlist_remove(created["item_id"])
+    _, body = mock.requests[-1]
+    assert body["command"] == "music/playlists/remove"
+    assert body["args"] == {"item_id": created["item_id"]}
+    assert mock.playlists == {}
+    assert await client.playlist_library_items() == []
+
+
+async def test_playlist_remove_missing_raises(ma) -> None:
+    """Fact 9: removing an id the store doesn't know → MAAPIError."""
+    _, client = ma
+    with pytest.raises(MAAPIError):
+        await client.playlist_remove(1234)

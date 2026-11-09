@@ -564,6 +564,13 @@ class MockMA:
 
     ``fail`` simulates MA being down or erroring: "connect" (unreachable),
     "http500", or "http401".
+
+    Playlist-mirror commands (unit 04, facts 9/10/12) run over an in-memory
+    builtin-playlist store (``playlists``) plus a task registry (``tasks``);
+    ``task_running_polls`` makes the first N ``tasks/get`` polls of every new
+    task answer "running" before "success" (default 0: tasks complete
+    immediately). Existing command behaviour is frozen — these are pure
+    additions (intent D7); ``get_stream_url`` stays absent (B2 tripwire).
     """
 
     def __init__(
@@ -572,6 +579,7 @@ class MockMA:
         search_results: dict[str, Any] | None = None,
         preview_url: str = PREVIEW_URL,
         providers: list[dict[str, Any]] | None = None,
+        task_running_polls: int = 0,
     ) -> None:
         self.fail = fail
         self.search_results = search_results
@@ -582,6 +590,15 @@ class MockMA:
         # Queue state keyed by queue_id == player_id (unit 01 criteria 3-5):
         # each entry {"state", "current_index", "session_id", "items"}.
         self.queues: dict[str, dict[str, Any]] = {}
+        # Playlist-mirror store (unit 04 S1, facts 9/10/12): int db item_id ->
+        # {"item_id", "name", "provider", "uri", "uris" (ordered track URIs)}.
+        self.playlists: dict[int, dict[str, Any]] = {}
+        self._playlist_counter = 0
+        # Background tasks from add_playlist_tracks: task id -> number of
+        # tasks/get polls still answered "running" before "success".
+        self.task_running_polls = task_running_polls
+        self.tasks: dict[str, int] = {}
+        self._task_counter = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -703,6 +720,69 @@ class MockMA:
                 else:
                     st["current_index"] = max(st["current_index"] - 1, 0)
             return _null_response()
+        # -- playlist mirror commands (unit 04 S1; facts 9/10/12) ------------
+        # In-memory builtin-playlist store + background tasks. Error replies
+        # follow the mock's plain-text 400 convention (simplification (1)),
+        # which the client maps to MAAPIError.
+        if command == "music/playlists/library_items":
+            items = [{k: v for k, v in p.items() if k != "uris"} for p in self.playlists.values()]
+            provider = args.get("provider")
+            if provider is not None:
+                items = [p for p in items if p["provider"] == provider]
+            search = args.get("search")
+            if search:
+                # MA filters name by substring (LIKE %search%).
+                items = [p for p in items if search.lower() in p["name"].lower()]
+            limit = args.get("limit")
+            limit = 500 if limit is None else limit  # base.py library_items default
+            offset = args.get("offset") or 0
+            return httpx.Response(200, json=items[offset : offset + limit])
+        if command == "music/playlists/create_playlist":
+            name = args.get("name") or ""
+            # MA's is_safe_name (helpers/security.py:33-35 @2.10.6, fact 12):
+            # no path separators or traversal components. Real MA raises
+            # InvalidDataError; the mock answers the 400 plain-text convention.
+            if "/" in name or "\\" in name or ".." in name:
+                return httpx.Response(400, text=f"unsafe playlist name: {name}")
+            self._playlist_counter += 1
+            playlist = {
+                "item_id": self._playlist_counter,
+                "name": name,
+                "provider": "builtin",
+                "uri": f"builtin://playlist/{self._playlist_counter}",
+                "uris": [],
+            }
+            self.playlists[self._playlist_counter] = playlist
+            return httpx.Response(200, json={k: v for k, v in playlist.items() if k != "uris"})
+        if command == "music/playlists/add_playlist_tracks":
+            db_playlist_id = args.get("db_playlist_id")
+            playlist = self.playlists.get(db_playlist_id)
+            if playlist is None:
+                return httpx.Response(400, text=f"playlist {db_playlist_id} not found")
+            playlist["uris"].extend(args.get("uris") or [])
+            self._task_counter += 1
+            task_id = f"task-{self._task_counter}"
+            self.tasks[task_id] = self.task_running_polls
+            status = "pending" if self.task_running_polls > 0 else "success"
+            return httpx.Response(200, json={"id": task_id, "status": status})
+        if command == "music/playlists/remove":
+            # base.py:230-234 remove_item_from_library(item_id, recursive=True)
+            # — the db id travels as "item_id"; MA returns None (null result).
+            item_id = args.get("item_id")
+            if item_id not in self.playlists:
+                return httpx.Response(400, text=f"playlist {item_id} not found")
+            del self.playlists[item_id]
+            return _null_response()
+        if command == "tasks/get":
+            task_id = args.get("task_id")
+            if task_id not in self.tasks:
+                return httpx.Response(400, text=f"task {task_id} not found")
+            if self.tasks[task_id] > 0:
+                self.tasks[task_id] -= 1
+                status = "running"
+            else:
+                status = "success"
+            return httpx.Response(200, json={"id": task_id, "status": status})
         return httpx.Response(400, text=f"unknown command {command}")
 
     def transport(self) -> httpx.MockTransport:
