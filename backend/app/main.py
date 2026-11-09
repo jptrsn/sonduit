@@ -184,12 +184,18 @@ def create_app(
         if _playback_events_enabled():
 
             async def _playback_sink(
-                transition: Transition, entity_id: str, row: dict[str, Any]
+                transition: Transition, entity_id: str, row: dict[str, Any] | None
             ) -> None:
                 # D4 payload, verbatim: kind/entity_id/provider/
                 # provider_item_id/track_id always; title/artist/album
                 # only when the row carries them (omitted, never null);
-                # no user field (telemetry is user-less by design).
+                # no user field (telemetry is user-less by design). The
+                # pipeline guarantees a row (both no-row paths fire
+                # nothing -- unit-03 contract); a None here would be a
+                # pipeline bug, and this raise surfaces it into the
+                # pipeline's swallow + log instead of a silent KeyError.
+                if row is None:
+                    raise RuntimeError("playback sink invoked without a track row")
                 payload: dict[str, Any] = {
                     "kind": transition.kind,
                     "entity_id": entity_id,

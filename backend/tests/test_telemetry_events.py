@@ -356,7 +356,9 @@ async def test_sink_timeout_logs_once_and_leaves_counters_and_rows_untouched(
 # --- criterion 6 addition: sink absent = a never-called sink, byte-identical ------
 
 
-async def test_sink_absent_behaves_identically_to_a_never_called_sink(db):
+async def test_sink_absent_behaves_identically_to_a_never_called_sink(db, caplog):
+    caplog.set_level(logging.ERROR, logger=PIPELINE_LOGGER)
+
     # A stream with zero applied transitions (unresolvable radio, a tick,
     # an idle stop, a title-less drop, a skip whose play was dropped): the
     # sink must never be reached on any of these paths.
@@ -399,6 +401,21 @@ async def test_sink_absent_behaves_identically_to_a_never_called_sink(db):
     assert with_recorder.counters == without_sink.counters
     assert rows_with == rows_without == []
 
+    # The log-silence half (review round 1, Minor 3): with a real applied
+    # transition AND no sink, the `is None` guard is the only thing keeping
+    # wait_for(None) from raising TypeError into the swallow -- removing
+    # the guard must fail HERE (one ERROR per applied transition), not
+    # silently cost every telemetry-only deployment a spurious log line.
+    applied = TelemetryPipeline(db)
+    await applied.start()
+    try:
+        await applied.ingest(ENTITY, None, playing(TRACK_A))
+        await wait_for(lambda: applied.plays == 1, "no-sink play applied")
+    finally:
+        await applied.stop()
+    errors = [r for r in caplog.records if r.name == PIPELINE_LOGGER and r.levelno >= logging.ERROR]
+    assert errors == []
+
 
 # --- frozen contract: the sink runs AFTER the DB stat write -----------------------
 
@@ -413,7 +430,18 @@ async def test_sink_observes_stat_write_already_applied(db):
         fresh = await db.query(
             "SELECT play_count, skip_count FROM tracks WHERE id = ?", (row["id"],)
         )
-        observed.append((transition.kind, fresh[0]["play_count"], fresh[0]["skip_count"]))
+        # The in-memory counter increment too (review round 1, Minor 2):
+        # the frozen contract places the fire after the increment, so the
+        # worker's own tally must be visible from inside the sink.
+        observed.append(
+            (
+                transition.kind,
+                fresh[0]["play_count"],
+                fresh[0]["skip_count"],
+                pipeline.plays,
+                pipeline.skips,
+            )
+        )
 
     pipeline = TelemetryPipeline(db, event_sink=peek)
     await pipeline.start()
@@ -430,7 +458,14 @@ async def test_sink_observes_stat_write_already_applied(db):
         # skip A: skip_count already incremented (the "after the DB write"
         # half of the frozen contract).
         # play B: fresh row, played once.
-        assert observed == [("play", 1, 0), ("skip", 1, 1), ("play", 1, 0)]
+        # Trailing pair (Minor 2): the in-memory counter already advanced
+        # (post-increment placement of the fire; (play, 1, 0) before the
+        # increment would be the survived-mutation shape).
+        assert observed == [
+            ("play", 1, 0, 1, 0),
+            ("skip", 1, 1, 1, 1),
+            ("play", 1, 0, 2, 1),
+        ]
     finally:
         await pipeline.stop()
 
@@ -553,6 +588,40 @@ async def test_e2e_play_fires_one_playback_event_matching_the_row(tmp_path) -> N
 # --- criterion 2 (app half): skip ⇒ kind "skip", ticks fire nothing ---------------
 
 
+async def test_e2e_null_row_fields_are_omitted_never_nulled(tmp_path) -> None:
+    """Frozen contract (unit-03 spec:38-42; D4): title/artist/album are
+    taken "from the row when present" -- omitted-when-NULL, never
+    null-valued (HA automation event_data filters key on presence; a
+    literal null is a different match class). Blank media_artist/
+    media_album_name drop the keys from the lazy-insert fields
+    (resolve.py:63-68) => NULL columns => absent from the payload. The
+    always-present five stay pinned."""
+    server = await MockHAServer(token="tok").start()
+    try:
+        app = make_ha_app(tmp_path, server)
+        with TestClient(app) as client:
+            await subscribed(server)
+            await server.send_state_changed(ENTITY, None, playing(TRACK_D, artist="", album=""))
+            await wait_for(
+                lambda: client.get("/api/telemetry").json()["counters"]["plays"] == 1, "play"
+            )
+            await wait_for(lambda: len(playback_frames(server)) == 1, "playback frame")
+            frame = playback_frames(server)[0]
+            row = await row_for(app, "jkl012")
+            assert row["artist"] is None and row["album"] is None  # anti-vacuous control
+            assert frame["event_data"] == {
+                "kind": "play",
+                "entity_id": ENTITY,
+                "provider": "spotify",
+                "provider_item_id": "jkl012",
+                "track_id": row["id"],
+                "title": "Song",
+            }  # artist/album ABSENT -- payload["artist"] would KeyError, and
+            # it must (null-valued keys are the contract violation here)
+    finally:
+        await server.stop()
+
+
 async def test_e2e_skip_fires_kind_skip_and_ticks_fire_nothing(tmp_path) -> None:
     server = await MockHAServer(token="tok").start()
     try:
@@ -650,6 +719,9 @@ def test_playback_events_enabled_parses_like_the_other_bool_options(caplog) -> N
     assert _playback_events_enabled({env: "TRUE "}) is True  # strip + case-insensitive
     assert _playback_events_enabled({env: "false"}) is False
     assert _playback_events_enabled({env: "False"}) is False
+    assert _playback_events_enabled({env: " false "}) is False  # padded false
+    # (review round 1, Nit 4 -- ha_options applies options.json values
+    # verbatim, so a padded value must reach the same branch)
     assert _playback_events_enabled({env: "banana"}) is True  # unparseable ⇒ default on
     warnings = [r for r in caplog.records if r.name == APP_LOGGER]
     assert len(warnings) == 1  # only the unparseable value logs
