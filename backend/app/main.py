@@ -25,7 +25,9 @@ from app.api.tracks import router as tracks_router
 from app.db.database import Database, resolve_db_path
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.db.users import DEFAULT_USER_ID
+from app.ha.bridge import HaBridge
 from app.ha.config import HAConfig
+from app.ha.events import COMMAND_EVENT
 from app.ha.listener import HAEventListener
 from app.ingress_guard import peer_allowed, resolve_allow_ip
 from app.ma.client import MAError, MusicAssistantClient
@@ -142,9 +144,25 @@ def create_app(
     # /api/telemetry router still serves, with enabled: false.
     pipeline: TelemetryPipeline | None = None
     listener: HAEventListener | None = None
+    bridge: HaBridge | None = None
     if ha.enabled:
         pipeline = TelemetryPipeline(database)
-        listener = HAEventListener(ha, pipeline.ingest)
+        # Deferred closure over the later-constructed bridge (the
+        # circular dependency, broken deliberately): HAEventListener
+        # requires the command pair up front while HaBridge's frozen
+        # contract takes the listener. The lambda resolves ``bridge``
+        # only when a command event arrives — long after startup, so it
+        # is bound; it returns the coroutine, satisfying U1's
+        # CommandCallback (Callable[[dict], Awaitable[None]]). No
+        # listener (tokenless) -> no bridge and no second subscribe
+        # (intent-6 behaviour unchanged).
+        listener = HAEventListener(
+            ha,
+            pipeline.ingest,
+            command_callback=lambda event: bridge.handle_command(event),
+            command_event_type=COMMAND_EVENT,
+        )
+        bridge = HaBridge(database, ma, listener)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -171,8 +189,11 @@ def create_app(
         try:
             yield
         finally:
-            # Listener first (no new events), then the worker; both before
-            # the DB closes, since the worker writes to it.
+            # Drain scheduled command-result fires first (they go over the
+            # listener), then listener (no new events), then the worker;
+            # all before the DB closes, since the worker writes to it.
+            if bridge is not None:
+                await bridge.drain()
             if listener is not None:
                 await listener.stop()
             if pipeline is not None:
@@ -185,6 +206,7 @@ def create_app(
     application.state.ma = ma
     application.state.telemetry = pipeline
     application.state.ha_listener = listener
+    application.state.ha_bridge = bridge
     register_ma_error_handlers(application)
     register_playback_error_handlers(application)
     register_playlist_error_handlers(application)

@@ -174,3 +174,92 @@ async def test_shutdown_cancels_worker_and_closes_ws_without_leaks(tmp_path) -> 
         await wait_for(lambda: server.subscribed_count == 0, "WS session closed")
     finally:
         await server.stop()
+
+
+# --------------------------------------------------------------------- wiring
+#
+# ha-media-player-bridge unit-02 step 2 (criterion 7): main.py attaches the
+# HaBridge — and the second `sonduit_command` subscription — iff a listener
+# exists. Both directions observed here through create_app's real lifespan:
+# token present ⇒ dual subscription + live round-trip (the acceptance-shaped
+# proof the wiring is end-to-end, not just state attributes); tokenless ⇒
+# neither listener nor bridge, no WS attempt (intent-6 behaviour untouched).
+# The router itself is pinned in test_ha_bridge_command.py.
+
+
+async def test_ha_enabled_startup_subscribes_both_channels_and_round_trips(tmp_path) -> None:
+    # Criterion 7 (present side): after lifespan startup the single HA
+    # session (invariant 21) carries subscriptions to BOTH state_changed
+    # and sonduit_command; app.state.ha_bridge is attached; and a full
+    # round-trip through create_app works: send_command_event -> bridge ->
+    # frozen seam (MockMA) -> exactly one sonduit_command_result, ok: True.
+    # Local imports (frozen U1 names): this file is append-only (S2), so
+    # the top-level import block stays byte-identical.
+    from app.ha.events import COMMAND_EVENT, COMMAND_RESULT_EVENT
+    from tests.ma_fixtures import KITCHEN
+
+    server = await MockHAServer(token="tok").start()
+    try:
+        app = make_app(tmp_path, HAConfig(ws_url=server.uri, token="tok", enabled=True))
+        with TestClient(app) as client:
+            await wait_for(
+                lambda: (
+                    server.subscribed_count == 1
+                    and any(conn.is_subscribed(COMMAND_EVENT) for conn in server._connections)
+                ),
+                "state_changed + sonduit_command subscriptions",
+            )
+            assert app.state.ha_bridge is not None
+            assert app.state.ha_listener is not None
+            # Seed through the app API: default user (no header), matching
+            # send_command_event's default context (user_id None -> the
+            # resolve_user_id fallback).
+            items = [
+                {
+                    "provider": "local",
+                    "provider_item_id": f"w{i}",
+                    "title": f"Wired {i}",
+                    "duration": 60 + i,
+                }
+                for i in range(2)
+            ]
+            response = client.post("/api/playlists", json={"name": "Wired", "items": items})
+            assert response.status_code == 201
+            pid = response.json()["id"]
+            await server.send_command_event(
+                {"action": "play_playlist", "playlist_id": pid, "player_id": KITCHEN}
+            )
+            await wait_for(lambda: len(server.fired_events) == 1, "command result event")
+            entry = server.fired_events[0]
+            assert entry["type"] == "fire_event"
+            assert entry["event_type"] == COMMAND_RESULT_EVENT
+            assert entry["event_data"]["ok"] is True
+            assert entry["event_data"]["action"] == "play_playlist"
+            assert entry["event_data"]["items"] == 2
+            assert entry["event_data"]["queue"]["queue_id"] == KITCHEN
+    finally:
+        await server.stop()
+
+
+async def test_tokenless_startup_attaches_neither_listener_nor_bridge(
+    tmp_path, monkeypatch
+) -> None:
+    # Criterion 7 (absent side): no resolvable token -> no pipeline, no
+    # listener, no bridge — and no WS connection at all even though the
+    # env-resolved URL points at a live mock server, so no
+    # subscribe_events for sonduit_command either (the existing tokenless
+    # idiom: connection_count == 0 proves the whole channel is silent).
+    server = await MockHAServer(token="tok").start()
+    try:
+        monkeypatch.setenv("HA_WS_URL", server.uri)
+        monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+        monkeypatch.delenv("HA_ACCESS_TOKEN", raising=False)
+        app = create_app(db_path=tmp_path / "sonduit.db", ma_client=MockMA().client())
+        with TestClient(app):  # lifespan: the (non-)wiring is the subject
+            await asyncio.sleep(0.2)  # room for a spurious attempt to show up
+            assert app.state.ha_listener is None
+            assert app.state.ha_bridge is None
+            assert server.connection_count == 0
+            assert server.fired_events == []
+    finally:
+        await server.stop()
