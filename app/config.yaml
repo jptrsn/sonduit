@@ -44,6 +44,19 @@ options:
   # routing. Empty (the default) keeps the gate off for the dev/compose
   # loop; a Supervisor install sets the HA host IP (172.30.32.2).
   SONDUIT_INGRESS_ALLOWLIST: ""
+  # Playback-events gate (ha-media-player-bridge, D4): the pipeline emits
+  # `sonduit_playback` HA events carrying title/artist/album metadata —
+  # that metadata leaves the container to HA, privacy-relevant, hence a
+  # toggle. "false" disables emission; telemetry counters are unaffected.
+  # Default matches the code default in app/main.py
+  # (_playback_events_enabled: on unless explicitly "false").
+  SONDUIT_HA_PLAYBACK_EVENTS: "true"
+  # Playlist-mirror gate (ha-media-player-bridge, D5): the intent's ONLY
+  # MA-write surface — it writes sonduit playlists into MA builtin
+  # playlists — so it defaults OFF (invariant 20); "true" opts in.
+  # Default matches the code default in app/main.py
+  # (_playlist_mirror_enabled: off unless explicitly "true").
+  SONDUIT_MA_PLAYLIST_MIRROR: "false"
 schema:
   MA_BASE_URL: str
   MA_ACCESS_TOKEN: password
@@ -52,3 +65,5 @@ schema:
   SUBSONIC_PASSWORD: password
   SUBSONIC_API_KEYS: password
   SONDUIT_INGRESS_ALLOWLIST: str
+  SONDUIT_HA_PLAYBACK_EVENTS: str
+  SONDUIT_MA_PLAYLIST_MIRROR: str

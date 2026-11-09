@@ -157,3 +157,67 @@ def test_every_option_has_a_schema_entry():
     assert set(options) <= set(_block_keys(text, "schema")), (
         f"options without schema entries: {sorted(set(options) - set(_block_keys(text, 'schema')))}"
     )
+
+
+def _block_entries(text: str, block: str) -> list[tuple[str, str, int]]:
+    """(key, raw value as written, zero-based line index) triples for a
+    `block:` mapping -- same parsing rules as _block_keys, but keeping the
+    value verbatim (quotes included) and the line position for the
+    WHY-comment check."""
+    entries: list[tuple[str, str, int]] = []
+    in_block = False
+    for index, line in enumerate(text.splitlines()):
+        if re.match(rf"^{block}:\s*(#.*)?$", line):
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        match = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", line)
+        if match:
+            entries.append((match.group(1), match.group(2), index))
+        elif line.strip() and not line.startswith((" ", "#")):
+            break
+    return entries
+
+
+def _why_comment_above(lines: list[str], key_line: int) -> bool:
+    """True if a `#` comment line sits within the 3 lines above the key."""
+    return any(
+        0 <= key_line - offset < len(lines) and lines[key_line - offset].lstrip().startswith("#")
+        for offset in range(1, 4)
+    )
+
+
+# unit-05 frozen contract (ha-media-player-bridge, invariant 20): the two
+# HA-bridge options below are pinned in app/config.yaml -- exact defaults,
+# str schema, WHY comment -- because they gate the intent's only privacy-
+# relevant emission (sonduit_playback, D4) and its only MA-write surface
+# (playlist mirror, D5).
+
+
+def test_ha_bridge_options_have_exact_defaults():
+    # Defaults must match the code defaults in app/main.py exactly:
+    # _playback_events_enabled defaults ON ("true"),
+    # _playlist_mirror_enabled defaults OFF ("false", invariant 20).
+    # Quoted in the file so Supervisor sees strings, not booleans.
+    values = {key: raw for key, raw, _ in _block_entries(CONFIG.read_text(), "options")}
+    assert values.get("SONDUIT_HA_PLAYBACK_EVENTS") == '"true"'
+    assert values.get("SONDUIT_MA_PLAYLIST_MIRROR") == '"false"'
+
+
+def test_ha_bridge_options_have_str_schema():
+    schema = {key: raw for key, raw, _ in _block_entries(CONFIG.read_text(), "schema")}
+    assert schema.get("SONDUIT_HA_PLAYBACK_EVENTS") == "str"
+    assert schema.get("SONDUIT_MA_PLAYLIST_MIRROR") == "str"
+
+
+def test_ha_bridge_options_carry_why_comments():
+    # Repo convention (Subsonic/B1 blocks above): each option key line is
+    # preceded by its WHY comment, so the defaults stay answerable.
+    text = CONFIG.read_text()
+    lines = text.splitlines()
+    entries = {key: (raw, index) for key, raw, index in _block_entries(text, "options")}
+    for key in ("SONDUIT_HA_PLAYBACK_EVENTS", "SONDUIT_MA_PLAYLIST_MIRROR"):
+        assert key in entries, f"{key} missing from the options block"
+        _, key_line = entries[key]
+        assert _why_comment_above(lines, key_line), f"{key} has no WHY comment above it"
