@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from app.db.database import Database
     from app.ha.listener import HAEventListener
     from app.ma.client import MusicAssistantClient
+    from app.media_source.mirror import MirrorCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,23 @@ _QUEUE_KEYS = ("queue_id", "state", "current_index")
 
 # Registry entry: (user_id, validated params) -> success result data.
 ActionHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+# Per-action payload schema (U4). play_playlist keeps the frozen contract's
+# required fields; sync_playlists carries none (its only payload is the
+# universal action + optional request_id, so a clean sync omits
+# playlist_id/player_id and must NOT be rejected for their absence). Valid
+# playlist_id/player_id are still echoed for legacy/unregistered payloads
+# (matches unit-02's pinned validation matrix).
+_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
+    "play_playlist": frozenset({"playlist_id", "player_id"}),
+    "sync_playlists": frozenset(),
+}
+
+
+class ActionDisabled(Exception):
+    """Handler-internal signal (U4): the action is registered but not
+    offered (sync_playlists while the mirror option is off) — _route maps
+    it to the frozen D3 ``disabled`` member, preserving the echo dict."""
 
 
 def _error_result(error_type: str, message: str, **echo: Any) -> dict[str, Any]:
@@ -73,13 +91,19 @@ class HaBridge:
         db: "Database",
         ma: "MusicAssistantClient",
         listener: "HAEventListener",
+        mirror: "MirrorCoordinator | None" = None,
     ) -> None:
         self._db = db
         self._ma = ma
         self._listener = listener
-        # v1 whitelist (D3). Instance-level mapping, no registry framework —
-        # U4 extends this bridge with ``sync_playlists`` (unit spec).
-        self._actions: dict[str, ActionHandler] = {"play_playlist": self._play_playlist}
+        # U4: the playlist mirror (option-gated; None when off — the
+        # sync_playlists action then answers the D3 `disabled` member).
+        self._mirror = mirror
+        # v1 whitelist (D3). Instance-level mapping, no registry framework.
+        self._actions: dict[str, ActionHandler] = {
+            "play_playlist": self._play_playlist,
+            "sync_playlists": self._sync_playlists,
+        }
         # Strong refs to in-flight result fires (U1's read-loop ordering note
         # on ``handle_command``): each handle_command call schedules exactly
         # one fire task.
@@ -159,18 +183,27 @@ class HaBridge:
                     f"request_id must be a str of at most {MAX_REQUEST_ID_LENGTH} characters",
                 )
 
+        # Per-action payload schema (U4): valid fields are always echoed
+        # (unit-02's pinned matrix echoes them even for an unregistered
+        # action); a missing/malformed field is a visible invalid_params
+        # only when the action's own schema requires it -- play_playlist
+        # carries the frozen contract's pair, sync_playlists neither.
+        required = (
+            _REQUIRED_FIELDS.get(action, frozenset()) if isinstance(action, str) else frozenset()
+        )
+
         playlist_id = data.get("playlist_id")
         # Bools are ints — True would validate as 1 without this guard
         # (frozen contract: reject bools).
         if isinstance(playlist_id, bool) or not isinstance(playlist_id, int) or playlist_id < 1:
-            if first_error is None:
+            if "playlist_id" in required and first_error is None:
                 first_error = ("invalid_params", "playlist_id must be an int >= 1")
         else:
             echo["playlist_id"] = playlist_id
 
         player_id = data.get("player_id")
         if not isinstance(player_id, str) or not player_id:
-            if first_error is None:
+            if "player_id" in required and first_error is None:
                 first_error = ("invalid_params", "player_id must be a non-empty string")
         else:
             echo["player_id"] = player_id
@@ -190,6 +223,10 @@ class HaBridge:
         handler = self._actions[action]
         try:
             success = await handler(user_id, {"playlist_id": playlist_id, "player_id": player_id})
+        except ActionDisabled as exc:
+            # D3 frozen member: the action is registered but not offered
+            # (sync_playlists while the mirror option is off).
+            return _error_result("disabled", str(exc), **echo)
         except PlaylistNotFound as exc:
             # Ownership rides the seam's per-user path (invariant 7): user B
             # playing user A's id surfaces here as the 404-equivalent.
@@ -239,6 +276,17 @@ class HaBridge:
             "queue": {key: queue[key] for key in _QUEUE_KEYS},
             "items": len(plan.items),
         }
+
+    async def _sync_playlists(self, user_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """sync_playlists handler (U4, D5): schedules the coalesced mirror
+        sync fire-and-forget and answers success **immediately** — the
+        command result never awaits MA (the sync itself is observable on the
+        MockMA log). Option off (no coordinator) → the frozen D3 ``disabled``
+        member via ActionDisabled (the action is not offered)."""
+        if self._mirror is None:
+            raise ActionDisabled("playlist mirror option is off")
+        self._mirror.request_sync()
+        return {"ok": True, "action": "sync_playlists"}
 
     # -------------------------------------------------------------- result
 

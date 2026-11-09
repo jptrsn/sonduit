@@ -80,6 +80,7 @@ from starlette.responses import Response
 
 from app.db import playlists as playlist_repo
 from app.db.repositories import get_track_by_id
+from app.media_source import request_mirror_sync
 from app.playlists.rules import compile_items
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import fetch_albums
@@ -347,6 +348,7 @@ async def create_playlist(request, p: Params) -> Response:
         raise SubsonicError(0, str(exc)) from exc
     except ValueError as exc:
         raise SubsonicError(0, str(exc)) from exc
+    request_mirror_sync(request)  # D5 trigger (U4 review r1, Minor 1)
     return await _detail(request, cred, meta["id"])
 
 
@@ -378,10 +380,12 @@ async def update_playlist(request, p: Params) -> Response:
         raise SubsonicError(70, WRONG_ID)
     if meta["is_smart"]:
         raise SubsonicError(0, SMART_READONLY_MESSAGE)
+    mutated = False  # metadata-only (comment/public) requests stay no-op
     name = p.get("name")
     if name is not None:
         try:
             await playlist_repo.rename_playlist(db, cred["user_id"], playlist_id, name)
+            mutated = True
         except playlist_repo.PlaylistNotFound as exc:
             raise SubsonicError(70, WRONG_ID) from exc
         except ValueError as exc:
@@ -390,6 +394,7 @@ async def update_playlist(request, p: Params) -> Response:
     for track_id in _resolve_removals(p.getlist("songIndexToRemove"), original_items):
         try:
             await playlist_repo.remove_item(db, cred["user_id"], playlist_id, track_id)
+            mutated = True
         except (playlist_repo.PlaylistNotFound, playlist_repo.PlaylistItemNotFound) as exc:
             raise SubsonicError(70, WRONG_ID) from exc
         except playlist_repo.PlaylistKindError as exc:
@@ -398,12 +403,15 @@ async def update_playlist(request, p: Params) -> Response:
     if additions:
         try:
             await playlist_repo.add_items(db, cred["user_id"], playlist_id, additions)
+            mutated = True
         except playlist_repo.PlaylistNotFound as exc:
             raise SubsonicError(70, WRONG_ID) from exc
         except playlist_repo.PlaylistKindError as exc:
             raise SubsonicError(0, str(exc)) from exc
         except ValueError as exc:
             raise SubsonicError(0, str(exc)) from exc
+    if mutated:
+        request_mirror_sync(request)  # D5 trigger (U4 review r1, Minor 1)
     return await _detail(request, cred, playlist_id)
 
 
@@ -423,6 +431,7 @@ async def delete_playlist(request, p: Params) -> Response:
     )
     if not deleted:
         raise SubsonicError(70, WRONG_ID)
+    request_mirror_sync(request)  # D5 trigger (U4 review r1, Minor 1)
     return ok(request, {})
 
 

@@ -631,3 +631,92 @@ async def test_success_command_writes_nothing(tmp_path):
         assert event_data["ok"] is True and event_data["items"] == 3
         assert any(body.get("command") == "player_queues/play_media" for _, body in h.mock.requests)
         assert _dump(h.db_path) == before
+
+
+# ------------------------------------------------------- sync_playlists (U4)
+
+
+async def test_sync_playlists_answers_ok_immediately_and_syncs_background(
+    tmp_path,
+) -> None:
+    """U4/D5: the command answers {request_id, ok: true, action}
+    immediately -- the mirror sync runs in the background (observed as the
+    coordinator's request_sync being called; its reconcile behaviour is
+    pinned in test_media_source_mirror.py). The command path itself issues
+    no MA commands."""
+    calls: list[int] = []
+
+    class _StubMirror:
+        def request_sync(self) -> None:
+            calls.append(1)
+
+    async with _harness(tmp_path) as h:
+        h.bridge._mirror = _StubMirror()
+        event_data = await _send(h, {"action": "sync_playlists", "request_id": "s1"})
+        assert event_data == {"request_id": "s1", "ok": True, "action": "sync_playlists"}
+        assert calls == [1]
+        assert [body.get("command") for _, body in h.mock.requests] == []
+
+
+async def test_sync_playlists_disabled_without_mirror(tmp_path) -> None:
+    """Option off (no coordinator wired -- main.py never constructs it):
+    ok: false with the frozen D3 member `disabled`, request_id echoed, no
+    MA traffic (unit-04 spec trigger bullet / invariant 20)."""
+    async with _harness(tmp_path) as h:
+        assert h.bridge._mirror is None  # the harness wires none
+        event_data = await _send(h, {"action": "sync_playlists", "request_id": "s2"})
+        assert event_data["ok"] is False
+        assert event_data["error_type"] == "disabled"
+        assert event_data["action"] == "sync_playlists"
+        assert event_data["request_id"] == "s2"
+        assert isinstance(event_data["error"], str) and event_data["error"]
+        assert [body.get("command") for _, body in h.mock.requests] == []
+
+
+async def test_sync_playlists_validation_reuses_the_frozen_rules(tmp_path) -> None:
+    """The per-action payload schema (U4) must not erode the frozen rules:
+    sync_playlists carries no playlist_id/player_id (their absence is
+    legal), but a malformed request_id stays a visible invalid_params and
+    an unregistered sibling action still answers unknown_action."""
+    async with _harness(tmp_path) as h:
+        bad_request = await _send(h, {"action": "sync_playlists", "request_id": 42})
+        assert bad_request["error_type"] == "invalid_params"
+        assert "request_id" not in bad_request  # never silently dropped
+        assert bad_request["action"] == "sync_playlists"
+        sibling = await _send(h, {"action": "sync_playlist"})  # typo'd name
+        assert sibling["error_type"] == "unknown_action"
+
+
+async def test_sync_playlists_ignores_fields_it_does_not_require(tmp_path) -> None:
+    """Review r1 Nit 5 (pinning the per-action payload schema from the
+    outside): sync_playlists does not require playlist_id/player_id — a
+    valid pair riding along is silently absent from the success result
+    (echo applies to error paths only), and a garbage pair changes
+    nothing: same exact ok result."""
+
+    class _StubMirror:
+        def request_sync(self) -> None:
+            pass
+
+    async with _harness(tmp_path) as h:
+        h.bridge._mirror = _StubMirror()
+        ok_valid = await _send(
+            h,
+            {
+                "action": "sync_playlists",
+                "request_id": "s3",
+                "playlist_id": "42",
+                "player_id": "player-1",
+            },
+        )
+        assert ok_valid == {"request_id": "s3", "ok": True, "action": "sync_playlists"}
+        ok_garbage = await _send(
+            h,
+            {
+                "action": "sync_playlists",
+                "request_id": "s4",
+                "playlist_id": {"bad": True},
+                "player_id": 12.5,
+            },
+        )
+        assert ok_garbage == {"request_id": "s4", "ok": True, "action": "sync_playlists"}

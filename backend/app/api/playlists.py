@@ -35,6 +35,7 @@ from app.db import (
 )
 from app.db.playlists import _validate_name
 from app.db.users import resolve_user_id
+from app.media_source import request_mirror_sync
 from app.playlists.rules import rule_fields_catalog
 
 router = APIRouter()
@@ -116,6 +117,15 @@ def _db(request: Request):
     return request.app.state.db
 
 
+def _request_mirror_sync(request: Request) -> None:
+    """D5 trigger (U4): thin delegate to the shared hook glue in
+    ``app.media_source`` (also used by the subsonic playlists API — review
+    round 1, Minor 1), kept as a local name so the six mutation-hook call
+    sites read as one word each. Total no-op when the mirror is off; never
+    raises, never blocks."""
+    request_mirror_sync(request)
+
+
 def _as_request_validation_error(exc: ValidationError | ValueError) -> RequestValidationError:
     """Shape a playlist-surface validation failure into the standard 422.
 
@@ -178,6 +188,7 @@ async def create_playlist_route(request: Request, body: PlaylistCreate) -> Playl
             items=[item.model_dump() for item in body.items] if body.items is not None else None,
         )
     )
+    _request_mirror_sync(request)  # D5 trigger (U4): created
     return PlaylistOut(**meta)
 
 
@@ -234,6 +245,7 @@ async def patch_playlist_route(
         raise
     except (ValidationError, ValueError) as exc:
         raise _as_request_validation_error(exc) from exc
+    _request_mirror_sync(request)  # D5 trigger (U4): renamed and/or rules
     return _detail(meta)
 
 
@@ -242,6 +254,7 @@ async def delete_playlist_route(request: Request, playlist_id: int) -> None:
     deleted = await delete_playlist(_db(request), _user(request), playlist_id)
     if not deleted:
         raise PlaylistNotFound(f"playlist {playlist_id} not found")
+    _request_mirror_sync(request)  # D5 trigger (U4): deleted (stray removed)
     return None
 
 
@@ -269,13 +282,16 @@ async def add_playlist_items_route(
     the same all-or-nothing batch as the membership."""
     meta = await _owned_playlist(request, playlist_id)
     items = [item.model_dump() for item in body.items]
-    return await _validated(add_items(_db(request), _user(request), meta["id"], items))
+    result = await _validated(add_items(_db(request), _user(request), meta["id"], items))
+    _request_mirror_sync(request)  # D5 trigger (U4): items added
+    return result
 
 
 @router.delete("/playlists/{playlist_id}/items/{track_id}", status_code=204)
 async def remove_playlist_item_route(request: Request, playlist_id: int, track_id: int) -> None:
     meta = await _owned_playlist(request, playlist_id)
     await remove_item(_db(request), _user(request), meta["id"], track_id)
+    _request_mirror_sync(request)  # D5 trigger (U4): item removed
     return None
 
 
@@ -284,9 +300,11 @@ async def move_playlist_item_route(
     request: Request, playlist_id: int, body: ItemMove
 ) -> list[dict]:
     meta = await _owned_playlist(request, playlist_id)
-    return await _validated(
+    result = await _validated(
         move_item(_db(request), _user(request), meta["id"], body.track_id, body.position)
     )
+    _request_mirror_sync(request)  # D5 trigger (U4): order changed
+    return result
 
 
 # --------------------------------------------------------- error handlers
