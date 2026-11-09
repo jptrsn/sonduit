@@ -2,9 +2,10 @@
 
 import logging
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request
 from starlette.responses import Response
@@ -27,7 +28,7 @@ from app.db.subsonic_credentials import upsert_bootstrap
 from app.db.users import DEFAULT_USER_ID
 from app.ha.bridge import HaBridge
 from app.ha.config import HAConfig
-from app.ha.events import COMMAND_EVENT
+from app.ha.events import COMMAND_EVENT, PLAYBACK_EVENT
 from app.ha.listener import HAEventListener
 from app.ingress_guard import peer_allowed, resolve_allow_ip
 from app.ma.client import MAError, MusicAssistantClient
@@ -35,6 +36,7 @@ from app.ma.config import MAConfig
 from app.providers import scope
 from app.subsonic.router import include_subsonic, register_subsonic_error_handlers
 from app.telemetry.pipeline import TelemetryPipeline
+from app.telemetry.sessions import Transition
 
 INGRESS_PATH_HEADER = "X-Ingress-Path"
 
@@ -114,6 +116,30 @@ async def _bootstrap_subsonic_credentials(database: Database) -> None:
     logger.info("subsonic credentials bootstrapped for %s (api_keys: %d)", username, len(keys))
 
 
+def _playback_events_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """``SONDUIT_HA_PLAYBACK_EVENTS`` (ha-media-player-bridge unit 03, D4).
+
+    Boolean-ish like the other app options (values "true"/"false", default
+    "true"): unset/blank → on; "true"/"false" case-insensitive after strip;
+    anything else → default on with one warning naming the unparseable
+    value (the documented-default degradation the other options use).
+    Pure over ``environ`` (default: os.environ) so tests drive it directly;
+    create_app just calls it at pipeline construction.
+    """
+    if environ is None:
+        environ = os.environ
+    raw = environ.get("SONDUIT_HA_PLAYBACK_EVENTS", "")
+    value = raw.strip().lower()
+    if value == "false":
+        return False
+    if value not in ("", "true"):
+        logger.warning(
+            "SONDUIT_HA_PLAYBACK_EVENTS=%r is neither 'true' nor 'false'; using the default (on)",
+            raw,
+        )
+    return True
+
+
 def create_app(
     db_path: str | Path | None = None,
     ma_client: MusicAssistantClient | None = None,
@@ -146,7 +172,50 @@ def create_app(
     listener: HAEventListener | None = None
     bridge: HaBridge | None = None
     if ha.enabled:
-        pipeline = TelemetryPipeline(database)
+        # Playback events (unit-03 D4): the sink is built only when the
+        # option is on and a listener exists (this branch always builds
+        # one; tokenless => no branch, hence no pipeline and no sink).
+        # It closes over ``listener``, bound below — the pipeline only
+        # awaits it once states are flowing, long after startup, and the
+        # pipeline itself bounds + swallows any failure (HACommandError
+        # from a not-connected listener included): fire-and-forget, the
+        # worker and every counter are untouched (invariants 6/13).
+        event_sink: Callable[[Transition, str, dict[str, Any]], Awaitable[None]] | None = None
+        if _playback_events_enabled():
+
+            async def _playback_sink(
+                transition: Transition, entity_id: str, row: dict[str, Any] | None
+            ) -> None:
+                # D4 payload, verbatim: kind/entity_id/provider/
+                # provider_item_id/track_id always; title/artist/album
+                # only when the row carries them (omitted, never null);
+                # no user field (telemetry is user-less by design). The
+                # pipeline guarantees a row (both no-row paths fire
+                # nothing -- unit-03 contract); a None here would be a
+                # pipeline bug, and this raise surfaces it into the
+                # pipeline's swallow + log instead of a silent KeyError.
+                if row is None:
+                    raise RuntimeError("playback sink invoked without a track row")
+                payload: dict[str, Any] = {
+                    "kind": transition.kind,
+                    "entity_id": entity_id,
+                    "provider": transition.provider,
+                    "provider_item_id": transition.item_id,
+                    "track_id": row["id"],
+                }
+                for key in ("title", "artist", "album"):
+                    if row.get(key) is not None:
+                        payload[key] = row[key]
+                await listener.call(
+                    {
+                        "type": "fire_event",
+                        "event_type": PLAYBACK_EVENT,
+                        "event_data": payload,
+                    }
+                )
+
+            event_sink = _playback_sink
+        pipeline = TelemetryPipeline(database, event_sink=event_sink)
         # Deferred closure over the later-constructed bridge (the
         # circular dependency, broken deliberately): HAEventListener
         # requires the command pair up front while HaBridge's frozen

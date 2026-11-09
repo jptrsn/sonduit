@@ -21,10 +21,16 @@ Failure handling (D6, completion criteria 6-7): any exception in handling
 one delivery is caught in the worker, logged, counted (``errors``), and the
 worker continues; a full queue drops the **oldest** queued event (counted
 in ``dropped``) so the WS reader is never backpressured.
+
+Playback events (HA bridge unit 03, D4): an optional async ``event_sink``
+is awaited after each applied ``play``/``skip`` transition (post DB write,
+post counter increment) with a bounded wait; its failures are logged and
+never move a counter or stop the worker. No row ⇒ no event.
 """
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
 
@@ -38,6 +44,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_QUEUE_MAXSIZE = 1000
 
+# Bounded wait on the (optional) playback event sink (unit-03 D4): a wedged
+# HA connection must never stall the single worker indefinitely. Timeout is
+# logged and swallowed like any other sink failure; the worker continues.
+_EVENT_SINK_TIMEOUT_SECONDS = 5.0
+
 
 class TelemetryPipeline:
     """Bounded queue + single worker turning state changes into DB writes.
@@ -48,8 +59,16 @@ class TelemetryPipeline:
     writes, both on the single producer side).
     """
 
-    def __init__(self, db: Database, *, maxsize: int = DEFAULT_QUEUE_MAXSIZE) -> None:
+    def __init__(
+        self,
+        db: Database,
+        *,
+        maxsize: int = DEFAULT_QUEUE_MAXSIZE,
+        event_sink: Callable[[Transition, str, dict[str, Any] | None], Awaitable[None]]
+        | None = None,
+    ) -> None:
         self._db = db
+        self._event_sink = event_sink
         self._tracker = SessionTracker()
         self._queue: asyncio.Queue[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = (
             asyncio.Queue(maxsize=maxsize)
@@ -176,9 +195,9 @@ class TelemetryPipeline:
         self._count_unresolvable(old_state, new_state)
         for transition in transitions:
             if transition.kind == "play":
-                await self._apply_play(transition)
+                await self._apply_play(transition, entity_id)
             else:
-                await self._apply_skip(transition)
+                await self._apply_skip(transition, entity_id)
 
     def _count_unresolvable(
         self,
@@ -201,11 +220,11 @@ class TelemetryPipeline:
         if ref is None or ref.media_type != "track":
             self.unresolvable += 1
 
-    async def _apply_play(self, transition: Transition) -> None:
+    async def _apply_play(self, transition: Transition, entity_id: str) -> None:
         if transition.fields is None:
             # D5: a play with no usable media_title is dropped with a log
             # line — title is NOT NULL and no other metadata source can
-            # supply it at this moment.
+            # supply it at this moment. No row, no event (unit-03).
             logger.warning(
                 "dropping play for %s/%s: state carried no usable media_title",
                 transition.provider,
@@ -217,11 +236,13 @@ class TelemetryPipeline:
         )
         await update_playback_stats(self._db, row["id"], "played")
         self.plays += 1
+        await self._fire_event_sink(transition, entity_id, row)
 
-    async def _apply_skip(self, transition: Transition) -> None:
+    async def _apply_skip(self, transition: Transition, entity_id: str) -> None:
         # The play is counted before the skip can exist, so the row is
         # expected to exist; a missing one (e.g. the play was title-less and
-        # dropped) is an errors case with a log line — never an insert.
+        # dropped) is an errors case with a log line — never an insert, and
+        # no event (unit-03).
         row = await get_track(self._db, transition.provider, transition.item_id)
         if row is None:
             self.errors += 1
@@ -233,6 +254,31 @@ class TelemetryPipeline:
             return
         await update_playback_stats(self._db, row["id"], "skipped")
         self.skips += 1
+        await self._fire_event_sink(transition, entity_id, row)
+
+    async def _fire_event_sink(
+        self, transition: Transition, entity_id: str, row: dict[str, Any] | None
+    ) -> None:
+        # Unit-03 D4: best-effort playback event after the DB write and the
+        # counter increment. The sink (wired by main.py) owns the payload;
+        # the pipeline only awaits it under a bounded wait and swallows any
+        # failure — raised or timed out — with one log line, exactly the
+        # _safe_call discipline: the worker loop and every counter are
+        # untouched by the sink's existence or failure (invariants 6/13).
+        if self._event_sink is None:
+            return
+        try:
+            await asyncio.wait_for(
+                self._event_sink(transition, entity_id, row),
+                timeout=_EVENT_SINK_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.exception(
+                "playback event sink failed for %s %s/%s",
+                transition.kind,
+                transition.provider,
+                transition.item_id,
+            )
 
 
 def _state_name(state: dict[str, Any] | None) -> str | None:

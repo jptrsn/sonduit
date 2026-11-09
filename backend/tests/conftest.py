@@ -5,7 +5,13 @@ from app.db.database import Database
 from app.main import create_app
 from tests.ma_fixtures import MockMA
 
-_HA_ENV_VARS = ("HA_WS_URL", "HA_BASE_URL", "SUPERVISOR_TOKEN", "HA_ACCESS_TOKEN")
+_HA_ENV_VARS = (
+    "HA_WS_URL",
+    "HA_BASE_URL",
+    "SUPERVISOR_TOKEN",
+    "HA_ACCESS_TOKEN",
+    "SONDUIT_HA_PLAYBACK_EVENTS",
+)
 
 _STATIC_ENV_VARS = ("SONDUIT_STATIC_DIR",)
 
