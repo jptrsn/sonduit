@@ -233,8 +233,8 @@ class _CommandSubscribeErrorOnce:
         self._command_sub_ids: set = set()
 
     async def __aiter__(self):
-        # Async generator function (yield-based): the listener's
-        # ``async for raw in ws`` iterates the coroutine's async-iterator result.
+        # Async generator function (yield-based): calling it returns the
+        # async generator that ``async for raw in ws`` iterates.
         try:
             while True:
                 raw = await self._ws.recv()
@@ -402,6 +402,49 @@ async def test_fire_event_via_public_call_records_payload_and_replies_context() 
         finally:
             await listener.stop()
     finally:
+        await server.stop()
+
+
+async def test_fire_event_reply_frame_is_ha_standard_with_success_true() -> None:
+    # The mock's fire_event reply must match the HA-documented result frame
+    # (docs/api/websocket: {id, type: "result", success: true, result:
+    # {context}}) key-for-key. The public call() collapses this to `result`
+    # and only treats success=False as failure, so deleting `success: True`
+    # would stay green without this raw-client pin (mirrors the
+    # subscribe_events frame assertion).
+    server = await MockHAServer(token="tok").start()
+    ws = await connect(server.uri)
+    try:
+        assert json.loads(await ws.recv())["type"] == "auth_required"
+        await ws.send(json.dumps({"type": "auth", "access_token": "tok"}))
+        assert json.loads(await ws.recv())["type"] == "auth_ok"
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "fire_event",
+                    "id": 4242,
+                    "event_type": COMMAND_RESULT_EVENT,
+                    "event_data": {"ok": True},
+                }
+            )
+        )
+        reply = json.loads(await ws.recv())
+        assert reply == {
+            "id": 4242,
+            "type": "result",
+            "success": True,
+            "result": {"context": FIRE_EVENT_CONTEXT},
+        }
+        assert server.fired_events == [
+            {
+                "type": "fire_event",
+                "id": 4242,
+                "event_type": COMMAND_RESULT_EVENT,
+                "event_data": {"ok": True},
+            }
+        ]
+    finally:
+        await ws.close()
         await server.stop()
 
 

@@ -284,3 +284,20 @@ GATES (final tree, verbatim)
   .agent/invariants.md, backend/app/ha/listener.py,
   backend/tests/ha_ws_mock.py, backend/tests/test_ha_bridge_transport.py,
   backend/tests/test_ha_listener.py).
+
+## Round 2 — approve + post-approve nit fixes
+
+OBSERVED (orchestrator, post-approve — round 2 verdict APPROVE on e7d5ab7;
+two residual nits both on the new tests, fixed pre-merge per repo
+precedent, no new behaviour):
+  - `test_fire_event_reply_frame_is_ha_standard_with_success_true`:
+    raw websockets client sends fire_event (id 4242) → asserts the FULL
+    reply frame `{id, type: "result", success: True, result: {"context":
+    FIRE_EVENT_CONTEXT}}` key-for-key (mirrors the subscribe_events frame
+    pin; without it, deleting `success: True` from the mock would stay
+    green since public call() collapses success handling) + fired_events
+    entry exact. Full suite: 1107 passed, 3 skipped.
+  - `_CommandSubscribeErrorOnce.__aiter__` comment reworded: "calling it
+    returns the async generator that `async for raw in ws` iterates"
+    (the "coroutine" wording was wrong — it is an async generator
+    function).
