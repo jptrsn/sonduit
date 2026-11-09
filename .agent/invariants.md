@@ -255,7 +255,11 @@ connection attempt. `HAEventListener` authenticates with
 subscribes to `state_changed`; it delivers only `media_player.*` state
 changes as `(entity_id, old_state, new_state)` with the raw state dicts —
 **`old_state is None` is the bootstrap/seed marker** everything downstream
-keys on. Reconnect is forever: exponential backoff 1 s → 30 s cap, constant
+keys on. With `command_callback`/`command_event_type` set, a second
+`subscribe_events` on the SAME connection is part of the contract — one
+subscription per event type, never a second client (intent 7 D1/D2, approved
+2026-11-07) — and either subscription failing ends the session (invariant 22
+unchanged). Reconnect is forever: exponential backoff 1 s → 30 s cap, constant
 60 s while `auth_invalid` persists; nothing ever escapes `start()` (D7).**
 WHY: intent 2 D1/D7/D8 and the verified HA WS protocol facts (2026-10-15) —
 the seed marker and the domain filter are the contract the session tracker

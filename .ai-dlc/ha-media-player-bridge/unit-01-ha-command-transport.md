@@ -48,10 +48,12 @@ on. No bridge logic, no options, no MA calls in this unit.
   (`subscribed_types: set[str]`); `subscribed_count` keeps its meaning
   (connections subscribed to `state_changed`); `send_event(event,
   event_type=...)` delivers only to connections subscribed to that type
-  (existing callers keep working); new `fire_event(event_type,
-  event_data, context=None)` client-side handler answers the `fire_event`
-  command with `{"ok": true, "result": {"context": <supervisor context,
-  fixed fixture value>}}` and records every request payload in
+  (existing callers keep working); server-side handling of the client's
+  `fire_event` command frame (`{"type": "fire_event", "id", "event_type",
+  "event_data"}`) answers the HA-standard result frame
+  `{id, type: "result", success: true, result: {"context": <fixed
+  fixture context>}}` (the `success` key is the real HA shape — corrected
+  at S1, ledger-recorded) and records the full request payload in
   `self.fired_events` for assertions; new
   `send_command_event(data, context_user_id=None, event_type=COMMAND_EVENT)`
   injects a correctly-shaped command frame (with `origin`/`time_fired`
