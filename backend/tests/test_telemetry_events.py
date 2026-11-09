@@ -22,10 +22,17 @@ import logging
 import time
 from collections.abc import Callable
 
+import pytest
+from fastapi.testclient import TestClient
+
 import app.telemetry.pipeline as pipeline_module
 from app.db.database import Database
+from app.ha.config import HAConfig
+from app.ha.events import PLAYBACK_EVENT
+from app.main import _playback_events_enabled, create_app
 from app.telemetry import TelemetryPipeline
-from tests.ha_ws_mock import make_state
+from tests.ha_ws_mock import MockHAServer, make_state
+from tests.ma_fixtures import MockMA
 
 ENTITY = "media_player.tv"
 TRACK_A = "spotify://track/abc123"
@@ -426,3 +433,224 @@ async def test_sink_observes_stat_write_already_applied(db):
         assert observed == [("play", 1, 0), ("skip", 1, 1), ("play", 1, 0)]
     finally:
         await pipeline.stop()
+
+
+# --------------------------------------------------------------------------
+# Step 2 — wiring + option (main.py half of the frozen contract).
+#
+# create_app's real lifespan against MockHAServer: the sink fires one
+# fire_event of PLAYBACK_EVENT per applied transition with the D4 payload
+# (byte-equal to the just-written tracks row), the SONDUIT_HA_PLAYBACK_
+# EVENTS option gates it (off ⇒ zero frames, counters identical; garbage ⇒
+# default + log), and no listener ⇒ no pipeline and no sink. Observation
+# device: server.fired_events (U1 records fire_event frames). Settle note:
+# media_player_events is bumped in the worker's finally, AFTER the dispatch
+# (which awaits the sink under the bounded wait), so N settled deliveries
+# means N sink calls have already completed — fired_events is deterministic
+# at that point, no extra polling needed beyond delivery of the frame.
+
+
+APP_LOGGER = "app.main"
+
+SCENARIO_COUNTERS = {
+    "events_received": 3,
+    "media_player_events": 3,
+    "plays": 2,
+    "skips": 1,
+    "unresolvable": 0,
+    "dropped": 0,
+    "errors": 0,
+}
+
+
+def make_ha_app(tmp_path, server: MockHAServer):
+    return create_app(
+        db_path=tmp_path / "sonduit.db",
+        ma_client=MockMA().client(),
+        ha_config=HAConfig(ws_url=server.uri, token="tok", enabled=True),
+    )
+
+
+def playback_frames(server: MockHAServer) -> list[dict]:
+    return [entry for entry in server.fired_events if entry.get("event_type") == PLAYBACK_EVENT]
+
+
+async def subscribed(server: MockHAServer) -> None:
+    await wait_for(lambda: server.subscribed_count == 1, "state_changed subscription")
+
+
+async def run_play_skip_scenario(app, client: TestClient, server: MockHAServer) -> dict:
+    """Seed play of TRACK_A, an attribute tick, an early content change
+    (skip A + play B). Returns the /api/telemetry counter block."""
+    await subscribed(server)
+    await server.send_state_changed(ENTITY, None, playing(TRACK_A))
+    await wait_for(lambda: app.state.telemetry.media_player_events == 1, "seed play settled")
+    tick = make_state(ENTITY, "playing", **track_attrs(TRACK_A, position=10))
+    await server.send_state_changed(ENTITY, playing(TRACK_A), tick)
+    await wait_for(lambda: app.state.telemetry.media_player_events == 2, "tick settled")
+    await server.send_state_changed(ENTITY, tick, playing(TRACK_B, title="Next"))
+    await wait_for(lambda: app.state.telemetry.media_player_events == 3, "skip + next play settled")
+    response = client.get("/api/telemetry")
+    assert response.status_code == 200
+    return response.json()["counters"]
+
+
+async def row_for(app, provider_item_id: str) -> dict:
+    rows = await app.state.db.query(
+        "SELECT * FROM tracks WHERE provider = ? AND provider_item_id = ?",
+        ("spotify", provider_item_id),
+    )
+    assert len(rows) == 1
+    return rows[0]
+
+
+def expected_payload(kind: str, entity_id: str, item_id: str, row: dict) -> dict:
+    return {
+        "kind": kind,
+        "entity_id": entity_id,
+        "provider": row["provider"],
+        "provider_item_id": item_id,
+        "track_id": row["id"],
+        "title": row["title"],
+        "artist": row["artist"],
+        "album": row["album"],
+    }
+
+
+# --- criterion 1 (app half): seeded play ⇒ one enriched sonduit_playback ---------
+
+
+async def test_e2e_play_fires_one_playback_event_matching_the_row(tmp_path) -> None:
+    server = await MockHAServer(token="tok").start()
+    try:
+        app = make_ha_app(tmp_path, server)
+        with TestClient(app) as client:
+            await subscribed(server)
+            await server.send_state_changed(ENTITY, None, playing(TRACK_A))
+            await wait_for(
+                lambda: client.get("/api/telemetry").json()["counters"]["plays"] == 1,
+                "play applied via /api/telemetry",
+            )
+            # The counter moves before the sink is awaited — settle on the
+            # frame itself (server-recorded once listener.call returned).
+            await wait_for(lambda: len(playback_frames(server)) == 1, "playback frame")
+            frames = playback_frames(server)
+            assert len(frames) == 1
+            frame = frames[0]
+            assert frame["type"] == "fire_event"
+            assert frame["event_type"] == PLAYBACK_EVENT
+            row = await row_for(app, "abc123")
+            # Byte-equal to the just-written row (title/artist/album are the
+            # row's own values; no user key — the dict equality pins its
+            # absence, D4).
+            assert frame["event_data"] == expected_payload("play", ENTITY, "abc123", row)
+            assert frame["event_data"]["title"] == "Song"
+            assert client.get("/api/telemetry").json()["counters"]["plays"] == 1
+    finally:
+        await server.stop()
+
+
+# --- criterion 2 (app half): skip ⇒ kind "skip", ticks fire nothing ---------------
+
+
+async def test_e2e_skip_fires_kind_skip_and_ticks_fire_nothing(tmp_path) -> None:
+    server = await MockHAServer(token="tok").start()
+    try:
+        app = make_ha_app(tmp_path, server)
+        with TestClient(app) as client:
+            await subscribed(server)
+            await server.send_state_changed(ENTITY, None, playing(TRACK_A))
+            await wait_for(
+                lambda: app.state.telemetry.media_player_events == 1, "seed play settled"
+            )
+            assert len(playback_frames(server)) == 1
+
+            tick = make_state(ENTITY, "playing", **track_attrs(TRACK_A, position=10))
+            await server.send_state_changed(ENTITY, playing(TRACK_A), tick)
+            await wait_for(lambda: app.state.telemetry.media_player_events == 2, "tick settled")
+            assert len(playback_frames(server)) == 1  # the tick fired nothing
+
+            await server.send_state_changed(ENTITY, tick, playing(TRACK_B, title="Next"))
+            await wait_for(
+                lambda: app.state.telemetry.media_player_events == 3, "skip + next play settled"
+            )
+            frames = playback_frames(server)
+            assert [frame["event_data"]["kind"] for frame in frames] == ["play", "skip", "play"]
+
+            row = await row_for(app, "abc123")
+            assert frames[1]["event_data"] == expected_payload("skip", ENTITY, "abc123", row)
+            # Counter parity (the tick added a delivery, no frames).
+            assert client.get("/api/telemetry").json()["counters"] == SCENARIO_COUNTERS
+    finally:
+        await server.stop()
+
+
+# --- criterion 5: the SONDUIT_HA_PLAYBACK_EVENTS wiring matrix --------------------
+
+
+@pytest.mark.parametrize("option", ["false", "true", "banana"])
+async def test_option_gates_playback_frames(tmp_path, monkeypatch, caplog, option) -> None:
+    caplog.set_level(logging.WARNING, logger=APP_LOGGER)
+    monkeypatch.setenv("SONDUIT_HA_PLAYBACK_EVENTS", option)
+    server = await MockHAServer(token="tok").start()
+    try:
+        app = make_ha_app(tmp_path / option, server)
+        with TestClient(app) as client:
+            counters = await run_play_skip_scenario(app, client, server)
+        # Other counters identical whether the sink fires or not.
+        assert counters == SCENARIO_COUNTERS
+        frames = playback_frames(server)
+        if option == "false":
+            assert frames == []  # zero fire_event frames of sonduit_playback
+            assert app.state.telemetry._event_sink is None
+        else:
+            assert [frame["event_data"]["kind"] for frame in frames] == ["play", "skip", "play"]
+            assert app.state.telemetry._event_sink is not None
+        warnings = [r for r in caplog.records if r.name == APP_LOGGER]
+        if option == "banana":
+            assert len(warnings) == 1
+            assert "banana" in warnings[0].getMessage()  # names the unparseable value
+        else:
+            assert warnings == []  # "true"/"false" parse silently
+    finally:
+        await server.stop()
+
+
+async def test_unset_option_and_tokenless_boot(tmp_path, monkeypatch) -> None:
+    # Unset (the conftest scrub guarantees it): frames flow — the two e2e
+    # tests above run exactly this configuration. Here: no listener (no
+    # token) ⇒ no pipeline at all, hence no sink and zero frames, even with
+    # the env URL pointing at a live mock server.
+    server = await MockHAServer(token="tok").start()
+    try:
+        monkeypatch.setenv("HA_WS_URL", server.uri)
+        monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+        monkeypatch.delenv("HA_ACCESS_TOKEN", raising=False)
+        app = create_app(db_path=tmp_path / "sonduit.db", ma_client=MockMA().client())
+        with TestClient(app):
+            await asyncio.sleep(0.2)  # room for a spurious attempt to show up
+            assert app.state.telemetry is None
+            assert app.state.ha_listener is None
+            assert server.connection_count == 0
+            assert server.fired_events == []
+    finally:
+        await server.stop()
+
+
+# --- criterion 5 (helper half): the option parser's semantics ---------------------
+
+
+def test_playback_events_enabled_parses_like_the_other_bool_options(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger=APP_LOGGER)
+    env = "SONDUIT_HA_PLAYBACK_EVENTS"
+    assert _playback_events_enabled() is True  # unset (conftest-scrubbed host env)
+    assert _playback_events_enabled({}) is True  # unset
+    assert _playback_events_enabled({env: ""}) is True  # blank ⇒ default
+    assert _playback_events_enabled({env: "true"}) is True
+    assert _playback_events_enabled({env: "TRUE "}) is True  # strip + case-insensitive
+    assert _playback_events_enabled({env: "false"}) is False
+    assert _playback_events_enabled({env: "False"}) is False
+    assert _playback_events_enabled({env: "banana"}) is True  # unparseable ⇒ default on
+    warnings = [r for r in caplog.records if r.name == APP_LOGGER]
+    assert len(warnings) == 1  # only the unparseable value logs
+    assert "banana" in warnings[0].getMessage()

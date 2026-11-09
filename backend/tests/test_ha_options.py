@@ -118,3 +118,16 @@ def test_main_applies_options_then_execs_the_verified_uvicorn_form(
     main(options)
     assert os.environ["MA_BASE_URL"] == "http://opt:2291"
     assert calls == [(sys.executable, [sys.executable, *UVICORN_ARGS])]
+
+
+def test_playback_events_option_reaches_the_environment(tmp_path):
+    # ha-media-player-bridge unit 03 (D4): the sink option is a plain
+    # name→env mapping like every other option — the bridge is generic, but
+    # this key is the one main.py reads at pipeline construction, so a
+    # "false" written in the UI must land in the environment for it to see.
+    path = tmp_path / "options.json"
+    path.write_text(json.dumps({"SONDUIT_HA_PLAYBACK_EVENTS": "false"}), encoding="utf-8")
+    environ: dict[str, str] = {}
+    applied = apply_options_file(path, environ)
+    assert applied == {"SONDUIT_HA_PLAYBACK_EVENTS": "false"}
+    assert environ["SONDUIT_HA_PLAYBACK_EVENTS"] == "false"

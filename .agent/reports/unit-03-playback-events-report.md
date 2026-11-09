@@ -113,3 +113,113 @@ GATES
 
 UNKNOWN — behaviour you could not explain
   - none
+
+## Step 2 — wiring + option + e2e
+
+UNIT 03 STEP 2 (wiring + option + scrub): COMPLETE
+
+- files:      backend/app/main.py (modified: _playback_events_enabled
+              helper + sink construction in the ha.enabled block),
+              backend/tests/test_telemetry_events.py (extended: 7 new
+              wiring tests; the 7 S1 pipeline-sink tests untouched),
+              backend/tests/test_ha_options.py (appended 1 case),
+              backend/tests/conftest.py (SONDUIT_HA_PLAYBACK_EVENTS added
+              to _HA_ENV_VARS only)
+- commit:     pending (orchestrator)
+
+GO/NO-GO CHECK
+  What it was:        the main.py half of the frozen contract — the
+                      SONDUIT_HA_PLAYBACK_EVENTS option + a sink over
+                      listener.call wired into TelemetryPipeline, observed
+                      end-to-end: inject state_changed via MockHA ->
+                      fired_events shows enriched sonduit_playback frames.
+  Did you run it:     YES
+  What you observed:  new-file runs 23 passed 3× consecutively; full suite
+                      1156 passed / 3 skipped (baseline 1148/3 + 8 new);
+                      ruff check + format clean (106 files).
+
+OBSERVED — actions you took and results you saw (tests)
+  - Criterion 1 (e2e): create_app + HAConfig vs MockHAServer; injected
+    state_changed (old None, playing spotify://track/abc123 +
+    title/artist/album) -> /api/telemetry plays:1 (counter parity) and
+    MockHA fired_events grew EXACTLY one frame: type fire_event,
+    event_type sonduit_playback, event_data == {kind "play", entity_id
+    media_player.tv, provider "spotify", provider_item_id "abc123",
+    track_id <row id>, title "Song", artist "Artist Name", album "Album
+    Name"} — byte-equal to the just-written tracks row queried from
+    app.state.db (payload built FROM the row; dict equality pins the
+    absence of a user field, D4). (test_e2e_play_fires_one_playback_event_
+    matching_the_row)
+  - Criterion 2 (e2e): same content, next transition skip -> frame kinds
+    ["play","skip","play"]; the skip frame carries kind "skip" with the
+    skipped content's identity + row fields (byte-equal to the row); the
+    attribute tick (media_position 0->10, same content) added a delivery
+    (media_player_events) and ZERO frames. (test_e2e_skip_fires_kind_skip_
+    and_ticks_fire_nothing)
+  - Criterion 5 (matrix, one parametrised test drives identical
+    play+tick+skip sequences): option "false" => zero sonduit_playback
+    frames AND app.state.telemetry._event_sink is None, while the counter
+    block == the "true" run byte-for-byte ({events_received 3,
+    media_player_events 3, plays 2, skips 1, unresolvable 0, dropped 0,
+    errors 0}); "true"/"banana" => the three frames flow; "banana" also
+    produced exactly one WARNING from logger app.main naming "banana",
+    while "true"/"false" logged nothing. Unset => frames flow (both e2e
+    tests run with the conftest-scrubbed env). Tokenless boot (HA_WS_URL
+    at a live MockHA, no token) => app.state.telemetry is None,
+    app.state.ha_listener is None, connection_count 0, fired_events [].
+    (test_option_gates_playback_frames, test_unset_option_and_tokenless_
+    boot)
+  - Criterion 5 (helper half): _playback_events_enabled over
+    {unset (bare call, scrubbed os.environ), {}, "", "true", "TRUE ",
+    "false", "False", "banana"} -> True/True/True/True/True/False/False/
+    True with exactly one WARNING naming "banana". (test_playback_events_
+    _enabled_parses_like_the_other_bool_options)
+  - Criterion 7 (gates): backend trio green (above); frontend N/A.
+  - Harness control (negative-result discipline): the "false" zero-frame
+    result sits in the same parametrised test whose "true"/"banana"
+    branches prove the harness sees known-present sonduit_playback frames
+    on the identical code path, so the absence claim is about the option,
+    not the observation.
+  - Settle signals: all frame assertions wait on media_player_events (the
+    worker's finally, which runs AFTER the dispatch awaits the sink under
+    the bounded wait) or on listener.call having returned (fired_events
+    is server-recorded before the result frame arrives), so no sleep-based
+    flakiness; the one counter-first wait (plays==1) is followed by an
+    explicit frame wait. New-file suite 3x-stable.
+  - Options bridge (test_ha_options.py append): options.json
+    {"SONDUIT_HA_PLAYBACK_EVENTS": "false"} -> apply_options_file returns
+    it and environ["SONDUIT_HA_PLAYBACK_EVENTS"] == "false" (the generic
+    name->env mapping pinned for the new key; existing lines untouched).
+
+ASSUMPTIONS
+  - listener.call raising HACommandError while disconnected is left to
+    propagate into the pipeline's existing swallow (brief: the pipeline
+    logs; the sink itself logs nothing). Not exercised directly at the
+    wiring layer here (the pipeline-level swallow is pinned by S1's
+    raising-sink test).
+  - "row is always non-None at the call sites" taken from the frozen
+    contract (both no-row paths fire nothing) — the sink dereferences
+    row["id"] without a guard, matching the brief's snippet.
+  - Seed-vs-feed both fire (D4): the e2e play uses the old_state-None
+    seed marker; the skip run feeds live deliveries — frames flow on both.
+
+DEVIATIONS
+  - None. main.py diff is the helper + the sink block inside the existing
+    if ha.enabled: (U2 bridge wiring untouched, minimal diff); the
+    _HA_ENV_VARS scrub list grew one entry (multi-line tuple for
+    line-length); test files were appended, S1's 7 tests and all existing
+    test_ha_options lines byte-identical. No new dependencies.
+
+GATES
+  uv run pytest -q tests/test_telemetry_events.py tests/test_ha_options.py:
+    23 passed, 1 warning in 51.23s (3 consecutive runs identical)
+  uv run pytest -q:
+    1156 passed, 3 skipped, 1 warning in 113.01s (baseline 1148/3 + 8 new;
+    warning is the pre-existing fastapi/testclient StarletteDeprecationWarning)
+  uv run ruff check .:
+    All checks passed!
+  uv run ruff format --check .:
+    106 files already formatted
+
+UNKNOWN — behaviour you could not explain
+  - none
