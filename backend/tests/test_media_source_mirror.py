@@ -9,14 +9,17 @@ Seeding goes through the playlist API (intent 3 patterns, per-user
 """
 
 import asyncio
+import logging
 import time
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.db import set_user_rating
 from app.db.playlists import get_items, list_all_user_ids, list_playlists
 from app.ma.client import MAAPIError, MAError
+from app.main import _playlist_mirror_enabled, create_app
 from app.media_source import mirror as mirror_module
 from app.media_source.mirror import (
     MARKER_PREFIX,
@@ -574,3 +577,370 @@ async def test_request_sync_coalesces_to_one_extra_run(client, ma):
         body for _, body in mock.requests if body["command"] == "music/playlists/library_items"
     ]
     assert len(reads) == 2  # command-log side of the same observation
+
+
+# ============================================================================
+# Step 3 — triggers + option + startup/shutdown wiring (main.py half).
+# ============================================================================
+
+MIRROR_LOGGER = "app.main"
+_MIRROR_COMMANDS = {
+    "music/playlists/library_items",
+    "music/playlists/create_playlist",
+    "music/playlists/add_playlist_tracks",
+    "music/playlists/remove",
+    "music/playlists/playlist_tracks",
+    "tasks/get",
+}
+
+
+async def _wait_for(predicate: Any, what: str) -> None:
+    deadline = time.monotonic() + 5.0
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        await asyncio.sleep(0.01)
+
+
+def _mirror_app(tmp_path: Any, mock: MockMA) -> TestClient:
+    """A plain app (mirror option OFF -- no startup sync, app.state carries
+    None); the hooks tests *attach* a coordinator via _attach(), so seeding
+    and non-mirror mutations never pollute the log and the startup path
+    stays exclusively the option-matrix test's observable."""
+    app = create_app(db_path=tmp_path / "mirror.db", ma_client=mock.client())
+    test_client = TestClient(app)
+    test_client.__enter__()
+    return test_client
+
+
+def _attach(client: TestClient, mock: MockMA) -> MirrorCoordinator:
+    coord = MirrorCoordinator(client.app.state.db, mock.client())
+    client.app.state.ma_playlist_mirror = coord
+    return coord
+
+
+def _run_mutations(client: TestClient) -> list[tuple[int, Any]]:
+    """The full mutation sequence over all seven mutating actions (the
+    exact requests, copied from test_playlists_api shapes):
+    create, rename, add items, move, remove item, rules, delete."""
+    out: list[tuple[int, Any]] = []
+    created = client.post(
+        "/api/playlists",
+        json={"name": "M", "items": [_track("m1", "One"), _track("m2", "Two")]},
+        headers=ALICE,
+    )
+    out.append((created.status_code, created.json() if created.status_code < 300 else None))
+    pid = created.json()["id"]
+    track_id = created.json()["items"][0]["id"] if "items" in created.json() else None
+    out.append(
+        (
+            client.patch(f"/api/playlists/{pid}", json={"name": "M2"}, headers=ALICE).status_code,
+            None,
+        )
+    )
+    items = client.post(
+        f"/api/playlists/{pid}/items", json={"items": [_track("m3", "Three")]}, headers=ALICE
+    )
+    out.append((items.status_code, None))
+    if track_id is None:  # resolve a track id from the stored items
+        rows = client.get(f"/api/playlists/{pid}/items", headers=ALICE).json()
+        track_id = rows[0]["id"]
+    out.append(
+        (
+            client.patch(
+                f"/api/playlists/{pid}/items",
+                json={"track_id": track_id, "position": 1},
+                headers=ALICE,
+            ).status_code,
+            None,
+        )
+    )
+    out.append(
+        (client.delete(f"/api/playlists/{pid}/items/{track_id}", headers=ALICE).status_code, None)
+    )
+    smart = client.post(
+        "/api/playlists",
+        json={
+            "name": "S",
+            "is_smart": True,
+            "rules": {
+                "logic": "ALL",
+                "conditions": [{"field": "title", "op": "contains", "value": "o"}],
+            },
+        },
+        headers=ALICE,
+    )
+    out.append((smart.status_code, None))
+    sid = smart.json()["id"]
+    out.append(
+        (
+            client.patch(
+                f"/api/playlists/{sid}",
+                json={
+                    "rules": {
+                        "logic": "ALL",
+                        "conditions": [{"field": "artist", "op": "contains", "value": "One"}],
+                    }
+                },
+                headers=ALICE,
+            ).status_code,
+            None,
+        )
+    )
+    out.append((client.delete(f"/api/playlists/{sid}", headers=ALICE).status_code, None))
+    out.append((client.delete(f"/api/playlists/{pid}", headers=ALICE).status_code, None))
+    return out
+
+
+# --- criterion 6: each mutating action triggers a (coalesced) sync ----------
+
+
+async def test_each_mutation_triggers_a_sync(tmp_path) -> None:
+    """D5 trigger points: every one of the seven mutating actions, once the
+    coordinator is attached, lands >=1 music/playlists/library_items in the
+    MockMA log **after its own mark** (the sync ran in the background; the
+    route returned first)."""
+    mock = MockMA()
+    client = _mirror_app(tmp_path, mock)
+    try:
+        coord = _attach(client, mock)
+        assert isinstance(coord, MirrorCoordinator)
+
+        async def fire(label: str, mutate: Any) -> Any:
+            mark = len(mock.requests)
+            response = mutate()
+            assert response.status_code in (200, 201, 204), (label, response.text)
+            await _wait_for(
+                lambda: "music/playlists/library_items" in _command_names(mock, mark),
+                f"sync after {label}",
+            )
+            return response
+
+        created = await fire(
+            "create",
+            lambda: client.post(
+                "/api/playlists",
+                json={"name": "X1", "items": [_track("x1", "T1"), _track("x2", "T2")]},
+                headers=ALICE,
+            ),
+        )
+        pid = created.json()["id"]
+        rows = client.get(f"/api/playlists/{pid}/items", headers=ALICE).json()
+        first_track = rows[0]["id"]
+        await fire(
+            "rename",
+            lambda: client.patch(f"/api/playlists/{pid}", json={"name": "X1r"}, headers=ALICE),
+        )
+        await fire(
+            "add_items",
+            lambda: client.post(
+                f"/api/playlists/{pid}/items", json={"items": [_track("x3", "T3")]}, headers=ALICE
+            ),
+        )
+        await fire(
+            "move_item",
+            lambda: client.patch(
+                f"/api/playlists/{pid}/items",
+                json={"track_id": first_track, "position": 1},
+                headers=ALICE,
+            ),
+        )
+        await fire(
+            "remove_item",
+            lambda: client.delete(f"/api/playlists/{pid}/items/{first_track}", headers=ALICE),
+        )
+        rules = {"logic": "ALL", "conditions": [{"field": "title", "op": "contains", "value": "T"}]}
+        smart = await fire(
+            "create-smart",
+            lambda: client.post(
+                "/api/playlists",
+                json={"name": "XS", "is_smart": True, "rules": rules},
+                headers=ALICE,
+            ),
+        )
+        sid = smart.json()["id"]
+        await fire(
+            "update_rules",
+            lambda: client.patch(
+                f"/api/playlists/{sid}",
+                json={
+                    "rules": {
+                        "logic": "ANY",
+                        "conditions": [{"field": "title", "op": "contains", "value": "T"}],
+                    }
+                },
+                headers=ALICE,
+            ),
+        )
+        await fire("delete", lambda: client.delete(f"/api/playlists/{pid}", headers=ALICE))
+    finally:
+        client.__exit__(None, None, None)
+
+
+async def test_rapid_mutations_coalesce_to_one_extra_sync(tmp_path) -> None:
+    """D5 coalescing through the real hooks: two mutations fired while a
+    sync is in flight produce at most one re-run (started == 2 finishes 2,
+    library_items issued twice, not three times)."""
+    mock = MockMA()
+    client = _mirror_app(tmp_path, mock)
+    try:
+        coord = _attach(client, mock)
+        started: list[int] = []
+        finished: list[int] = []
+        holder = {"release": False}  # plain flag: the sync runs on the
+        # TestClient portal loop, the polling below on the test loop — an
+        # asyncio.Event would cross loops (its future would belong to the
+        # app loop while set() is called from this thread).
+        real_sync = coord.sync_once
+
+        async def counted():
+            started.append(1)
+            if len(started) == 1:
+                while not holder["release"]:
+                    await asyncio.sleep(0.01)
+            try:
+                return await real_sync()
+            finally:
+                finished.append(1)
+
+        coord.sync_once = counted  # type: ignore[method-assign]
+
+        client.post(
+            "/api/playlists", json={"name": "A", "items": [_track("a1", "A1")]}, headers=ALICE
+        )
+        while not started:
+            await asyncio.sleep(0.01)  # first sync in flight on the flag
+        client.post(
+            "/api/playlists", json={"name": "B", "items": [_track("b1", "B1")]}, headers=ALICE
+        )
+        client.post(
+            "/api/playlists", json={"name": "C", "items": [_track("c1", "C1")]}, headers=ALICE
+        )
+        holder["release"] = True
+        deadline = time.monotonic() + 5
+        while len(finished) < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert len(started) == 2 and len(finished) == 2
+        assert _command_names(mock).count("music/playlists/library_items") == 2
+    finally:
+        client.__exit__(None, None, None)
+
+
+# --- criterion 7: the option matrix (default off) ----------------------------
+
+
+async def test_option_off_default_full_sequence_zero_mirror_commands(tmp_path) -> None:
+    """Invariant 20 / criterion 7: with the option unset (conftest-scrubbed)
+    the coordinator is never constructed; the full mutation sequence plus
+    startup issues ZERO music/playlists/* and ZERO tasks/get commands in
+    MockMA's full-run log, and every route still answers its normal status
+    (byte-identical intent-2 behaviour: 201/200/204s)."""
+    mock = MockMA()
+    app = create_app(db_path=tmp_path / "off.db", ma_client=mock.client())
+    with TestClient(app) as client:
+        assert client.app.state.ma_playlist_mirror is None
+        codes = _run_mutations(client)
+        assert [code for code, _ in codes] == [201, 200, 200, 200, 204, 201, 200, 204, 204]
+    commands = {body["command"] for _, body in mock.requests}
+    assert not commands & _MIRROR_COMMANDS
+
+
+async def test_option_explicit_false_zero_commands_true_flows(tmp_path, monkeypatch) -> None:
+    """ "false" behaves exactly like unset; "true" flows (a startup sync
+    lands -- criterion 6's startup half, scheduled not awaited: TestClient
+    startup returns while the sync completes asynchronously; the structural
+    non-blocking claim is request_sync's task-spawn, main.py lifespan)."""
+    monkeypatch.setenv("SONDUIT_MA_PLAYLIST_MIRROR", "false")
+    mock_off = MockMA()
+    app_off = create_app(db_path=tmp_path / "false.db", ma_client=mock_off.client())
+    with TestClient(app_off) as client:
+        assert client.app.state.ma_playlist_mirror is None
+    assert not {b["command"] for _, b in mock_off.requests} & _MIRROR_COMMANDS
+
+    monkeypatch.setenv("SONDUIT_MA_PLAYLIST_MIRROR", "true")
+    mock_on = MockMA()
+    app_on = create_app(db_path=tmp_path / "true.db", ma_client=mock_on.client())
+    with TestClient(app_on):
+        pass  # startup scheduled the initial sync
+    await _wait_for(
+        lambda: "music/playlists/library_items" in [b["command"] for _, b in mock_on.requests],
+        "startup mirror sync",
+    )
+
+
+async def test_option_unparseable_defaults_off_with_named_warning(tmp_path, caplog) -> None:
+    """Invariant 20: anything unparseable falls back to the documented
+    default (off) with exactly one warning naming the value; no coordinator,
+    no mirror commands."""
+    caplog.set_level(logging.WARNING, logger=MIRROR_LOGGER)
+    import os
+
+    os.environ["SONDUIT_MA_PLAYLIST_MIRROR"] = "banana"
+    try:
+        mock = MockMA()
+        app = create_app(db_path=tmp_path / "banana.db", ma_client=mock.client())
+        with TestClient(app) as client:
+            assert client.app.state.ma_playlist_mirror is None
+    finally:
+        del os.environ["SONDUIT_MA_PLAYLIST_MIRROR"]
+    warnings = [r for r in caplog.records if r.name == MIRROR_LOGGER]
+    assert len(warnings) == 1
+    assert "banana" in warnings[0].getMessage()
+    assert not {b["command"] for _, b in mock.requests} & _MIRROR_COMMANDS
+
+
+def test_playlist_mirror_enabled_parses_like_the_sibling_option() -> None:
+    """Pure helper semantics (frozen contract option bullet): default off;
+    strip + case-insensitive; unparseable -> off; exactly one warning for
+    the unparseable value only."""
+    env = "SONDUIT_MA_PLAYLIST_MIRROR"
+    assert _playlist_mirror_enabled() is False  # scrubbed host env
+    assert _playlist_mirror_enabled({}) is False
+    assert _playlist_mirror_enabled({env: ""}) is False
+    assert _playlist_mirror_enabled({env: "true"}) is True
+    assert _playlist_mirror_enabled({env: "TRUE "}) is True
+    assert _playlist_mirror_enabled({env: "false"}) is False
+    assert _playlist_mirror_enabled({env: " false "}) is False
+    assert _playlist_mirror_enabled({env: "banana"}) is False
+
+
+# --- shutdown hygiene: coordinator.stop() ------------------------------------
+
+
+async def test_stop_cancels_in_flight_sync_and_coord_is_reusable(client, ma) -> None:
+    """Lifespan shutdown: an in-flight reconcile is cancelled and awaited
+    promptly (no task outlives the loop); afterwards request_sync still
+    works (a fresh sync runs -- the stateless read makes interruption
+    safe: nothing partial is trusted)."""
+    mock, ma_client = ma
+    _seed_mixed(client)
+    coord = MirrorCoordinator(client.app.state.db, ma_client)
+
+    started: list[int] = []
+    gate = asyncio.Event()
+    real_sync = coord.sync_once
+
+    async def counted():
+        started.append(1)
+        await gate.wait()  # never released until stop's cancel lands
+        return await real_sync()
+
+    coord.sync_once = counted  # type: ignore[method-assign]
+    coord.request_sync()
+    while not started:
+        await asyncio.sleep(0.01)
+
+    stop_deadline = time.monotonic() + 2.0
+    await coord.stop()
+    assert time.monotonic() < stop_deadline  # cancellation is prompt
+    assert coord._task is None
+
+    # Reusable after stop: a fresh request_sync completes normally.
+    gate.set()  # (the cancelled task never observes it; harmless)
+    coord.sync_once = real_sync  # type: ignore[method-assign]
+    coord.request_sync()
+    await _wait_for(
+        lambda: "music/playlists/create_playlist" in [b["command"] for _, b in mock.requests],
+        "post-stop sync",
+    )
+    await coord.stop()

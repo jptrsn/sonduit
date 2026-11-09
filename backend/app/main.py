@@ -33,6 +33,7 @@ from app.ha.listener import HAEventListener
 from app.ingress_guard import peer_allowed, resolve_allow_ip
 from app.ma.client import MAError, MusicAssistantClient
 from app.ma.config import MAConfig
+from app.media_source.mirror import MirrorCoordinator
 from app.providers import scope
 from app.subsonic.router import include_subsonic, register_subsonic_error_handlers
 from app.telemetry.pipeline import TelemetryPipeline
@@ -140,6 +141,30 @@ def _playback_events_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return True
 
 
+def _playlist_mirror_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """``SONDUIT_MA_PLAYLIST_MIRROR`` (ha-media-player-bridge unit 04, D5).
+
+    The intent's only MA-**write** surface ⇒ default **off** (invariant 20).
+    Same boolean-ish parse as ``SONDUIT_HA_PLAYBACK_EVENTS`` (strip,
+    case-insensitive) with the default flipped: unset/blank → off; "true" →
+    on; anything else → default off with one warning naming the unparseable
+    value. When off the coordinator is never constructed (zero
+    ``music/playlists/*`` / ``tasks/get`` commands anywhere).
+    """
+    if environ is None:
+        environ = os.environ
+    raw = environ.get("SONDUIT_MA_PLAYLIST_MIRROR", "")
+    value = raw.strip().lower()
+    if value == "true":
+        return True
+    if value not in ("", "false"):
+        logger.warning(
+            "SONDUIT_MA_PLAYLIST_MIRROR=%r is neither 'true' nor 'false'; using the default (off)",
+            raw,
+        )
+    return False
+
+
 def create_app(
     db_path: str | Path | None = None,
     ma_client: MusicAssistantClient | None = None,
@@ -171,6 +196,15 @@ def create_app(
     pipeline: TelemetryPipeline | None = None
     listener: HAEventListener | None = None
     bridge: HaBridge | None = None
+    mirror: MirrorCoordinator | None = None
+    if _playlist_mirror_enabled():
+        # D5 (unit 04): the intent's only MA-write surface is built only
+        # when the option is on (invariant 20) — off ⇒ no coordinator and
+        # zero music/playlists/* / tasks/get commands anywhere. Independent
+        # of the HA listener: playlist mutations mirror to MA even in a
+        # tokenless boot (the mirror is the MA side of the feature; the
+        # media-browser surfacing is MA's own, fact 13).
+        mirror = MirrorCoordinator(database, ma)
     if ha.enabled:
         # Playback events (unit-03 D4): the sink is built only when the
         # option is on and a listener exists (this branch always builds
@@ -231,7 +265,7 @@ def create_app(
             command_callback=lambda event: bridge.handle_command(event),
             command_event_type=COMMAND_EVENT,
         )
-        bridge = HaBridge(database, ma, listener)
+        bridge = HaBridge(database, ma, listener, mirror)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -255,10 +289,21 @@ def create_app(
             await pipeline.start()
         if listener is not None:
             await listener.start()
+        if mirror is not None:
+            # D5 startup trigger: scheduled, never awaited — app start does
+            # not block on MA (a down MA logs its failure inside the sync;
+            # the stateless read means any later sync converges).
+            mirror.request_sync()
         try:
             yield
         finally:
-            # Drain scheduled command-result fires first (they go over the
+            # Stop the mirror first: its commands ride the MA client only
+            # (no listener/worker interaction), and cancelling it before
+            # everything else means an in-flight reconcile can never race
+            # the DB close (its next run converges statelessly).
+            if mirror is not None:
+                await mirror.stop()
+            # Drain scheduled command-result fires next (they go over the
             # listener), then listener (no new events), then the worker;
             # all before the DB closes, since the worker writes to it.
             if bridge is not None:
@@ -276,6 +321,7 @@ def create_app(
     application.state.telemetry = pipeline
     application.state.ha_listener = listener
     application.state.ha_bridge = bridge
+    application.state.ma_playlist_mirror = mirror
     register_ma_error_handlers(application)
     register_playback_error_handlers(application)
     register_playlist_error_handlers(application)

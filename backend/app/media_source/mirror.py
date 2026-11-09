@@ -22,6 +22,7 @@ consts — this module owns the loop, the client owns the single commands.
 """
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -115,6 +116,22 @@ class MirrorCoordinator:
             self._pending = True
             return
         self._task = asyncio.create_task(self._run())
+
+    async def stop(self) -> None:
+        """Cancel + await an in-flight sync at app shutdown (lifespan).
+
+        The reconcile is fully stateless (the "untouched" decision is a
+        MA-side ``playlist_tracks`` read, not process memory), so an
+        interrupted sync leaves no trusted partial state: the next boot's
+        sync converges. Cancellation is awaited so no task outlives the
+        loop that owns it.
+        """
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._task = None
 
     async def _run(self) -> None:
         try:
