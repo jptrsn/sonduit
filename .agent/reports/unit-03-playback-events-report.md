@@ -223,3 +223,57 @@ GATES
 
 UNKNOWN — behaviour you could not explain
   - none
+
+---
+
+STATUS: BUILD COMPLETE (Steps 1–2 landed; gates green; awaiting review)
+
+GO/NO-GO CHECK — every unit-03 Completion Criterion → the OBSERVED entry:
+  - Criterion 1 (seeded play ⇒ exactly one sonduit_playback, kind play,
+    identity + title/artist/album byte-equal to the row): S2 e2E
+    (send_state_changed ⇒ MockHA fired_events, frame vs queried tracks row)
+    + S1 sink-call contract tests; counter parity via /api/telemetry.
+  - Criterion 2 (skip ⇒ kind skip, ticks add nothing): S2 e2E skip kinds
+    [play, skip, play] + S1 tick-observation (zero extra sink calls).
+  - Criterion 3 (title-less drop / skip-without-row fire nothing): S1
+    dedicated tests (zero sink calls, D5 drop/error logs + errors counter
+    preserved).
+  - Criterion 4 (sink raise / timeout ⇒ one log each, counters+rows
+    byte-identical to control, worker keeps ingesting): S1 raising-sink +
+    monkeypatched-timeout hanging-sink tests (projected-row equality +
+    counter equality).
+  - Criterion 5 (option matrix + no-listener): S2 wiring matrix ("false"
+    zero frames + sink None + counter block identical; "true"/unset flow;
+    "banana" flow + one WARNING naming the value; tokenless ⇒ no
+    pipeline/listener/frames) + helper unit table.
+  - Criterion 6 (sink=None ⇒ intent-3 byte-identical): test_pipeline.py
+    green UNMODIFIED + S1's never-called-recorder equivalence test.
+  - Gates: backend trio below; no frontend/ paths.
+
+NOT VERIFIED — and why
+  - Live event arrival in a real HA automation (criterion 8) —
+    mock-verified via MockHAServer fired_events only; U5's manual (human)
+    smoke checklist covers the real HA side (tests-only device policy).
+  - Production HACommandError path when HA wedges mid-fire (worker-safety
+    is structural: pipeline bounded wait_for + swallow, S1-pinned with a
+    hanging sink; the real HAConnectionError/timeout flavour beyond the
+    monkeypatched hang is not observable here).
+
+UNKNOWN — none
+
+GATES (orchestrator's own final verbatim runs)
+  uv run pytest -q:              `1156 passed, 3 skipped, 1 warning in 112.53s`
+  uv run ruff check .:           `All checks passed!`
+  uv run ruff format --check .:  `106 files already formatted`
+  Commits: 0c2728d (S1), d710c8e (S2); pushed. frontend quartet N/A.
+
+DEVIATIONS (unit-level, consolidated)
+  - _apply_play/_apply_skip gained a positional entity_id (private methods;
+    entity_id is in scope in _dispatch; frozen public sink signature
+    unaffected).
+  - Sink exception propagation: the sink itself logs nothing; HACommandError
+    from listener.call propagates into the pipeline's S1 swallow (single
+    log site, the pipeline's).
+  - Test-side (S1 report): row-projection comparison instead of raw
+    byte-equality (now_utc stamps differ across runs); fresh db.query
+    instead of a second sqlite handle; settle via the sink's own log line.
