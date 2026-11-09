@@ -170,7 +170,18 @@ def _playback_frames(server: MockHAServer) -> list[dict]:
 
 # ------------------------------------------------------------------ zero write
 
-_TABLES = ("tracks", "playlist_items", "user_ratings", "playlists")
+_TABLES = (
+    "tracks",
+    "playlist_items",
+    "user_ratings",
+    "playlists",
+    # review r1 Nit 1: harden the byte-compare across the whole
+    # reachable schema, not just the tables the command could touch.
+    "provider_config",
+    "subsonic_credentials",
+    "user_provider_priority",
+    "schema_version",
+)
 
 
 def _dump(db_path) -> dict:
@@ -417,7 +428,16 @@ async def test_full_bridge_journey(tmp_path, monkeypatch) -> None:
             )
             await _quiesce(mirror)
             expected = await _expected(app.state.db)
-            assert len(expected) == 3  # Home, Workout, Song Picks (smart included)
+            # Literal set pin (review r1, Minor 1): len==3 alone survives a
+            # silently-dropped user via the same list_all_user_ids the
+            # reconciler reads; these are the seeded names/ids (fresh DB,
+            # seed order), computed through marker_for so the U+00B7
+            # separator is the frozen one by construction.
+            assert set(expected) == {
+                marker_for("Home", 1),
+                marker_for("Workout", 2),
+                marker_for("Song Picks", 3),
+            }
             assert sorted(
                 args["name"] for args in _command_args(mock, "music/playlists/create_playlist")
             ) == sorted(expected)
