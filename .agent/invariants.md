@@ -39,6 +39,8 @@ surface it, do not silently pick a side.
 | 27 | U4 frontend contracts: VirtualTable row/window rules, `onApproachBottom` once-per-`rows.length`, the `#/providers/:id?path=` stack + computed-`..` breadcrumb, tree top = path-less browse (backend defaults `{id}://`), e2e `workers: 1` | architecture |
 | 28 | U5 frontend seams: the two `sonduit:*` CustomEvents are the only sanctioned cross-component refresh, stars = `rating/20` ⇄ `round(stars*20)`, Library pages of 200, stable e2e seeds | architecture |
 | 29 | U6 rule editor: smart rows keep both D6 context-menu actions (no kind-gating prop), dialog is the third event publisher, all editor controls render from the live catalog, smart rules span the whole table (e2e zeroes foreign ratings) | architecture |
+| 30 | The playlist mirror compares membership with a STATELESS `playlist_tracks` read — memoizing pushed URIs is forbidden (cold-boot write storm); mirror stays the intent's only MA-write surface, default off, hooks via `request_mirror_sync` on both playlist surfaces | architecture |
+| 31 | A command result fire is SCHEDULED as a strong-ref task — awaiting `listener.call` inline from `handle_command` self-deadlocks the listener's sole reader; exactly one result frame per command path | architecture |
 
 ## Data layer
 
@@ -436,3 +438,40 @@ against the live endpoint and fails on drift. Whole-table rules + the
 shared workers:1 DB otherwise let specs pollute each other's memberships
 (observed: library.spec's probe at rating 70 would leak into "Top
 Rated").
+
+
+**30. The mirror is stateful-free (intent 7, unit 04):** `MirrorCoordinator`
+decides "unchanged" only from the stateless MA read
+`music/playlists/playlist_tracks` — never from process memory. Memoizing
+the pushed URI list (the original build design) is forbidden:
+`library_items` carries no URIs, and a memoized cache leaves a cold
+process blind, making every startup a delete-and-recreate of every
+mirrored playlist — the write storm criterion 2 exists to prevent
+(reviewer-endorsed contract call, unit-04 report Step-2 addendum). The
+mirror remains the intent's ONLY MA-write surface: option-gated default
+off (invariant 20), and every mutation trigger rides
+`app.media_source.request_mirror_sync` — the six `/api/playlists` hook
+lines (seven actions) AND the three subsonic playlist mutators (review
+r1 Minor 1); a future mutating playlist path that skips the glue silently
+stales MA until the next trigger.
+WHY: the write-storm regression is invisible to a warm-test process and
+would ship through every gate; the subsonic bypass shipped once already
+as a review finding. `test_cold_process_reconcile_writes_nothing` +
+`test_second_sync_issues_only_reads` are the tripwires (both confirmed
+load-bearing by mutation).
+
+**31. Exactly one command result, fired as a task (intent 7, unit 02):**
+`HaBridge.handle_command` must never `await listener.call(...)` inline —
+the command arrives on the `HAEventListener`'s sole reader task, and
+awaiting a response round-trip from inside it deadlocks the connection
+(reviewer-confirmed; the unit-02 build discovered it live). The result
+fire is scheduled (`asyncio.Task`, strong reference kept on the bridge,
+drained by `HaBridge.drain()` before the listener stops). Exactly one
+`sonduit_command_result` frame per command path — success, every error,
+and even the malformed-event paths (the U2 `_settle` pattern pins the
+no-second-frame property).
+WHY: the deadlock is a hang, not a crash — it would surface only as the
+HA connection freezing under a command while every test that injects via
+direct `handle_command` (bypassing the reader) stays green. The
+single-frame contract is what HA automations key `request_id` listeners
+on; a double-fire silently duplicates automation actions.
