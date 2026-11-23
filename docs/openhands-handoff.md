@@ -4,10 +4,22 @@ Written 2026-11-22. This document tells the first OpenHands session what it
 must verify and configure on its side to run sonduit's builds through the
 Software Factory, and records what changed in the repo during the transition.
 
+> **Superseded on mechanics — 2026-11-23.** `docs/openhands-factory.md` is now
+> authoritative for how the factory runs. The onboarding checklist below asked
+> for a deployment shape this Agent Canvas does not provide (per-role agent
+> profiles, three least-privilege tokens, a docs-mcp-only reviewer profile,
+> per-repository stations), and its "Onboarding" section was executed against
+> the real platform rather than the docs. Read this file for what the repo
+> changed during the transition and for the human-duties list; read
+> `docs/openhands-factory.md` for what actually runs — its
+> "Deviations from the handoff checklist" table reconciles the two line by
+> line. Kept as provenance, like `.agent/overnight-pipeline.md`.
+
 Ground truth for the factory mechanics: the OpenHands Software Factory docs
 (`docs.openhands.dev/openhands/usage/use-cases/software-factory`) — four
 automations (triage, developer, reviewer, watchdog), three scoped
-fine-grained tokens, label-driven handoffs, deterministic merge.
+fine-grained tokens, label-driven handoffs, deterministic merge — **as
+actually deployed**, which is `docs/openhands-factory.md`.
 
 ## What changed in this repo (the transition commit)
 

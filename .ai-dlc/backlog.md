@@ -10,7 +10,11 @@ built from GitHub issues emitted from elaborated unit specs
 (one `ready-for-dev` at a time), developed by `sonduit-issue-to-pr`, reviewed
 by `sonduit-reviewer` with `sonduit-phase-report` evidence discipline
 (`.agents/skills/`), and merged by the delivery watchdog. See
-`docs/openhands-handoff.md`. **Elaboration is unchanged**: attended,
+`docs/openhands-factory.md` (authoritative for mechanics; `docs/openhands-
+handoff.md` is transition provenance). Construction is **gitflow**: units
+branch `factory/issue-<n>` off `develop`, PR to `develop`, squash-merge on
+green CI + an approving review; `main` receives only gated `release/v*` and
+`hotfix/*` merges and has no push-triggered CI. **Elaboration is unchanged**: attended,
 human-led, primary-source verified, forks human-approved before issues are
 emitted. The "Resume playbook" below describes the **retired** AI-DLC
 overnight pipeline — history and provenance, not the live flow.

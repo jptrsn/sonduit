@@ -13,11 +13,19 @@ tests, gates, phase report, PR. The issue is a pointer into the AI-DLC spec
 chain — the spec files are authoritative, the issue body is a projection of
 them.
 
+Mechanics (branch shape, base branch, labels, statuses, who merges) are
+settled in `docs/openhands-factory.md`; this skill is the build discipline on
+top of them. If the issue body contradicts that file, apply `needs-human` —
+do not pick a side.
+
 ## Read before writing anything (in this order)
 
 1. `AGENTS.md` at the repo root (routes you to the project documents).
 2. The issue body: `Intent spec:` and `Unit spec:` paths, Frozen contract,
-   Scope, Build steps, Acceptance criteria, Gates block, `Depends-on`.
+   Scope, Build steps, Acceptance criteria, Gates block, and the
+   `Depends on: #N` line. If a dependency is named and that issue is not
+   CLOSED as *completed*, you are building on an interface that does not
+   exist yet: stop, comment, `needs-human`.
 3. The intent spec `.ai-dlc/<intent>/intent.md` — **all D-decisions and the
    "Verified external facts" citations**. External behaviour (Music Assistant
    / Home Assistant / Subsonic API) is grounded there, not in fixtures or
@@ -90,24 +98,44 @@ modify.
 
 ## Deliverables
 
-1. Code + tests, committed to your `factory/issue/*` branch (commit+push on
-   that branch is pre-authorized by this flow; nowhere else). Commit
-   messages explain *why*, per AGENTS.md.
+1. Code + tests, committed and pushed to your `factory/issue-<n>` branch, PR
+   base `develop` (commit+push on that branch is pre-authorized by this flow;
+   nowhere else). Commit messages explain *why*, per AGENTS.md.
 2. A phase report `.agent/reports/unit-NN-<slug>-report.md` — load and
    follow the `sonduit-phase-report` skill. Commit it on the branch.
 3. The PR: title `Phase U<N>: <subject>`, body with `Closes #<issue>`, a
    2–3 line summary, the one-line behaviour-verification claim (what the
-   suite observed), and the report path. After opening the PR, add the
+   suite observed), and the report path. Open it **ready for review, not
+   draft** — a draft with no label and no review request is invisible to the
+   reviewer's scheduled scan and can never merge. After opening it, add the
    `openhands-review` label to the **PR** — that hands you to the reviewer
    automation.
-4. `.agent/invariants.md`: append only what the unit genuinely established
-   (a future session must-not-undo rule), with a WHY — and say so in the PR
-   body so the reviewer sees the addition.
+   ```
+   gh pr edit <n> --repo jptrsn/sonduit --add-label openhands-review
+   ```
+4. `.agent/invariants.md`: append only what the unit genuinely established (a
+   future session must-not-undo rule), with a WHY — and say so in the PR body
+   so the reviewer sees the addition.
+
+## Label rules (the queue depends on these being exactly right)
+
+- Add `openhands-review` to your own PR. Nothing else does — the developer
+  automation's prompt adds no labels, and if you skip it the PR is never
+  reviewed.
+- Never remove `ready-for-dev` from the issue, and never add it to one. It is
+  the triage gate's label; the station that owns it is the only writer, and it
+  does not revoke it. Closing the issue is what retires a unit from the queue.
+- Never close the issue yourself. `Closes #<n>` closes it when the watchdog
+  merges; a self-closed issue with an open PR re-opens the same unit on the
+  next scan.
+- `needs-human` is available to you and is terminal until a human clears it.
+  It is a success condition, not a failure — see Escalation.
 
 ## Never
 
-- Commit or push anything except your factory branch (no `main` writes; the
-  watchdog merges).
+- Commit or push anything except your `factory/issue-<n>` branch — no writes
+  to `main`, `develop`, `release/*` or `hotfix/*` (the watchdog merges into
+  `develop`; `main` is a human release action).
 - Edit `.ai-dlc/` files (unit `status:` sync is the human's post-merge step)
   or write ledgers (the ledger convention is retired).
 - Run docker, or anything that blocks on input (no interactive commands).

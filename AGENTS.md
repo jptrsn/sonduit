@@ -26,10 +26,11 @@ lands. Mobile clients are separate, non-interdependent projects.
 | `.agent/invariants.md` | **Always, before writing code** | Numbered invariants, each with a WHY. A change that conflicts with an invariant is a fact-check against its WHY, not a style opinion. |
 | `.agent/blockers.md` | **Always** | Open defects deliberately left unfixed. Do not re-report them as new; do not silently fix one — say so in your report. |
 | `.ai-dlc/backlog.md` | Scoping work | Intent sequencing (v1 sequence + parked items). |
+| `docs/openhands-handoff.md` | Auditing the transition only | Superseded by `docs/openhands-factory.md` where they differ; kept as provenance for what the repo changed. |
 | `.ai-dlc/<intent>/intent.md` + `unit-NN-*.md` | Building an intent | The active intent's spec and each unit's completion criteria. |
 | `.agent/verification-protocol.md` | Verifying or reporting | What counts as evidence, and the required report format. |
 | `.agents/skills/` | Building via the Software Factory (issue → PR → review) | The four role skills: triage gate, issue-to-PR (developer), phase report, reviewer. |
-| `docs/openhands-handoff.md` | Setting up or auditing the Software Factory run | What the OpenHands session does on its side: automations, labels, profiles, first-run checks. |
+| `docs/openhands-factory.md` | Building via the factory, or auditing it | **The mechanics**: branch model, label state machine, the five stations and their settings, the two commit statuses, human duties. |
 | `.agent/overnight-pipeline.md` | **Never to execute — retired 2026-11-22** | Superseded by the OpenHands Software Factory. Kept as provenance for the process adaptations behind the invariants. |
 | `.agent/reports/` | Rarely | Historical evidence of what was verified. **Not guidance** — anything still binding was promoted into `invariants.md`. |
 
@@ -43,11 +44,12 @@ lands. Mobile clients are separate, non-interdependent projects.
 working tree and report what you changed.
 
 The one standing exception: the commit+push steps named in the Software
-Factory flow (`docs/openhands-handoff.md` — a developer agent commits and
-pushes its own `factory/issue/*` branch) are the explicit authorization
-required by this rule for unattended builds. They do not authorize commits
-anywhere else. The retired `.agent/overnight-pipeline.md` authorized only
-its own run and no longer executes.
+Factory flow (`docs/openhands-factory.md` — a developer agent commits and
+pushes its own `factory/issue-<n>` branch, base `develop`) are the explicit
+authorization required by this rule for unattended builds. They authorize that
+branch and nothing else — never `main`, `develop`, `release/*` or `hotfix/*`.
+The retired `.agent/overnight-pipeline.md` authorized only its own run and no
+longer executes.
 
 ## Building via the Software Factory (since 2026-11-22)
 
@@ -60,16 +62,23 @@ human-led; the factory executes what elaboration produced.
 - **Role skills** (`.agents/skills/`): `sonduit-triage-gate` (labels the
   queue), `sonduit-issue-to-pr` (developer), `sonduit-phase-report`
   (evidence), `sonduit-reviewer` (independent review + verdict).
+- **Branch model is gitflow**: `main` is release-only and never an agent
+  write; `develop` is the factory's base branch; units land on `develop` by
+  squash merge. `release/v*` and `hotfix/*` are human branches that merge to
+  both `main` and back into `develop`.
 - **Label state machine**: `sonduit-unit` (script) → `ready-for-dev`
-  (triage, gated) → `openhands-review` on the PR (developer) → review +
-  acceptance statuses (reviewer) → merge (watchdog). `needs-human` from
+  (triage, gated) → `openhands-review` on the PR (developer; the reviewer
+  automation deletes it on publish — a human re-adds it to trigger round 2) →
+  review + acceptance statuses → squash merge (watchdog). `needs-human` from
   anyone is terminal until a human clears it.
 - **Serialization is an invariant, not a preference**: at most one unit is
   in flight (triage enforces the single-`ready-for-dev` rule; units build on
   the merged interfaces of their predecessors). Do not parallelize.
 - **Human duties**: emit issues from elaborated specs, approve forks before
-  emitting, sync unit `status: pending → completed` + the backlog after the
-  watchdog merges, and own `invariants.md` / `blockers.md` / spec changes.
+  emitting, close the merged issue as *completed*, sync unit
+  `status: pending → completed` + the backlog, re-add `openhands-review` to
+  re-trigger a review, and own `invariants.md` / `blockers.md` / spec changes.
+  Full list in `docs/openhands-factory.md`.
 
 
 ## How to work here

@@ -1,9 +1,27 @@
 name: CI
 
+# GitFlow gate placement. The required-check strings branch protection names
+# are `<workflow> / <job>` -- "CI / gates", "CI / frontend", "CI / e2e" -- so
+# renaming a job silently un-gates the branch.
+#
+#   develop     — every integration (push + PR) keeps develop green; the
+#                 factory's base branch, so its PRs are gated by the pull_request
+#                 trigger and the branch itself by the required checks.
+#   release/v*  — the release candidate line: same gates on push (RC build) and
+#                 on the release PR into main; failure there blocks the release.
+#   hotfix/*    — hotfixes are release candidates too (they merge to main).
+#   main        — NO push trigger: it receives only already-gated
+#                 release/hotfix merges, so a docs-only commit cannot turn main
+#                 red with nothing to gate (motivating incident in
+#                 owntone_remote, 2026-11-17). Tag runs are a release-quality
+#                 signal only; they gate nothing on main.
+
 on:
   pull_request:
+    branches: [develop, main]
   push:
-    branches: [main]
+    branches: [develop, 'release/v*', 'hotfix/*']
+    tags: ['v*']
 
 jobs:
   gates:
