@@ -67,17 +67,19 @@ human-led; the factory executes what elaboration produced.
   squash merge. `release/v*` and `hotfix/*` are human branches that merge to
   both `main` and back into `develop`.
 - **Label state machine**: `sonduit-unit` (script) → `ready-for-dev`
-  (triage, gated) → `openhands-review` on the PR (developer; the reviewer
-  automation deletes it on publish — a human re-adds it to trigger round 2) →
-  review + acceptance statuses → squash merge (watchdog). `needs-human` from
-  anyone is terminal until a human clears it.
+  (triage, gated) → `openhands-review` on the PR (developer) → review +
+  acceptance statuses → squash merge (watchdog). The reviewer deletes
+  `openhands-review` on publish; a `failure` on `software-factory/review` makes
+  the developer revise and **re-apply it**, so the loop closes itself.
+  `needs-human` from anyone is terminal until a human clears it.
 - **Serialization is an invariant, not a preference**: at most one unit is
   in flight (triage enforces the single-`ready-for-dev` rule; units build on
   the merged interfaces of their predecessors). Do not parallelize.
 - **Human duties**: emit issues from elaborated specs, approve forks before
   emitting, close the merged issue as *completed*, sync unit
-  `status: pending → completed` + the backlog, re-add `openhands-review` to
-  re-trigger a review, and own `invariants.md` / `blockers.md` / spec changes.
+  `status: pending → completed` + the backlog, re-add `openhands-review` only
+  when a review was skipped on red CI, and own `invariants.md` / `blockers.md`
+  / spec changes.
   Full list in `docs/openhands-factory.md`.
 
 

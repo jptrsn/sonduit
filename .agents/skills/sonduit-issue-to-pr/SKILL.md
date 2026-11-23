@@ -119,9 +119,8 @@ modify.
 
 ## Label rules (the queue depends on these being exactly right)
 
-- Add `openhands-review` to your own PR. Nothing else does — the developer
-  automation's prompt adds no labels, and if you skip it the PR is never
-  reviewed.
+- Add `openhands-review` to your own PR. The station's prompt asks you to, but
+  the label is the reviewer's only trigger: skip it and the PR is never read.
 - Never remove `ready-for-dev` from the issue, and never add it to one. It is
   the triage gate's label; the station that owns it is the only writer, and it
   does not revoke it. Closing the issue is what retires a unit from the queue.
