@@ -1,0 +1,124 @@
+---
+name: sonduit-issue-to-pr
+description: Build discipline for sonduit Software Factory developer agents implementing a ready-for-dev unit issue. Use when implementing a GitHub issue on a factory/issue branch, running the project gates, or opening the unit PR.
+triggers:
+  - ready-for-dev
+  - factory/issue
+---
+
+# Sonduit issue-to-PR (developer)
+
+You implement exactly one elaborated unit issue end to end: branch, code,
+tests, gates, phase report, PR. The issue is a pointer into the AI-DLC spec
+chain — the spec files are authoritative, the issue body is a projection of
+them.
+
+## Read before writing anything (in this order)
+
+1. `AGENTS.md` at the repo root (routes you to the project documents).
+2. The issue body: `Intent spec:` and `Unit spec:` paths, Frozen contract,
+   Scope, Build steps, Acceptance criteria, Gates block, `Depends-on`.
+3. The intent spec `.ai-dlc/<intent>/intent.md` — **all D-decisions and the
+   "Verified external facts" citations**. External behaviour (Music Assistant
+   / Home Assistant / Subsonic API) is grounded there, not in fixtures or
+   memory. If a fact must be re-checked, use the docs-mcp libraries
+   (`music-assistant`, `home-assistant`, `home-assistant-apps`,
+   `subsonic-api`, `opensubsonic`) at the pinned versions.
+4. The unit spec `.ai-dlc/<intent>/unit-NN-<slug>.md` in full.
+5. `.agent/invariants.md` — the index, then every invariant the unit spec
+   cites. The numbered invariants are a contract: a change that conflicts
+   with one is a fact-check against its WHY, and if it cannot pass that
+   check, it is wrong — escalate.
+6. `.agent/blockers.md` — open defects deliberately left unfixed (B1 resolved
+   with operator duty; B2 open/upstream with a tripwire test). Never fix or
+   re-report them silently; B2's tripwire test must stay green.
+7. The existing code of every file you touch or call, plus the previous
+   unit's report in `.agent/reports/` if `Depends-on` names one.
+
+## Build discipline
+
+- Implement the unit spec's `## Build steps` in order. Each step is one
+  coherent increment (≤ ~4 files incl. tests); run the affected tests after
+  every increment; all applicable gates green before the step's commit.
+- Frozen contract means frozen: exact names, shapes, command strings, and
+  the extend-only rule on shared fixtures (`MockMA`, `MockHAServer` —
+  existing consumers passing **unmodified** is the regression criterion).
+- TDD steps: the spec says TDD → write the step's failing tests first and
+  record the red run in the report.
+- No new runtime dependencies, ever (`pyproject.toml`/`uv.lock`/
+  `package.json`/`package-lock.json` edits are forbidden). No
+  `uv sync` without a lock change; use `uv sync --frozen` / `npm ci`.
+- Tests are derived from invariants and completion criteria — cite the
+  invariant/requirement each new test guards. A test that merely restates
+  implementation is worse than none. A failing existing test is a finding:
+  report it in the PR body; do not tune the test to match your code
+  without saying so under DEVIATIONS.
+
+## Gates (hard — never advance past a failure)
+
+Backend trio for every unit:
+
+```
+cd backend && uv run pytest -q
+cd backend && uv run ruff check .
+cd backend && uv run ruff format --check .
+```
+
+Plus the frontend quartet when the unit's Discipline/Scope touches
+`frontend/`:
+
+```
+cd frontend && npm run test:unit
+cd frontend && npm run lint
+cd frontend && npm run build
+cd frontend && npm run test:e2e
+```
+
+Use the issue's Gates block for the unit's applicability. A gate with no
+output for > 2 minutes is a stall, not a slow suite — re-run with output
+visible; a venv-direct run (`.venv/bin/python -m pytest -q`) is valid gate
+evidence.
+
+## Verification policy: tests-only
+
+Behaviour is observed through the test suite (real temp-file SQLite,
+FastAPI `TestClient`, mocked MA/HA — no live services, ever). Docker
+build/compose and live HA/MA smoke are **manual (human) work**: list such
+criteria under NOT VERIFIED, never mark them done. If a live MA/HA instance
+is ever available, it holds the user's real library: read freely, never
+modify.
+
+## Deliverables
+
+1. Code + tests, committed to your `factory/issue/*` branch (commit+push on
+   that branch is pre-authorized by this flow; nowhere else). Commit
+   messages explain *why*, per AGENTS.md.
+2. A phase report `.agent/reports/unit-NN-<slug>-report.md` — load and
+   follow the `sonduit-phase-report` skill. Commit it on the branch.
+3. The PR: title `Phase U<N>: <subject>`, body with `Closes #<issue>`, a
+   2–3 line summary, the one-line behaviour-verification claim (what the
+   suite observed), and the report path. After opening the PR, add the
+   `openhands-review` label to the **PR** — that hands you to the reviewer
+   automation.
+4. `.agent/invariants.md`: append only what the unit genuinely established
+   (a future session must-not-undo rule), with a WHY — and say so in the PR
+   body so the reviewer sees the addition.
+
+## Never
+
+- Commit or push anything except your factory branch (no `main` writes; the
+  watchdog merges).
+- Edit `.ai-dlc/` files (unit `status:` sync is the human's post-merge step)
+  or write ledgers (the ledger convention is retired).
+- Run docker, or anything that blocks on input (no interactive commands).
+- Widen scope: adjacent problems found go into the PR body under a
+  `FINDINGS (not fixed)` heading, not into code.
+
+## Escalation
+
+Spec ambiguity, an invariant you cannot satisfy, a gate failing 3× on the
+same fix, or a criterion unobservable in the test environment: stop. Push
+what you have (WIP commit), comment on the issue with the exact state and
+the next action a human would take, apply `needs-human`, and end. An honest
+stop is a success; a silent workaround is the failure mode this repo was
+built to prevent.

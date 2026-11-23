@@ -2,7 +2,20 @@
 
 Sequencing for the v1 core, then post-v1 features. Mirrors §7 of `project_specification.md`.
 
-## Next up (updated 2026-11-10, intent 7 `ha-media-player-bridge` **CONSTRUCTION COMPLETE** — U1–U5 all merged as PRs #30–#34 (`1dc949b`, `baabef7`, `1aab9bb`, `c9e760f`, `794b8c1`); human smoke checklist `docs/ha-bridge.md` pending; ledger `.agent/reports/overnight-ledger-ha-media-player-bridge.md`; intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28)
+## Process (updated 2026-11-22)
+
+Construction now runs through the **OpenHands Software Factory**: units are
+built from GitHub issues emitted from elaborated unit specs
+(`scripts/emit_unit_issues.py`), serialized by the `sonduit-triage-gate` skill
+(one `ready-for-dev` at a time), developed by `sonduit-issue-to-pr`, reviewed
+by `sonduit-reviewer` with `sonduit-phase-report` evidence discipline
+(`.agents/skills/`), and merged by the delivery watchdog. See
+`docs/openhands-handoff.md`. **Elaboration is unchanged**: attended,
+human-led, primary-source verified, forks human-approved before issues are
+emitted. The "Resume playbook" below describes the **retired** AI-DLC
+overnight pipeline — history and provenance, not the live flow.
+
+## Next up (updated 2026-11-10, intent 7 `ha-media-player-bridge` **CONSTRUCTION COMPLETE** — U1–U5 all merged as PRs #30–#34 (`1dc949b`, `baabef7`, `1aab9bb`, `c9e760f`, `794b8c1`); human smoke checklist `docs/ha-bridge.md` pending; ledger `.agent/reports/overnight-ledger-ha-media-player-bridge.md`; intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28. Scrobble ingestion: elaborated 2026-11-10, mechanism validated, then **PARKED POST-MVP by human decision** (polling-only, no push — see Parked list). Next intent is the human's sequencing call — candidates: `local-file-sync`, `multi-user-ui-stats`)
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -225,6 +238,37 @@ omit-when-NULL — both closed by mutation-verified fixes); the intent's
 open tail is purely human: the `docs/ha-bridge.md` smoke checklist on
 real HAOS (facts 5/10/13 live confirmation).**
 
+Intent `scrobble-ingestion` (the un-parking attempt for "External scrobble
+ingestion (inbound-only)") was **elaborated 2026-11-10** (attended
+session; report `.agent/reports/scrobble-ingestion-elaboration-report.md`)
+and the outcome was **PARKED POST-MVP by the human (2026-11-10): Last.fm
+has no webhook API, so ingestion is polling-only — not worth shipping in
+MVP.** It was never sequenced as an intent number; no construction, no
+forks answered, and the spec's FR-2.4 PARKED marker and invariant 13
+stand untouched (the feature stayed parked — correctly). The elaboration's
+**validation result stands: GO on feasibility** (the stop-branch was
+evaluated, not skipped): documented `user.getRecentTracks` polling is the
+only sanctioned inbound route — the complete last.fm method index contains
+**no webhook/push mechanism** (fact 2), the method needs **no
+authentication** beyond an api key (fact 1), and the ToS permits
+non-commercial use under a **100 MB total storage cap** (facts 9–11). The
+spec + unit chain is **retained as the post-MVP un-parking head start**:
+`.ai-dlc/scrobble-ingestion/` (`intent.md` D1–D12 + "Verified external
+facts" 1–12 from last.fm's own pages + live keyless probes; four
+strict-serial backend-only specs U1 tdd client → U2 tdd repositories/
+matching → U3 ingest cycle → U4 poller/options/docs/journey; all
+`status: parked`; docs-mcp `lastfm-api` indexed). Key design positions
+validated there, to keep when un-parking: GET-only no-outbound pin,
+update-only ingest (zero INSERTs into `tracks` — invariant 2), guarded
+"only when newer" UPDATE (FR-2.4 verbatim, invariant 16 stamp shape),
+sha256-hashes-only storage (ToS 4.3.4), default-off credential-gated
+poller, zero new dependencies. **F1/D1 (credential scope — api key only,
+session-key/password rejected) and F2/D3 (sibling multi-match — all
+provider copies) were never answered — they are the first questions at
+un-parking, together with a re-verification of the facts (external APIs
+drift; re-validate per AGENTS.md's primary-sources rule at that time).**
+Do not re-litigate the rejected alternatives without new evidence.
+
 **Resume playbook (fresh session, "continue the pipeline" — the flow the
 user authorized 2026-10-30 for intent 4, re-instantiated per intent):**
 branch `ai-dlc/<intent-slug>/unit-01-<unit>` from `main`; read the unit
@@ -343,7 +387,7 @@ already exist from intent 1 (schema v2), verified during elaboration.
 
 ## Parked (explicitly out of v1 sequence)
 
-- **External scrobble ingestion (inbound-only)** — pull Last.fm history, update metrics when external timestamp is newer. No outbound push. Mechanism TBD: Last.fm has no public webhook API → likely `recenttracks` polling; validate feasibility during elaboration.
+- **External scrobble ingestion (inbound-only)** — **PARKED POST-MVP (human decision 2026-11-10)**: Last.fm has no public webhook API (confirmed against the full method index), so ingestion is `recenttracks`-polling only — polling-without-push is not worth shipping in MVP. Elaborated 2026-11-10 and validated feasible (spec + unit chain retained at `.ai-dlc/scrobble-ingestion/`, all `status: parked`; report `.agent/reports/scrobble-ingestion-elaboration-report.md`) as the un-parking head start — re-verify the external facts then (APIs drift) and answer forks F1/F2 first. Invariant 13 unchanged, FR-2.4 stays PARKED.
 - Read-only playlist share links
 - M3U import/export
 - Lyrics display (client)

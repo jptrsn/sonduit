@@ -28,7 +28,9 @@ lands. Mobile clients are separate, non-interdependent projects.
 | `.ai-dlc/backlog.md` | Scoping work | Intent sequencing (v1 sequence + parked items). |
 | `.ai-dlc/<intent>/intent.md` + `unit-NN-*.md` | Building an intent | The active intent's spec and each unit's completion criteria. |
 | `.agent/verification-protocol.md` | Verifying or reporting | What counts as evidence, and the required report format. |
-| `.agent/overnight-pipeline.md` | **Only** when executing the unattended overnight run | Process definition + run configuration. |
+| `.agents/skills/` | Building via the Software Factory (issue → PR → review) | The four role skills: triage gate, issue-to-PR (developer), phase report, reviewer. |
+| `docs/openhands-handoff.md` | Setting up or auditing the Software Factory run | What the OpenHands session does on its side: automations, labels, profiles, first-run checks. |
+| `.agent/overnight-pipeline.md` | **Never to execute — retired 2026-11-22** | Superseded by the OpenHands Software Factory. Kept as provenance for the process adaptations behind the invariants. |
 | `.agent/reports/` | Rarely | Historical evidence of what was verified. **Not guidance** — anything still binding was promoted into `invariants.md`. |
 
 ## Never commit or push without being asked
@@ -40,9 +42,35 @@ lands. Mobile clients are separate, non-interdependent projects.
 — not to commit them, and certainly not to push. Leave the changes in the
 working tree and report what you changed.
 
-The one standing exception: the commit+push steps named in
-`.agent/overnight-pipeline.md` are the explicit authorization required by
-this rule for unattended runs. They do not authorize commits anywhere else.
+The one standing exception: the commit+push steps named in the Software
+Factory flow (`docs/openhands-handoff.md` — a developer agent commits and
+pushes its own `factory/issue/*` branch) are the explicit authorization
+required by this rule for unattended builds. They do not authorize commits
+anywhere else. The retired `.agent/overnight-pipeline.md` authorized only
+its own run and no longer executes.
+
+## Building via the Software Factory (since 2026-11-22)
+
+Units are built from GitHub issues generated out of the elaborated AI-DLC
+spec chain (`scripts/emit_unit_issues.py`). The spec chain is unchanged and
+still authoritative — the issue is a pointer into it, never a replacement.
+Elaboration (spec + unit specs + human-approved forks) stays attended and
+human-led; the factory executes what elaboration produced.
+
+- **Role skills** (`.agents/skills/`): `sonduit-triage-gate` (labels the
+  queue), `sonduit-issue-to-pr` (developer), `sonduit-phase-report`
+  (evidence), `sonduit-reviewer` (independent review + verdict).
+- **Label state machine**: `sonduit-unit` (script) → `ready-for-dev`
+  (triage, gated) → `openhands-review` on the PR (developer) → review +
+  acceptance statuses (reviewer) → merge (watchdog). `needs-human` from
+  anyone is terminal until a human clears it.
+- **Serialization is an invariant, not a preference**: at most one unit is
+  in flight (triage enforces the single-`ready-for-dev` rule; units build on
+  the merged interfaces of their predecessors). Do not parallelize.
+- **Human duties**: emit issues from elaborated specs, approve forks before
+  emitting, sync unit `status: pending → completed` + the backlog after the
+  watchdog merges, and own `invariants.md` / `blockers.md` / spec changes.
+
 
 ## How to work here
 

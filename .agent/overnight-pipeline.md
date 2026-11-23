@@ -1,5 +1,15 @@
 # Overnight pipeline — sonduit (unattended serial build → PR → review → merge)
 
+> **RETIRED 2026-11-22 — do not execute or re-instantiate.** Superseded by the
+> OpenHands Software Factory: see `docs/openhands-handoff.md`, the
+> `.agents/skills/` role skills, and `scripts/emit_unit_issues.py`. This file
+> is kept unedited below as provenance — the process adaptations and gate
+> semantics it records are the reason several entries in `.agent/invariants.md`
+> and the verification discipline in `.agent/verification-protocol.md` exist.
+> The serialization, report, and escalation rules it carried were promoted into
+> the role skills; the ledger convention was retired (label + PR state replaced
+> it).
+
 This is the authoritative process definition for an **unattended overnight run**
 of serial units: build → PR → review → (fix → re-review)\* → merge → next
 unit. It is written to be executed by a **fresh session** with no other
