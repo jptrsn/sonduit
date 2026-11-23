@@ -160,9 +160,19 @@ Each of these has a consequence:
   "Description doesn't accept 4-byte Unicode", and the reviewer's verdict tokens
   are emoji. The verdict decides the *state*; it must never reach the
   description.
-- **The fine-grained PAT cannot read check runs** (`403 Resource not
-  accessible`). `/actions/runs?head_sha=` and `POST /statuses` both work, which
-  is why the tests gate derives from Actions runs rather than check runs.
+- **No user PAT can read check runs.** `GET /commits/{ref}/check-runs` answers
+  `403 Resource not accessible by personal access token` for every personal
+  token type — GitHub only offers the Checks read endpoints to GitHub App
+  tokens, and the token UI exposes no "Checks" permission to enable. The
+  GraphQL `statusCheckRollup … isRequired` query 403s the same way. Actions
+  (`/actions/runs?head_sha=`) and `POST /statuses` both work, so every gate here
+  derives from Actions runs and commit statuses: the tests gate by design, and
+  the reviewer's head gate by degrading to the Actions rollup when the
+  check-run read is refused (`check_run_signal: unavailable`,
+  `fallback: actions_rollup`). A degraded scan still fails closed — a failed or
+  unfinished Actions run classifies as blocked or waiting, and only a 401/403 on
+  the check-run read degrades. The residual blind spot is check runs from an
+  installed GitHub App, which this token could not have read anyway.
 - **A raw tarball station with `agent_profile_id: null` stalls** ~450 s in
   "Starting automation" and usually fails. Every station here carries the
   deployment's profile id.
