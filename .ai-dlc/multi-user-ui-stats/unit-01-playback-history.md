@@ -34,15 +34,24 @@ stored as-is with honest NULL (facts 1–2). This unit is **TDD**: the
   (`(state or {}).get("context", {}).get("user_id")` — the delivered
   state dict shape of fact 1; malformed/missing context → `None`, never
   raises); `seed` transitions keep `user_id=None`.
-- `backend/app/telemetry/pipeline.py`: `ingest(transitions, *,
-  origin: str = "feed")` (existing call sites pass nothing — default
-  preserved; the seed call site — `main.py`'s bootstrap wiring, check
-  it — passes `origin="seed"`); `_apply_play`/`_apply_skip` call
+- `backend/app/telemetry/pipeline.py`: `ingest`'s signature is **unchanged**
+  (it is the listener's enqueue callback — `main.py`'s wiring untouched);
+  the seed/feed split already exists in `_dispatch`, which branches on the
+  `old_state is None` seed marker (pipeline.py:179 — seed branch →
+  `self._tracker.seed(...)`, else `self._tracker.feed(...)`, and BOTH
+  branches' transitions flow into the same `_apply_play`/`_apply_skip`
+  loop at :196–200). Derive the origin from that existing branch and
+  thread it into `_apply_play`/`_apply_skip` as a new keyword-only `seed:
+  bool` argument (both call sites are that one loop; private methods — no
+  default needed). The two `_apply_*` call
   `history.record(db, transition.user_id, row_id, "play"|"skip",
   "telemetry")` after the counter write inside the same
-  `db.transaction()` frame when `origin == "feed"`, wrapped
+  `db.transaction()` frame only when NOT seed, wrapped
   `try/except Exception: log` (the `_fire_event_sink` failure shape —
-  counters never move because of history).
+  counters never move because of history). Seed transitions keep moving
+  counters exactly as today (restart re-announce — existing pins
+  untouched); they write no history. (Ratified 2026-11-24, triage #45 Q2:
+  option (a) — no new `ingest` keyword, no new `main.py` call site.)
 - `backend/app/subsonic/annotation_api.py`: the scrobble true-set branch
   (post-`update_playback_stats`, same transaction) calls
   `history.record(db, cred_user_id, track_id, "play", "subsonic")` —
@@ -64,8 +73,10 @@ scrub untouched. NOT in scope: any route, `scrobbles.py`, read helpers.
 2. Telemetry attribution: a seeded harness feeds a `state_changed` whose
    new_state carries `context.user_id = "ha-user-1"` → play row with that
    user + `source='telemetry'`; context missing/None/non-dict → user_id
-   NULL row; skip transition → `kind='skip'`; **seed pin**: bootstrap
-   `origin="seed"` moves counters, history byte-identical (zero rows).
+   NULL row; skip transition → `kind='skip'`; **seed pin**: the
+   `_dispatch` `old_state is None` branch (restart/reconnect re-announce,
+   as the existing tests drive it) moves counters as today, history
+   byte-identical (zero rows).
 3. Failure pin: force `history.record` to raise (monkeypatch) → plays/
    skips counters + `tracks` rows byte-identical to the passing run;
    the WARNING logged (caplog).
