@@ -26,6 +26,10 @@ frontend/.e2e-data/
 # AI-DLC working state (committed artifacts stay; scratch doesn't)
 .ai-dlc/**/scratchpad.md
 .ai-dlc/**/.briefs/
+# slug -> issue number, rewritten by scripts/emit_unit_issues.py; GitHub owns
+# the truth (the issue body carries the `sonduit-unit` marker), same as the
+# retired overnight ledgers
+.ai-dlc/**/.issue-map.json
 
 # Overnight pipeline run-scratch (ledger is never committed)
 .agent/reports/overnight-ledger*.md

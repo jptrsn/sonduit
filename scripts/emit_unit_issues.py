@@ -136,12 +136,15 @@ def build_body(intent: str, unit: dict, dep_slugs: list[str], dep_number: int | 
             "spec before emitting; triage requires acceptance criteria in the body."
         )
     sections.append(f"## Acceptance criteria\n\n{criteria}")
+    # Must begin literally "Depends on:" — github_client.dependencies_complete
+    # parses `^Depends on:` (MULTILINE), so a bolded **Depends-on:** label reads
+    # fine to a human and is invisible to the station enforcing the chain.
     if dep_number:
-        dep_line = f"**Depends-on:** #{dep_number} ({dep_slugs[0]})"
+        dep_line = f"Depends on: #{dep_number} ({dep_slugs[0]})"
     elif dep_slugs:
-        dep_line = f"**Depends-on:** {dep_slugs[0]} (number assigned at emit time)"
+        dep_line = f"Depends on: {dep_slugs[0]} (number assigned at emit time)"
     else:
-        dep_line = "**Depends-on:** none (first unit of the intent)"
+        dep_line = "Depends on: none (first unit of the intent)"
     marker = f"<!-- sonduit-unit: {intent}/{unit['slug']} -->"
     return "\n\n".join(
         [
