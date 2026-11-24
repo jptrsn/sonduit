@@ -334,8 +334,10 @@ U5–U6.
 - `backend/app/telemetry/sessions.py` (extend, U1): `Transition` gains
   `user_id: str | None`; `feed` populates from the state's `context`;
   `seed` leaves `None` + returns a `Transition` the pipeline marks
-  no-history (the mechanism: `ingest(transitions, *, origin="feed")`
-  keyword, default preserved for existing call sites).
+  no-history (the mechanism, ratified on triage #45 Q2: `_dispatch`'s
+  existing `old_state is None` seed branch threads a `seed: bool` to
+  `_apply_play`/`_apply_skip`; `ingest` unchanged — it is the listener's
+  enqueue callback).
 - `backend/app/telemetry/pipeline.py` (extend, U1): history INSERT after
   the counter write in `_apply_play`/`_apply_skip`, origin-gated,
   failure-logged-and-swallowed.
