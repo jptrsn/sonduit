@@ -281,8 +281,15 @@ async def test_skip_without_row_counts_error_and_inserts_nothing(db):
         old = make_state(ENTITY, "playing", **track_attrs(TRACK_A, title="", position=5))
         new = playing(TRACK_B, title="Next")
         await pipeline.ingest(ENTITY, old, new)
-        await wait_for(lambda: pipeline.errors == 1, "missing-row skip counted")
+        # Wait on the delivery-settle signal, not on ``errors``: feed()
+        # emits the skip before the play, so errors += 1 lands mid-dispatch
+        # while plays += 1 lands at its end — waiting on errors can observe
+        # plays == 0 (CI flake on PR #36 attempt 1). The worker's finally
+        # only bumps media_player_events after the whole dispatch, so this
+        # settle signal makes the asserts below exact.
+        await wait_for(lambda: pipeline.media_player_events == 2, "skip+play settled")
 
+        assert pipeline.errors == 1
         assert pipeline.skips == 0
         assert pipeline.plays == 1
         rows = await track_rows(db)
