@@ -251,10 +251,22 @@ and frontend quartet (`test:unit`, `lint`, `build`, `test:e2e`). Triggers mirror
 the gitflow table: `pull_request` into `develop`/`main`, `push` on
 `develop`/`release/*`/`hotfix/*`, `push` on `v*` tags, no `main` push trigger.
 
-Branch protection requires exactly `CI / gates`, `CI / frontend`, `CI / e2e`
-plus the two status contexts. **Job names are load-bearing** — the required
-check string is `<workflow name> / <job name>` — and the `CI / …` prefix also
-keeps the producer's own contexts out of `required_workflow_ids`.
+Branch protection on `develop`/`main` should require exactly `CI / gates`,
+`CI / frontend`, `CI / e2e` — and **not** the two status contexts: the
+producer only publishes them on `factory/issue-*` heads, so requiring them
+would leave human, release, and hotfix PRs stuck at `expected` forever; the
+watchdog is what enforces those. **Job names are load-bearing** — the
+required check string is `<workflow name> / <job name>` — and the `CI / …`
+prefix also keeps the producer's own contexts out of
+`required_workflow_ids`.
+
+**Current state (2026-11-23): no rule is applied, and none can be.** This
+repo is private on the free plan — GitHub answers any branch-protection
+call with `403` ("Upgrade to GitHub Pro…"), admin included, so neither an
+agent nor a maintainer can read or set `required_status_checks.contexts`.
+The paragraph above is therefore the *intended* state, pending a plan
+upgrade (an unchecked Human duty below); until then the gates are enforced
+by watchdog and convention only, not by the platform.
 
 Divergence from handoff checklist item 5 (mirror CI into the sandbox
 toolchain): not done. CI is the single definition of green; the developer agent
@@ -274,6 +286,11 @@ creates two definitions of green that will drift.
 - **Own** `invariants.md`, `blockers.md`, and spec changes — including approving
   any invariant a PR proposes to append (the reviewer flags it, because it binds
   every future session).
+- **Apply branch protection when the plan allows** (unchecked as of
+  2026-11-23 — free plan rejects the API with `403`): rules on `develop`
+  and `main` requiring exactly `CI / gates`, `CI / frontend`, `CI / e2e`,
+  `software-factory/*` **not** among them. Until applied, nothing on the
+  platform enforces the CI gates.
 - **Release**: cut `release/v*`, merge to `main`, tag. `main` is never an agent
   write.
 - **Container and live checks**: `docker build` / `docker compose up` and the

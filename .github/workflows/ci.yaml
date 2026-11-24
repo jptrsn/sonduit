@@ -13,8 +13,11 @@ name: CI
 #   main        — NO push trigger: it receives only already-gated
 #                 release/hotfix merges, so a docs-only commit cannot turn main
 #                 red with nothing to gate (motivating incident in
-#                 owntone_remote, 2026-11-17). Tag runs are a release-quality
-#                 signal only; they gate nothing on main.
+#                 owntone_remote, 2026-11-17). Accepted consequence: the
+#                 release/hotfix merge commit itself is never built on main —
+#                 the release PR ran the gates on its merge ref, and the v*
+#                 tag run is the only CI on the landed commit. Tag runs are a
+#                 release-quality signal only; they gate nothing on main.
 
 on:
   pull_request:
