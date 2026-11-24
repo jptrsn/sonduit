@@ -85,3 +85,26 @@ Format for new entries (append at the bottom, keep numbers):
   for every stream-URL-shaped command name. If MA ships the command API,
   the mock drift will fail this test; then re-open B2 and revisit
   invariant 18 rather than deleting the pin.
+
+## B3 — Subsonic stream/download reads a top-level item `url` that the real serialization never produces (2026-11-24)
+- Status: open (fix scheduled in `local-file-sync` unit-01, human-approved 2026-11-24 as intent 8 D5)
+- What/why: `app/subsonic/media_api.py` gates its signed-URL redirect on
+  `item.get("url")` from `music/item_by_uri`. Verified 2026-11-24 against
+  primary sources (music-assistant-models 1.1.205 `media_item.py` /
+  `provider_mapping.py`; MA server 2.10.6 `controllers/music/controller.py:1137`
+  + `controllers/webserver/controller.py` serialization — `.ai-dlc/local-file-sync/intent.md`
+  facts 1–2): **the serialized item has no top-level `url` field**; the
+  local-file path lives at `provider_mappings[*].url` and MA's
+  mtime-as-checksum change token at `provider_mappings[*].details`.
+  `backend/tests/ma_fixtures.py` invented the top-level `url` key — code,
+  tests, and fixture are self-consistent and none matches MA. Consequence
+  against a real MA 2.10.6: every `stream`/`download` answers the honest
+  error 0 — intent 6's offline-download half (§6.7/D8) has never actually
+  redirected. The same dict is intent 8's eligibility input, so U1 carries
+  the fix (TDD, pinned against the real serialization).
+- Where it hurts: Subsonic clients (Symfonium et al.) downloading
+  `/media` local files on a real install; intent 8's manifest/redirect
+  units before U1 lands (U1 is the first unit — by design).
+- Disposition: fixed by `.ai-dlc/local-file-sync/unit-01-file-source-of-truth`
+  (a second fix route — hotfix branch — was considered and rejected 2026-11-24).
+  Do not re-report as new; do not "fix" it twice.
