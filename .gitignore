@@ -43,3 +43,14 @@ frontend/.e2e-data/
 *.db
 *.db-wal
 *.db-shm
+
+# memory-distiller local state — must never be committed:
+#   memory-human-turn  its mere presence authorises adopt/dismiss/correct, so a
+#                      committed marker silently disables the human gate forever
+#   threads-state.json per-checkout ingest dedupe state
+#   .omc/              session-runtime scratch (state, transcripts)
+# The consolidation PR does commit .agent/candidates/ and .agent/threads/ — those
+# are the review surface, so they are deliberately NOT ignored here.
+.agent/memory-human-turn
+.agent/.threads-state.json
+.agent/.omc/
