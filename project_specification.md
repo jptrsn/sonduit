@@ -79,7 +79,7 @@ The application architecture strictly decouples its concerns:
 * **FR-2.1 (WAL Mode & Performance Pragmas):** The SQLite engine MUST initialize with Write-Ahead Logging (`PRAGMA journal_mode=WAL`), normalized junction tables, and covering compound indexes (`idx_tracks_provider_item`, `idx_smart_playlist_filter`).
 * **FR-2.2 (Lazy Insertion Trigger):** A track record MUST be inserted into the local SQLite database *only* upon: (a) explicit inclusion in a static or smart playlist, (b) assignment of a user rating, or (c) initiation of a tracked playback/scrobble event.
 * **FR-2.3 (Date Added Capture):** The lazy insertion routine MUST stamp the exact UTC timestamp as the track's `date_added` attribute.
-* **FR-2.4 (External Scrobble Ingestion) — PARKED (not in v1):** Inbound-only scrobble ingestion: the app receives external playback events (e.g., from Last.fm) and updates `last_played`/`play_count` when the external timestamp is more recent than the stored one. **No outbound pushing to scrobbling services.** Open question: Last.fm exposes no public webhook API, so the realistic mechanism is polling `recenttracks`; validate during elaboration of that intent.
+* **FR-2.4 (External Scrobble Ingestion) — DEAD (2026-11-24; never in v1):** Was: inbound-only scrobble ingestion updating `last_played`/`play_count` from external timestamps. Killed by the 2026-11-24 human decision after Last.fm announced charging for API access (the only viable mechanism, `recenttracks` polling, became paid-only; no public webhook ever existed). Invariant 13 stands; see the backlog's Parked list and the dead-noted elaboration report. Do not re-open without evidence of free non-commercial API access.
 
 #### FR-3: Client APIs & Sync Engine
 * **FR-3.1 (REST / Subsonic APIs):** The app MUST expose secure REST and Subsonic-compatible endpoints for playlist fetching, track catalog queries, offline file sync manifests, and background scrobble batch reconciliation.
@@ -183,5 +183,5 @@ When implementing this specification in an agentic coding environment, adhere to
 | 9 | `multi-user-ui-stats` | Per-user surfacing, affinity score + "Surprise me", listening stats | queued |
 
 **Parked (explicitly out of the v1 sequence):**
-* **External scrobble ingestion (inbound-only)** — Last.fm history pull (no push); mechanism TBD (no public webhook → likely `recenttracks` polling).
+* **External scrobble ingestion (inbound-only)** — **DEAD (2026-11-24)**: Last.fm announced charging for API access; the polling-only concept is retired permanently (see backlog Parked list; invariant 13).
 * Read-only playlist share links · M3U import/export · lyrics display · scheduled playback · DB export/import · provider health page.
