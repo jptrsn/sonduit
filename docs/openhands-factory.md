@@ -160,19 +160,25 @@ Each of these has a consequence:
   "Description doesn't accept 4-byte Unicode", and the reviewer's verdict tokens
   are emoji. The verdict decides the *state*; it must never reach the
   description.
-- **No user PAT can read check runs.** `GET /commits/{ref}/check-runs` answers
-  `403 Resource not accessible by personal access token` for every personal
-  token type — GitHub only offers the Checks read endpoints to GitHub App
-  tokens, and the token UI exposes no "Checks" permission to enable. The
-  GraphQL `statusCheckRollup … isRequired` query 403s the same way. Actions
-  (`/actions/runs?head_sha=`) and `POST /statuses` both work, so every gate here
-  derives from Actions runs and commit statuses: the tests gate by design, and
-  the reviewer's head gate by degrading to the Actions rollup when the
-  check-run read is refused (`check_run_signal: unavailable`,
-  `fallback: actions_rollup`). A degraded scan still fails closed — a failed or
-  unfinished Actions run classifies as blocked or waiting, and only a 401/403 on
-  the check-run read degrades. The residual blind spot is check runs from an
-  installed GitHub App, which this token could not have read anyway.
+- **The deployment's fine-grained PAT cannot read check runs.** Observed at this
+  station: `GET /commits/{ref}/check-runs` answers `403 Resource not accessible
+  by personal access token`, and the GraphQL `statusCheckRollup … isRequired`
+  query 403s the same way, while Actions (`/actions/runs?head_sha=`) and
+  `POST /statuses` both work. The reviewer bundle's `check_runs()` docstring is
+  the source for the boundary: a fine-grained PAT is refused even with Actions
+  and commit-status reads, and **a classic PAT needs the whole `repo` scope** —
+  GitHub's own Checks reference states it for a private repository, so the read
+  is reachable that way and the fallback here is a workaround for this token,
+  not a permanent limit. The token UI offers no "Checks" toggle for a personal
+  fine-grained PAT, so there is nothing to enable short of switching token
+  types. Every gate here therefore derives from Actions runs and commit
+  statuses: the tests gate by design, and the reviewer's head gate by degrading
+  to the Actions rollup when the check-run read is refused
+  (`check_run_signal: unavailable`, `fallback: actions_rollup`). A degraded scan
+  still fails closed — a failed or unfinished Actions run classifies as blocked
+  or waiting, and only a 401/403 on the check-run read degrades. The residual
+  blind spot is check runs from an installed GitHub App, invisible to this token
+  either way.
 - **A raw tarball station with `agent_profile_id: null` stalls** ~450 s in
   "Starting automation" and usually fails. Every station here carries the
   deployment's profile id.
