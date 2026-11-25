@@ -55,6 +55,14 @@ individually)
   `app/config.yaml` entry rides U6, same as `SONDUIT_SYNC_MEDIA_PATH`).
   Empty/non-absolute ⇒ eligibility returns None everywhere — the "off until
   configured" honest shape (D2/D4 precedent), never a guess.
+  *(IMPLEMENTATION NOTE, added at execution 2026-11-25: `app/config.py` is a
+  provisionally-named file that does not exist in this repository — verified
+  against `backend/app/`. The option placement was therefore FORCED, not
+  chosen: the reader lives in `app/sync/eligibility.py::ma_local_scan_root`,
+  following the codebase's module-local pure-env option convention
+  (`main.py::_playback_events_enabled`). The approved content of D-A1 is its
+  semantics (option name, `""` default, honest-0 when unset, env-scrub),
+  which are unchanged.)*
 - **D-A2 — the rule reads `item_id` + `available`, never track `url`.**
   `file_mapping(item, scan_root)` qualifies on `provider_domain ==
   "filesystem_local"` + `provider_instance` str + non-empty str `item_id`

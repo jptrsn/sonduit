@@ -427,12 +427,21 @@ blockers, invariant):
     honest-0 (D-A1 pin), real-shape redirect with byte-equal content id.
 
 DEVIATIONS (declared):
-  - The proposal's "config.py: option" names a file this codebase does not
-    have; the option convention here is module-local env reads via pure
-    functions over `environ` (`main.py::_playback_events_enabled`). The
-    reader therefore lives in `eligibility.py` (invariant 32 keeps the rule
-    in one place) and `media_api` passes `os.environ` per call; `eligibility`
-    stays stdlib-pure — its import pin is now `["dataclasses", "posixpath"]`.
+  - FORCED — not a style choice: the approved proposal's Frozen contract
+    names `backend/app/config.py` as the option's home, and that file DOES
+    NOT EXIST in this repository (verified against `backend/app/`: there is
+    no config module; the codebase's option convention is module-local env
+    reads via pure functions over `environ`,
+    `main.py::_playback_events_enabled`). The proposal named a
+    non-existent configuration file, so the option's PLACEMENT had to
+    deviate; its approved SEMANTICS (option name, `""` default, honest-0
+    when unset, conftest scrub) are implemented exactly. The reader lives
+    in `eligibility.py` (invariant 32 keeps the rule in one place) as
+    `ma_local_scan_root(environ)`, and `media_api` passes `os.environ` per
+    call; `eligibility` stays stdlib-pure — its import pin is now
+    `["dataclasses", "posixpath"]`. The unit spec's Frozen contract and the
+    proposal's D-A1 carry matching FORCED-PLACEMENT notes so the
+    spec-vs-code seam is documented, not silent.
   - `available` is gated strictly (`is True`): a truthy non-bool is not MA's
     wire shape and is refused (sync-on-doubt never happens here).
   - conftest gains a new autouse `_sync_env_scrubbed` group for the new

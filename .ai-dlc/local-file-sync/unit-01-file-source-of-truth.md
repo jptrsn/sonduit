@@ -56,9 +56,16 @@ real shape.
       unavailable mapping (_track_representative_path @2.10.13:1429); this
       is the once-and-only place that gate is expressed (invariant 32)."""
   ```
-- `backend/app/config.py`: option `SONDUIT_MA_LOCAL_PATH: ""` (str;
-  invariant 20; conftest env-scrub for it — leak-class pattern). The
-  `app/config.yaml` entry rides U6 (D-A1).
+- Option `SONDUIT_MA_LOCAL_PATH: ""` (str; invariant 20; conftest env-scrub
+  for it — leak-class pattern). **FORCED-PLACEMENT NOTE:** the approved
+  amendment proposal named `backend/app/config.py` for this option, but that
+  file does not exist in this repository (verified against `backend/app/`) —
+  the codebase convention is module-local env reads via pure functions over
+  `environ` (`main.py::_playback_events_enabled`). The reader is therefore
+  `app/sync/eligibility.py::ma_local_scan_root(environ)` (invariant 32 keeps
+  the rule in one place; `media_api` passes `os.environ` per call). What was
+  human-approved is the option's semantics (name, `""` default, honest-0
+  when unset), not the file name. The `app/config.yaml` entry rides U6 (D-A1).
 - `backend/app/subsonic/media_api.py` (extend): `_stream_or_download`'s
   branch gate becomes `mapping = eligible(item, scan_root=option)` …
   `if mapping is None: honest error 0`; `_media_content_id(mapping.url)`
@@ -83,8 +90,10 @@ real shape.
 
 ## Scope
 
-`app/sync/__init__.py`, `app/sync/eligibility.py`, `app/config.py` (the
-`SONDUIT_MA_LOCAL_PATH` option), the url-source lines of
+`app/sync/__init__.py`, `app/sync/eligibility.py` (including the
+`ma_local_scan_root` option reader — see the contract's FORCED-PLACEMENT
+NOTE: the proposal's `app/config.py` does not exist in this repo), the
+url-source lines of
 `app/subsonic/media_api.py`, the fixture corrections above +
 `backend/tests/test_sync_eligibility.py` (new), the existing
 media-redirect test file's fixture-name references, and the conftest
