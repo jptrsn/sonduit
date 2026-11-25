@@ -110,7 +110,7 @@ LOCAL_TRACK: dict[str, Any] = {
     # top-level ``"url"`` key was fixture drift (blocker B3): code, tests and
     # fixture agreed with each other and none matched MA. The shape is
     # fact 2's complete ProviderMapping field table.
-    # HYPOTHETICAL, not observed (review F6): ``_parse_track_impl``
+    # HYPOTHETICAL, not observed (review F1): ``_parse_track_impl``
     # (filesystem_local/__init__.py:2450-2464) passes no ``url=`` on a track
     # and the library projection emits ``'url', pm.url`` → null, so no real MA
     # track mapping carries this path. This fixture is the shape the frozen
@@ -183,7 +183,7 @@ LOCAL_TRACK_OUTSIDE: dict[str, Any] = {
     # unit-01 (facts 2/4): same real shape — the path lives on the mapping,
     # and eligibility's second gate (not the first) is what rejects it. The
     # mapping `url` value is HYPOTHETICAL for the same reason LOCAL_TRACK's is
-    # (review F6 — MA sets no track-mapping `url`); this arm only needs a
+    # (review F1 — MA sets no track-mapping `url`); this arm only needs a
     # path-shaped value that `is_ha_served` rejects, which any of them is.
     "provider_mappings": [
         {

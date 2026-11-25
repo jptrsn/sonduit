@@ -131,7 +131,15 @@ Format for new entries (append at the bottom, keep numbers):
   the HA-servable path actually come from — (a) compose `base_path` (the
   provider's configured `CONF_PATH`, not observable in the item) with
   `item_id`, (b) a different MA command/field not yet identified, or (c) B3
-  closes as won't-fix and Subsonic download delegates to MA. The reviewer's anchor for (a): MA's own stream path is
+  closes as won't-fix and Subsonic download delegates to MA.
+  SIZING WARNING (PR #53 round-2 design note): option (a) is NOT a one-line
+  edit to `file_mapping`. `file_mapping` requires a non-empty `str` `url`,
+  while MA's own reader requires `available` and then reads `item_id`, never
+  `url` (`_track_representative_path` :1431-1442, `_get_stream_details_for_track`
+  :3427-3441 → `resolve(item_id)`) — opposite field priorities. Adopting (a)
+  replaces which mapping field carries the path AND which qualifier gates it,
+  on top of the unreachable `CONF_PATH` operand.
+  The reviewer's anchor for (a): MA's own stream path is
   `_get_stream_details_for_track` (`__init__.py:3413-3444`) →
   `resolve(item_id)` + `get_absolute_path(base_path, path)`
   (`helpers.py:519-530`), i.e. `item_id` IS the file-relative path and

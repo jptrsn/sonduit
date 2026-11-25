@@ -1,6 +1,7 @@
 # Unit 01 (file-source-of-truth) — report
 
-UNIT 01 (file-source-of-truth): COMPLETE
+UNIT 01 (file-source-of-truth): BLOCKED (B3 path-source fork — needs a
+maintainer; the read, the determinism fix, and the evidence work are complete)
 
 GO/NO-GO CHECK
   What it was: blocker B3's scheduled fix, and the rule every later unit of
@@ -12,7 +13,13 @@ GO/NO-GO CHECK
     flat `item.get("url")` to the mapping, the fixtures move to the shape the
     real `music/item_by_uri` serialization produces, and the drift guard
     (a flat-url item) must NOT redirect.
-  Did you run it: YES
+  Did you run it: YES for the gate suite; **NO for the criterion that is the
+    point of this unit** — no live Music Assistant is reachable from here, so
+    "what does MA really put in the field this rule reads" was never observed
+    end to end. Per the template's rule ("if the criterion is the point of the
+    task, status above must be BLOCKED"), the status above is **BLOCKED**, not
+    COMPLETE: the code, tests and gates are finished and green, but the unit's
+    premise (the path source) is an open maintainer fork.
   What you observed: `uv run pytest -q` → **1280 passed, 1 warning** (1219
     inherited green unmodified + 61 new; 51 at the first head, +10 on the
     review revision — see REVISION below). The eligibility tests were red
@@ -205,8 +212,8 @@ REVISION — PR #53 review (2026-11-25, head 1883783d → this head)
     environment cannot observe — inventing one is exactly the B3 failure mode.
     Escalated `needs-human` with the fork written out in `.agent/blockers.md`
     B3; invariant 32 flagged OPEN (its first sentence overclaimed what facts
-    1–2 prove); the three fabricated-`url` fixtures documented in place as the
-    hypothetical shape the predicate accepts. Evidence added: `LOCAL_TRACK_MA_REAL`
+    1–2 prove); the two fixtures whose mapping `url` is invented documented in
+    place as the hypothetical shape the predicate accepts. Evidence added: `LOCAL_TRACK_MA_REAL`
     + `_real_track_mapping()` + `test_real_ma_track_mapping_is_not_a_file_mapping`
     + `test_stream_real_ma_track_shape_answers_honest_zero` (the honest arm
     whose absence let the drift through — it asserts today's real-MA behaviour,
@@ -259,9 +266,49 @@ REVISION — PR #53 review (2026-11-25, head 1883783d → this head)
     fixture for reality. `LOCAL_TRACK_FLAT_URL` already declared itself the
     shape "the real MA serialization never produces"; left as is.
 
+REVISION ROUND 2 — PR #53 second review (head 8bc3f1cc → this head)
+  Four new minors, all documentation-accuracy (the review records no code
+  defect on this head, and none of the seven round-1 findings reopened). All
+  four verified in the files before acting, all four accepted.
+  - N1 (accepted): the header still read `COMPLETE` while the PR carried
+    `needs-human` and B3 was open. The template admits only COMPLETE|BLOCKED,
+    and verification-protocol.md:18 makes a manual/live criterion BLOCKED
+    "unless that criterion is the point of the task" — a live MA confirming
+    what the item actually carries IS the point of a unit called File Source of
+    Truth. Header is now BLOCKED with the fork named, and GO/NO-GO's "Did you
+    run it" now says plainly which criterion was never run. Switch back to
+    COMPLETE only when the fork lands.
+  - N2 (accepted): the BLOCKERS section still said "Nothing escalated; no
+    `needs-human`" — false two ways (the label, and B3's own "BLOCKED ON A
+    MAINTAINER FORK"). Replaced with a pointer to the fork and its three
+    options. The same class of staleness, missed by the review, was fixed
+    alongside it: the B3 bullet still asserted the unit "IS its scheduled fix"
+    with no caveat, and one bullet still said "three fabricated-`url`
+    fixtures" after F6 narrowed that to two.
+  - N3 (accepted, and wider than reported): invariant 32's OPEN marker said
+    "the sentence below" while disqualifying its headline ABOVE, so a top-down
+    reader got the disputed claim as settled. The entry is restructured: the
+    headline now asserts only the verified half (no top-level `url`), the OPEN
+    caveat comes first, and the still-valid rules moved under an ENFORCED
+    heading. While rewriting it I found a fifth stale claim the review did not
+    flag — the entry still described the pick key as `(provider_instance,
+    item_id)`, which this PR's own F4 fix made `(provider_instance, item_id,
+    url)`; corrected and attributed.
+  - N4 (accepted): the two honesty annotations in `ma_fixtures.py` blamed
+    `(review F6)`; F6 is the frontend `domain: 'filesystem'` drift, and this
+    fact is F1. Both retagged `(review F1)` so grepping finding ids reaches the
+    `__init__.py:2450-2464` citation rather than the frontend fixture.
+  - Design note recorded (not a defect): the reviewer's point that option (a)
+    of the B3 fork is not a `file_mapping` edit — MA's reader gates on
+    `available` and reads `item_id`, never `url`, the opposite field priority
+    to this predicate. Added as a SIZING WARNING in B3 so no one sizes the
+    fork as a one-liner.
+  No test or code change was warranted by N1-N4: they are claims-in-prose and
+  two comment tags. Gates below re-run unchanged at this head.
+
 GATES
   `cd backend && uv run pytest -q` →
-    `1280 passed, 1 warning in 157.60s (0:02:37)`  (exit 0)
+    `1280 passed, 1 warning in 153.83s (0:02:33)`  (exit 0)
     (revision head; was `1270 passed` at 1883783d, baseline `1219`)
     (the 1 warning is the pre-existing Starlette
     `StarletteDeprecationWarning: Using httpx with starlette.testclient is
@@ -313,12 +360,16 @@ ASSUMPTIONS — ambiguities resolved by minimal interpretation
 
 BLOCKERS — anything raised in .agent/blockers.md or escalated
   - **B3** (Subsonic stream/download reads a top-level item `url` the real
-    serialization never produces): this unit IS its scheduled fix, per B3's
-    own disposition ("fixed by `.ai-dlc/local-file-sync/unit-01-…`"). Not
-    re-reported as new; not fixed twice — the single fix route is this unit's
-    `file_mapping` (the rejected hotfix-branch alternative stays rejected).
-    B3's `Status:` line stays `open` for the human to close on merge
-    (blockers.md is human-owned).
+    serialization never produces): this unit IS its scheduled fix for the
+    flat-key half, per B3's own disposition ("fixed by
+    `.ai-dlc/local-file-sync/unit-01-…`"). Not re-reported as new; not fixed
+    twice — the single fix route is this unit's `file_mapping` (the rejected
+    hotfix-branch alternative stays rejected). **But the review (F1) shows the
+    unit closes only half of it:** the mapping-`url` read this contract
+    mandates is itself a value MA never puts on a track mapping, so B3 is NOT
+    closed by this PR and its disposition is superseded — see the fork in
+    `.agent/blockers.md` B3 and the REVISION section. B3's `Status:` line
+    stays `open` for the human to close (blockers.md is human-owned).
   - B1: untouched (no ingress surface change). B2: untouched, and its
     tripwire stays green — `get_stream_url` remains absent from `MockMA` and
     no unit here composes a per-item stream URL (the redirect target is HA's
@@ -328,7 +379,13 @@ BLOCKERS — anything raised in .agent/blockers.md or escalated
     `test_media_api_imports_no_counter_writer` still passes.
   - Invariant 12 is what the domain gate implements (fact 3's five network
     domains excluded) — cited in the module docstring and in the new tests.
-  - Nothing escalated; no `needs-human`. The issue's "stop on any
-    spec-vs-body mismatch" rule did not fire: the issue body's Frozen
-    contract, Scope and Acceptance criteria are identical to the unit spec's
-    (verified by diffing the four mirrored sections).
+  - **ESCALATED — `needs-human` is applied to PR #53** (correcting this
+    section's original "nothing escalated" line, which was true only before
+    the PR #53 review). The escalation is the B3 path-source fork below and in
+    REVISION; a maintainer must choose among its options (a) compose the
+    provider's `CONF_PATH` with `item_id`, (b) another MA command/field not yet
+    identified, (c) close B3 won't-fix and delegate download to MA. The
+    issue's "stop on any spec-vs-body mismatch" rule did NOT fire: the issue
+    body's Frozen contract, Scope and Acceptance criteria are identical to the
+    unit spec's (verified by diffing the four mirrored sections) — the fork is
+    a defect in that shared contract, not a disagreement between the two.
