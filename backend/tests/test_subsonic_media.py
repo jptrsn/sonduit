@@ -593,15 +593,58 @@ async def test_stream_outside_media_share_answers_honest_zero(ha_app):
     assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
 
 
+async def test_stream_flat_url_drift_guard_answers_honest_zero(ha_app):
+    """unit-01 D5's drift guard (LOCAL_TRACK_FLAT_URL): a `filesystem_local`
+    item that carries ONLY a top-level ``url`` — the shape ma_fixtures used to
+    invent and the real ``music/item_by_uri`` serialization never produces
+    (intent-8 fact 2) — must answer the honest error 0. This is the negative
+    control that makes the fixture correction verifiable rather than
+    self-consistent: a revert of the url-source line back to
+    ``item.get("url")`` turns THIS test green and the redirecting-item test
+    red (the two-claim rule). Control in the same state: the corrected
+    ``/media`` mapping row of the SAME app still 302s, and the MA lookup
+    really happened (so the 0 is the eligibility gate, not a missing item)."""
+    client, mock, server = ha_app
+    flat = await _track(client, LOCAL, "f-3", "Drift Guard")  # only a flat url
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(flat["id"]))
+    assert body["error"]["message"] == NOT_SERVED
+    assert body["error"]["helpUrl"] == HELP_URL
+    assert _ma_command_count(mock, "music/item_by_uri") == 1  # item consulted
+    assert _resolve_frames(server) == []  # gated before the signed leg
+    download_body = await _fail_media(client, "/rest/download", 0, id=song_id(flat["id"]))
+    assert download_body == body  # stream/download share one impl
+    media = await _track(client, LOCAL, "f-1", "Midnight City")  # real-shape twin
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+
+
 async def test_stream_smb_url_answers_same_honest_zero(ma_app, monkeypatch):
     """``smb://`` arm via a test-local registration in the mock's own dispatch
     dict (monkeypatch.setitem: zero new machinery, restored after the test):
-    same byte-equal 0 as the /share arm."""
+    same byte-equal 0 as the /share arm. unit-01: the item now carries the
+    mapping in MA's real shape with ``filesystem_smb`` — the domain fact 3
+    names as a *separate* provider domain — so this probes the domain gate
+    rather than accidentally passing on a mapping-less item."""
     client, _ = ma_app
     monkeypatch.setitem(
         ma_fixtures._TRACKS_BY_URI,
         "smb--share://track/s1",
-        {"uri": "smb--share://track/s1", "media_type": "track", "url": "smb://nas/share/x.flac"},
+        {
+            "uri": "smb--share://track/s1",
+            "media_type": "track",
+            "provider_mappings": [
+                {
+                    "item_id": "s1",
+                    "provider_domain": "filesystem_smb",
+                    "provider_instance": "smb--share",
+                    "available": True,
+                    "in_library": True,
+                    "is_unique": False,
+                    "audio_format": {},
+                    "url": "smb://nas/share/x.flac",
+                    "details": "1730000002",
+                }
+            ],
+        },
     )
     row = await _track(client, "smb--share", "s1", "SMB")
     body = await _fail_media(client, "/rest/stream", 0, id=song_id(row["id"]))
@@ -610,8 +653,10 @@ async def test_stream_smb_url_answers_same_honest_zero(ma_app, monkeypatch):
 
 
 async def test_stream_streaming_provider_url_none_answers_honest_zero(ma_app):
-    """SPOTIFY_TRACK (fact 10: ``url: None``) — delegated to MA, error 0,
-    and the 302-vs-0 discriminator is the url, not the provider name."""
+    """SPOTIFY_TRACK (unit-01, intent-8 fact 2: no top-level ``url``, and
+    ``provider_mappings: []`` — nothing local exists) — delegated to MA,
+    error 0, and the 302-vs-0 discriminator is the mapping, not the provider
+    name."""
     client, mock = ma_app
     row = await _track(client, SPOTIFY, "T1", "Get Lucky")
     body = await _fail_media(client, "/rest/download", 0, id=song_id(row["id"]))

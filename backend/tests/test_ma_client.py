@@ -54,7 +54,11 @@ async def test_list_providers_returns_active_and_inactive(ma) -> None:
     providers = await client.list_providers()
     by_id = {p.provider_id: p for p in providers}
     assert by_id[LOCAL] == ProviderInfo(
-        provider_id=LOCAL, domain="filesystem", name="Local Files", type="music", active=True
+        provider_id=LOCAL,
+        domain="filesystem_local",
+        name="Local Files",
+        type="music",
+        active=True,
     )
     assert by_id[SPOTIFY].active is True
     assert by_id["tidal--t"].active is False

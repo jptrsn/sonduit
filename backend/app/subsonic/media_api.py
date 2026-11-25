@@ -15,8 +15,10 @@ require+parse ``id`` (malformed/oversized → 70, the ``_song_redirect`` U4
 guards), row missing → 70 BEFORE any MA call, ``{provider}://track/
 {provider_item_id}`` → MA item (item cache; MA 404 → 70; MA-down mapped at
 the call site — the app-wide MA handler renders off-envelope JSON 502s,
-never protocol for ``/rest``), and the item's ``url`` (fact 10) decides the
-branch: only a ``/media/`` path is HA-servable →
+never protocol for ``/rest``), and the item's ``filesystem_local`` provider
+mapping (intent-8 facts 2/4 — the path is ``provider_mappings[*].url``, there
+is no top-level ``url``) decides the branch: only a ``/media/`` path is
+HA-servable →
 ``media-source://media_source/<rest>`` → listener ``media_source/resolve_media``
 (signed cache; U5-C10: HACommandError AND raw send-window exceptions all map
 to the not-connected 0 — nothing from HA surfaces as 500; U5-C9: no listener
@@ -58,6 +60,7 @@ from app.subsonic.catalog import AlbumGroup, fetch_albums, fetch_artists
 from app.subsonic.catalog_api import ALBUM_ID_PREFIX, ARTIST_ID_PREFIX, WRONG_ID
 from app.subsonic.envelope import Params, SubsonicError, require
 from app.subsonic.ids import parse_song_id
+from app.sync.eligibility import file_mapping, is_ha_served
 
 # Same shape as router.Handler (the import direction is router -> media_api,
 # so the alias is mirrored here rather than imported to avoid a cycle).
@@ -202,9 +205,10 @@ def _cache_put(cache: dict, key: str, value: object) -> None:
 
 
 def _media_content_id(url: str) -> str:
-    """The exact fact-10 derivation: ``/media/<rest>`` →
-    ``media-source://media_source/<rest>`` (MockHA's recorded frame asserts
-    this byte-equal)."""
+    """The exact derivation (intent-8 facts 2/4: the path is
+    ``provider_mappings[*].url``, not a top-level ``url``):
+    ``/media/<rest>`` → ``media-source://media_source/<rest>`` (MockHA's
+    recorded frame asserts this byte-equal)."""
     return f"{_MEDIA_SOURCE_PREFIX}{url[len(_MEDIA_URL_PREFIX) :]}"
 
 
@@ -253,11 +257,16 @@ async def _stream_or_download(request: Request, p: Params) -> Response:
     MA lookup (MA 404 → None → 70; MA-down → the call-site-mapped 0 — the
     dispatcher maps only SubsonicError, and the app-wide MA handler would
     render an off-envelope JSON 502, never protocol for ``/rest``; ruling-
-    extension, unit-05 report). Then the item's ``url`` (fact 10) alone
-    decides: only ``/media/`` is HA-servable; everything else is the honest
-    error 0 delegating playback to Music Assistant. Success is the 302 with
-    HA's Location VERBATIM — sonduit composes no query and carries no token.
-    Counter-free on every branch (fact 7): no import, no call."""
+    extension, unit-05 report). Then the item's ``filesystem_local`` provider
+    mapping alone decides (intent-8 facts 2/4 — ``file_mapping`` reads
+    ``provider_mappings[*].url``, the real serialization's only path source;
+    the old top-level ``item.get("url")`` was fixture drift, blocker B3):
+    only ``/media/`` is HA-servable; everything else — no mapping, a non-local
+    domain, an empty/non-str url, ``/share/``, ``smb://``, a streaming item —
+    is the honest error 0 delegating playback to Music Assistant. Success is
+    the 302 with HA's Location VERBATIM — sonduit composes no query and
+    carries no token. Counter-free on every branch (fact 7): no import, no
+    call."""
     await authenticate(request, request.app.state.db)
     require(p, "id")
     try:
@@ -280,10 +289,10 @@ async def _stream_or_download(request: Request, p: Params) -> Response:
         if item is None:
             raise SubsonicError(70, WRONG_ID)
         _cache_put(_ITEM_CACHE, uri, item)
-    url = item.get("url")
-    if not isinstance(url, str) or not url.startswith(_MEDIA_URL_PREFIX):
+    mapping = file_mapping(item)
+    if mapping is None or not is_ha_served(mapping):
         raise SubsonicError(0, _NOT_SERVED, help_url=_REPO_URL)
-    signed_url = await _signed_url(request, uri, _media_content_id(url))
+    signed_url = await _signed_url(request, uri, _media_content_id(mapping.url))
     return Response(status_code=302, headers={"Location": signed_url})
 
 

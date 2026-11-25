@@ -31,7 +31,10 @@ def test_api_list_providers(ma_app) -> None:
     # Unit 04: the response gains the install's scope flag.
     assert local == {
         "provider_id": LOCAL,
-        "domain": "filesystem",
+        # unit-01 (intent-8 fact 3): the fixture row now carries MA's real
+        # local-disk domain; nothing in app/ branches on it (in_scope is the
+        # enabled-flag rule), so this is a fixture+assert correction only.
+        "domain": "filesystem_local",
         "name": "Local Files",
         "type": "music",
         "active": True,

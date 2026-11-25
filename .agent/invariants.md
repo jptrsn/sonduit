@@ -41,6 +41,7 @@ surface it, do not silently pick a side.
 | 29 | U6 rule editor: smart rows keep both D6 context-menu actions (no kind-gating prop), dialog is the third event publisher, all editor controls render from the live catalog, smart rules span the whole table (e2e zeroes foreign ratings) | architecture |
 | 30 | The playlist mirror compares membership with a STATELESS `playlist_tracks` read — memoizing pushed URIs is forbidden (cold-boot write storm); mirror stays the intent's only MA-write surface, default off, hooks via `request_mirror_sync` on both playlist surfaces | architecture |
 | 31 | A command result fire is SCHEDULED as a strong-ref task — awaiting `listener.call` inline from `handle_command` self-deadlocks the listener's sole reader; exactly one result frame per command path | architecture |
+| 32 | A MA item's local-file path is `provider_mappings[*].url` — no top-level `url`; eligibility is `app/sync/eligibility.py` only, and only `LOCAL_TRACK_FLAT_URL` may carry a flat `url` | architecture |
 
 ## Data layer
 
@@ -475,3 +476,25 @@ HA connection freezing under a command while every test that injects via
 direct `handle_command` (bypassing the reader) stays green. The
 single-frame contract is what HA automations key `request_id` listeners
 on; a double-fire silently duplicates automation actions.
+**32. A MA item's local-file path is `provider_mappings[*].url`; there is no
+top-level `url` (intent 8, unit 01).** Eligibility for anything file-shaped is
+`app/sync/eligibility.py` — `file_mapping` (domain == `filesystem_local` +
+non-empty str `url`, picked deterministically by `(provider_instance,
+item_id)`) and `is_ha_served` (`/media/` prefix); `eligible` is the
+conjunction. Reading a flat `item.get("url")`, re-deriving the domain check,
+or hand-rolling the `/media/` prefix elsewhere is forbidden, as is giving a
+track fixture a top-level `url` (the one sanctioned exception is
+`ma_fixtures.LOCAL_TRACK_FLAT_URL`, which exists ONLY to carry that shape as
+the negative control and is pinned by an AST walk in
+`tests/test_sync_eligibility.py`).
+WHY: verified against music-assistant-models 1.1.205 `media_item.py` /
+`provider_mapping.py` and MA 2.10.6's webserver serialization (intent-8 facts
+1–2) — the serialized item has no `url` field, so the flat read was `None`
+against a real MA 2.10.6 and intent 6's offline-download half answered the
+honest error 0 forever. It shipped through every gate because code, tests and
+fixture invented the same fictional key and agreed with each other (blocker
+B3, AGENTS.md's named fixture-drift trap realized). The AST pin and the
+drift-guard fixture are what make the next such drift a test failure instead
+of a consensus; `test_stream_flat_url_drift_guard_answers_honest_zero` and
+`test_stream_media_item_redirects_to_ha_signed_url` fail together if the
+source line moves back.
