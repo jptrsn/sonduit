@@ -41,6 +41,7 @@ surface it, do not silently pick a side.
 | 29 | U6 rule editor: smart rows keep both D6 context-menu actions (no kind-gating prop), dialog is the third event publisher, all editor controls render from the live catalog, smart rules span the whole table (e2e zeroes foreign ratings) | architecture |
 | 30 | The playlist mirror compares membership with a STATELESS `playlist_tracks` read — memoizing pushed URIs is forbidden (cold-boot write storm); mirror stays the intent's only MA-write surface, default off, hooks via `request_mirror_sync` on both playlist surfaces | architecture |
 | 31 | A command result fire is SCHEDULED as a strong-ref task — awaiting `listener.call` inline from `handle_command` self-deadlocks the listener's sole reader; exactly one result frame per command path | architecture |
+| 32 | No top-level `url` on a MA item; eligibility is `app/sync/eligibility.py` only, and only `LOCAL_TRACK_FLAT_URL` may carry a flat `url` — **OPEN: the track-mapping half of the path source is unforked (PR #53 / B3)** | architecture |
 
 ## Data layer
 
@@ -475,3 +476,33 @@ HA connection freezing under a command while every test that injects via
 direct `handle_command` (bypassing the reader) stays green. The
 single-frame contract is what HA automations key `request_id` listeners
 on; a double-fire silently duplicates automation actions.
+**32. The local-file path is composed ONCE, in `app/sync/eligibility.py`:**
+`posixpath.join(SONDUIT_MA_LOCAL_PATH, provider_mappings[*].item_id)` over a
+`filesystem_local` mapping, with `available` gating only inside `eligible()`
+(unit-03's reason attribution needs unavailable mappings visible to
+`file_mapping`), and a traversal guard on `item_id` (absolute, `..`-segment,
+or root-escaping ⇒ not eligible). The track mapping's `url` is NEVER a path
+source — MA never sets it on tracks (2.10.13 `_parse_track_impl` @2437;
+live-verified `url: null` on the wire) — and folder-level urls are
+provider-relative directories; `setup_data`, where MA keeps the scan root,
+is never read: models `ProviderConfig` never serializes it and
+`config/providers/get_value` errors on `path` (intent-8 fact 7, live-verified
+on the HA add-on 2026-11-25). Call sites use `eligible()`; reading a flat
+`item.get("url")`, re-deriving the domain check, or hand-rolling the
+`/media/` prefix or the join elsewhere is forbidden, as is giving a track
+fixture a top-level `url`. The deterministic pick key is
+`(provider_instance, item_id, details or "")` — total, per review F2. Track
+fixtures carry `url: null` (the wire shape); the one sanctioned flat-`url`
+fixture is `ma_fixtures.LOCAL_TRACK_FLAT_URL`, the negative control pinned
+by the AST walk in `tests/test_sync_eligibility.py`.
+WHY: the flat-key drift shipped through every gate because code, tests and
+fixture invented the same fictional key and agreed with each other (blocker
+B3, AGENTS.md's named fixture-drift trap realized); the track-`url` reading
+was the second instance of the same trap, caught only by primary-source
+review (PR #53 F1). The AST pin, the drift-guard fixture, and the
+composition-in-one-place rule are what make the next such drift a test
+failure instead of a consensus;
+`test_stream_flat_url_drift_guard_answers_honest_zero` and
+`test_stream_media_item_redirects_to_ha_signed_url` fail together if the
+source line moves back. (Fork CLOSED 2026-11-25 together with B3 via the
+approved amendment `.agent/reports/pr53-b3-fork-a-amendment-proposal.md`.)

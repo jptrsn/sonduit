@@ -424,6 +424,17 @@ def _media_caches_cleared():
     media_api._SIGNED_CACHE.clear()
 
 
+@pytest.fixture(autouse=True)
+def _media_local_path(monkeypatch):
+    """B3 amendment (intent-8 fact 7, D-A1): media reads SONDUIT_MA_LOCAL_PATH
+    per call; the fixture library is rooted at the add-on's media share,
+    ``/media`` (conftest scrubs the host value first — the same-body
+    monkeypatch overrides after it). Arms that probe other roots (the
+    ``/share`` declination) or the UNSET arm monkeypatch it in the test
+    body, after this fixture."""
+    monkeypatch.setenv("SONDUIT_MA_LOCAL_PATH", "/media")
+
+
 class _HAServerThread:
     """MockHAServer on a dedicated event-loop thread.
 
@@ -577,31 +588,127 @@ async def test_stream_transcoding_params_are_accepted_and_ignored(ha_app):
 # --- criterion 2/3: the honest 0s, the 70s, and the listener-None arm ------------------
 
 
-async def test_stream_outside_media_share_answers_honest_zero(ha_app):
-    """``/share/...`` (LOCAL_TRACK_OUTSIDE): not HA-servable — the delegated
-    playback message, byte-equal, with helpUrl, at HTTP 200. Control in the
-    same state: the /media row of the SAME app 302s (two-claim rule), and
-    the honest arm touched the listener (the branch gate is the url, and
-    only the url)."""
+async def test_stream_outside_media_share_answers_honest_zero(ha_app, monkeypatch):
+    """A scan root DECLARED OUTSIDE the media namespace: LOCAL_TRACK_OUTSIDE's
+    composed ``/share/...`` path is a real file that HA cannot serve — the
+    delegated-playback message, byte-equal, with helpUrl, at HTTP 200
+    (``file_mapping`` returned it; ``eligible`` refused it, unit-01 build
+    step 1(f)). Control in the same state: the /media row of the SAME app
+    302s once the root is back at /media (two-claim rule), and the honest
+    arm touched no listener (the branch gate is the composed path, and only
+    the composed path)."""
     client, _, server = ha_app
     outside = await _track(client, "local", "f-2", "Share Mount")  # local://track/f-2
+    monkeypatch.setenv("SONDUIT_MA_LOCAL_PATH", "/share")
     body = await _fail_media(client, "/rest/stream", 0, id=song_id(outside["id"]))
     assert body["error"]["message"] == NOT_SERVED
     assert body["error"]["helpUrl"] == HELP_URL
-    assert _resolve_frames(server) == []  # never consulted for a non-/media url
+    assert _resolve_frames(server) == []  # never consulted for a non-/media path
+    monkeypatch.setenv("SONDUIT_MA_LOCAL_PATH", "/media")
     media = await _track(client, LOCAL, "f-1", "Midnight City")
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+
+
+async def test_stream_flat_url_drift_guard_answers_honest_zero(ha_app):
+    """unit-01 D5's drift guard (LOCAL_TRACK_FLAT_URL): a `filesystem_local`
+    item that carries ONLY a top-level ``url`` — the shape ma_fixtures used to
+    invent and the real ``music/item_by_uri`` serialization never produces
+    (intent-8 fact 2) — must answer the honest error 0. This is the negative
+    control that makes the fixture correction verifiable rather than
+    self-consistent: a revert of the url-source line back to
+    ``item.get("url")`` turns THIS test green and the redirecting-item test
+    red (the two-claim rule). Control in the same state: the corrected
+    ``/media`` mapping row of the SAME app still 302s, and the MA lookup
+    really happened (so the 0 is the eligibility gate, not a missing item)."""
+    client, mock, server = ha_app
+    flat = await _track(client, LOCAL, "f-3", "Drift Guard")  # only a flat url
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(flat["id"]))
+    assert body["error"]["message"] == NOT_SERVED
+    assert body["error"]["helpUrl"] == HELP_URL
+    assert _ma_command_count(mock, "music/item_by_uri") == 1  # item consulted
+    assert _resolve_frames(server) == []  # gated before the signed leg
+    download_body = await _fail_media(client, "/rest/download", 0, id=song_id(flat["id"]))
+    assert download_body == body  # stream/download share one impl
+    media = await _track(client, LOCAL, "f-1", "Midnight City")  # real-shape twin
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+
+
+async def test_stream_real_ma_track_shape_redirects_when_root_declared(ha_app):
+    """Review F1's arm, CLOSED by the B3 amendment: ``LOCAL_TRACK_MA_REAL`` is
+    a track built from MA 2.10.13's REAL track-mapping field set —
+    ``_parse_track_impl`` (providers/filesystem_local/__init__.py:2437) sets
+    no ``url``, the wire carries ``url: null`` (live-verified on the add-on
+    2026-11-25), and the identity is the relative ``item_id``. Reading the
+    mapping is necessary but NOT sufficient — the declared root supplies the
+    path (intent-8 fact 7), and THIS is the item a real MA hands back that
+    now redirects. The composed content id is asserted byte-equal; the flat
+    drift-guard item in the same app still answers the honest 0 (two-claim
+    rule: the 302 here is the composition, not a flat-key read)."""
+    client, mock, server = ha_app
+    real = await _track(client, LOCAL, "Music/daft-punk/get-lucky.flac", "Get Lucky")
+    location = await _moved_media(client, "/rest/stream", id=song_id(real["id"]))
+    assert location == HA_SIGNED_URL
+    frames = _resolve_frames(server)
+    assert frames[0]["media_content_id"] == (
+        "media-source://media_source/Music/daft-punk/get-lucky.flac"
+    )
+    assert _ma_command_count(mock, "music/item_by_uri") == 1  # the item was really consulted
+    download_body = await _moved_media(client, "/rest/download", id=song_id(real["id"]))
+    assert download_body == location  # stream/download share one impl
+    flat = await _track(client, LOCAL, "f-3", "Drift Guard")  # only a flat url
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(flat["id"]))
+    assert body["error"]["message"] == NOT_SERVED  # the negative control
+
+
+async def test_stream_without_declared_scan_root_answers_honest_zero(ha_app, monkeypatch):
+    """D-A1 (the off-until-configured pin): SONDUIT_MA_LOCAL_PATH unset —
+    even the fully-corrected wire-shape item answers the honest error 0:
+    never a guessed root. The MA lookup really happened (the 0 is the
+    eligibility gate, not a missing item) and no signed leg was attempted.
+    Control in the same state: declaring the root flips the SAME row to the
+    302 (the two-claim rule)."""
+    client, mock, server = ha_app
+    media = await _track(client, LOCAL, "f-1", "Midnight City")
+    monkeypatch.delenv("SONDUIT_MA_LOCAL_PATH")
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(media["id"]))
+    assert body["error"]["message"] == NOT_SERVED
+    assert body["error"]["helpUrl"] == HELP_URL
+    assert _ma_command_count(mock, "music/item_by_uri") == 1  # item consulted
+    assert _resolve_frames(server) == []  # gated before the signed leg
+    download_body = await _fail_media(client, "/rest/download", 0, id=song_id(media["id"]))
+    assert download_body == body  # stream/download share one impl
+    monkeypatch.setenv("SONDUIT_MA_LOCAL_PATH", "/media")
     assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
 
 
 async def test_stream_smb_url_answers_same_honest_zero(ma_app, monkeypatch):
     """``smb://`` arm via a test-local registration in the mock's own dispatch
     dict (monkeypatch.setitem: zero new machinery, restored after the test):
-    same byte-equal 0 as the /share arm."""
+    same byte-equal 0 as the /share arm. unit-01: the item now carries the
+    mapping in MA's real shape with ``filesystem_smb`` — the domain fact 3
+    names as a *separate* provider domain — so this probes the domain gate
+    rather than accidentally passing on a mapping-less item."""
     client, _ = ma_app
     monkeypatch.setitem(
         ma_fixtures._TRACKS_BY_URI,
         "smb--share://track/s1",
-        {"uri": "smb--share://track/s1", "media_type": "track", "url": "smb://nas/share/x.flac"},
+        {
+            "uri": "smb--share://track/s1",
+            "media_type": "track",
+            "provider_mappings": [
+                {
+                    "item_id": "s1",
+                    "provider_domain": "filesystem_smb",
+                    "provider_instance": "smb--share",
+                    "available": True,
+                    "in_library": True,
+                    "is_unique": False,
+                    "audio_format": {},
+                    "url": "smb://nas/share/x.flac",
+                    "details": "1730000002",
+                }
+            ],
+        },
     )
     row = await _track(client, "smb--share", "s1", "SMB")
     body = await _fail_media(client, "/rest/stream", 0, id=song_id(row["id"]))
@@ -610,8 +717,10 @@ async def test_stream_smb_url_answers_same_honest_zero(ma_app, monkeypatch):
 
 
 async def test_stream_streaming_provider_url_none_answers_honest_zero(ma_app):
-    """SPOTIFY_TRACK (fact 10: ``url: None``) — delegated to MA, error 0,
-    and the 302-vs-0 discriminator is the url, not the provider name."""
+    """SPOTIFY_TRACK (unit-01, intent-8 fact 2: no top-level ``url``, and
+    ``provider_mappings: []`` — nothing local exists) — delegated to MA,
+    error 0, and the 302-vs-0 discriminator is the mapping, not the provider
+    name."""
     client, mock = ma_app
     row = await _track(client, SPOTIFY, "T1", "Get Lucky")
     body = await _fail_media(client, "/rest/download", 0, id=song_id(row["id"]))
@@ -779,7 +888,9 @@ async def test_signed_cache_expiry_re_resolves_without_re_querying_ma(ha_app, mo
 # --- criterion 5: counters byte-identical on EVERY branch (fact 7) ----------------------
 
 
-async def test_stream_and_download_never_touch_the_counters_across_all_branches(ha_app):
+async def test_stream_and_download_never_touch_the_counters_across_all_branches(
+    ha_app, monkeypatch
+):
     client, _, _ = ha_app
     media = await _track(client, LOCAL, "f-1", "Midnight City")
     outside = await _track(client, "local", "f-2", "Share Mount")
@@ -787,8 +898,10 @@ async def test_stream_and_download_never_touch_the_counters_across_all_branches(
     before = await _dump(client)
     for path in ("/rest/stream", "/rest/download"):
         assert await _moved_media(client, path, id=song_id(media["id"])) == HA_SIGNED_URL  # success
+        monkeypatch.setenv("SONDUIT_MA_LOCAL_PATH", "/share")  # the /share declination arm
         await _fail_media(client, path, 0, id=song_id(outside["id"]))  # honest 0
-        await _fail_media(client, path, 0, id=song_id(spotify["id"]))  # honest 0 (url None)
+        monkeypatch.setenv("SONDUIT_MA_LOCAL_PATH", "/media")
+        await _fail_media(client, path, 0, id=song_id(spotify["id"]))  # honest 0 (no mapping)
         await _fail_media(client, path, 70, id="tr-999999")  # missing row
         await _fail_media(client, path, 70, id="garbage")  # malformed id
     assert await _dump(client) == before  # play_count/last_played byte-identical

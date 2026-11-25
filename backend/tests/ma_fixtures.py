@@ -57,7 +57,10 @@ PROXY_PLAYLIST = "0f17" * 16
 PROVIDERS: list[dict[str, Any]] = [
     {
         "type": "music",
-        "domain": "filesystem",
+        # unit-01 (intent-8 fact 3): the local-disk provider's real MA domain
+        # is filesystem_local — the network filesystems are separate domains.
+        # "filesystem" (this fixture's old value) is not a real domain.
+        "domain": "filesystem_local",
         "name": "Local Files",
         "instance_id": LOCAL,
         "supported_features": ["browse", "search"],
@@ -100,9 +103,30 @@ LOCAL_TRACK: dict[str, Any] = {
     "media_type": "track",
     "uri": f"{LOCAL}://track/f-1",
     "duration": 245,
-    # unit-05 fact 10: MA's serialized Track.url — the signed-URL redirect
-    # gate. A local-file track carries its /media/ path here.
-    "url": "/media/local/Music/daft-punk/one.flac",
+    # unit-01 (intent-8 facts 2/4/7, B3 amendment): the serialized Track has
+    # NO top-level ``url``, and its track mapping carries ``url: null`` —
+    # ``_parse_track_impl`` (@2.10.13:2437) passes no ``url=``; live-verified
+    # ``"url": null`` on the add-on's ``music/item_by_uri`` (2026-11-25). The
+    # file identity is ``item_id`` (``file_item.relative_path``,
+    # provider-relative — live-verified shape
+    # ``"SonduitTest/ForkTest/0Alpha.mp3"``) COMPOSED with the
+    # operator-declared scan root (fact 7); MA's change token is ``details``
+    # (fact 4 — ``str(int(st_mtime))``). The test scan root is ``/media``
+    # (the add-on's media share), so this mapping composes the old
+    # fabricated-path value byte-for-byte and the redirect assertions stand.
+    "provider_mappings": [
+        {
+            "item_id": "local/Music/daft-punk/one.flac",
+            "provider_domain": "filesystem_local",
+            "provider_instance": LOCAL,
+            "available": True,
+            "in_library": True,
+            "is_unique": False,
+            "audio_format": {},
+            "url": None,
+            "details": "1730000000",
+        }
+    ],
     # A local track carries the full MB set in its own external_ids.
     "external_ids": [
         ["musicbrainz_recordingid", MB_LOCAL_RECORDING],
@@ -139,7 +163,7 @@ LOCAL_TRACK: dict[str, Any] = {
     },
 }
 
-# unit-05: a local-file track whose MA url is OUTSIDE the HA media_source
+# unit-05: a local-file track whose MA path is OUTSIDE the HA media_source
 # /media/ namespace (/share/...): the honest-error-0 arm of stream/download.
 # The provider is the bare ``local`` (not the ``local--1`` instance id) so
 # its uri cannot collide with the frozen "No Metadata" f-2 dispatch above.
@@ -154,7 +178,82 @@ LOCAL_TRACK_OUTSIDE: dict[str, Any] = {
     "artists": [],
     "album": None,
     "metadata": {"images": []},
-    "url": "/share/nas/music/two.flac",
+    # unit-01 (facts 2/4/7): same wire shape — the mapping carries
+    # ``url: null`` and the identity is the relative ``item_id``. This arm
+    # composes OUTSIDE the media namespace: its test declares the scan root
+    # as ``/share``, so eligibility's second gate (not the first) is what
+    # rejects it.
+    "provider_mappings": [
+        {
+            "item_id": "nas/music/two.flac",
+            "provider_domain": "filesystem_local",
+            "provider_instance": "local",
+            "available": True,
+            "in_library": True,
+            "is_unique": False,
+            "audio_format": {},
+            "url": None,
+            "details": "1730000001",
+        }
+    ],
+}
+
+# unit-01 D5's drift guard: a filesystem_local item whose dict carries ONLY a
+# top-level ``url`` and no ``provider_mappings`` — the shape ma_fixtures used
+# to invent and the real MA serialization never produces (intent-8 fact 2).
+# It MUST NOT redirect: it is the negative control proving stream/download
+# reads the mapping rather than a flat key, and the reason the fixture
+# correction above is verifiable rather than self-consistent. Pinned by
+# tests/test_sync_eligibility.py's AST walk (it is the sanctioned exception).
+LOCAL_TRACK_FLAT_URL: dict[str, Any] = {
+    "item_id": "f-3",
+    "provider": LOCAL,
+    "name": "Drift Guard",
+    "media_type": "track",
+    "uri": f"{LOCAL}://track/f-3",
+    "duration": 180,
+    "external_ids": [],
+    "artists": [],
+    "album": None,
+    "metadata": {"images": []},
+    "url": "/media/local/Music/daft-punk/drift.flac",
+}
+
+# unit-01 review F1 (kept after the B3 amendment as the primary-source arm):
+# a track built from MA 2.10.13's REAL track-mapping field set —
+# ``_parse_track_impl`` (``providers/filesystem_local/__init__.py:2437``)
+# passes only item_id / provider_domain / provider_instance / audio_format /
+# details / in_library, and the wire carries ``url`` as None (live-verified
+# on the HA add-on, 2026-11-25). ``ProviderMapping.url`` is documented
+# "link to provider details page if exists" (models 1.1.205
+# ``provider_mapping.py:34-35``) and no MA provider ever puts a filesystem
+# path — let alone a ``/media/`` one — in it. Under the declared-root
+# amendment this arm REDIRECTS (``item_id`` + scan root is the path source);
+# it is what the fabricated mapping ``url`` could never substitute for.
+LOCAL_TRACK_MA_REAL: dict[str, Any] = {
+    "item_id": "Music/daft-punk/get-lucky.flac",
+    "provider": LOCAL,
+    "name": "Get Lucky",
+    "media_type": "track",
+    "uri": f"{LOCAL}://track/Music/daft-punk/get-lucky.flac",
+    "duration": 240,
+    "external_ids": [],
+    "artists": [],
+    "album": None,
+    "metadata": {"images": []},
+    "provider_mappings": [
+        {
+            "item_id": "Music/daft-punk/get-lucky.flac",
+            "provider_domain": "filesystem_local",
+            "provider_instance": LOCAL,
+            "available": True,
+            "in_library": True,
+            "is_unique": None,
+            "audio_format": {"content_type": "flac", "sample_rate": 44100},
+            "url": None,
+            "details": "1730000002",
+        }
+    ],
 }
 
 SPOTIFY_TRACK: dict[str, Any] = {
@@ -164,8 +263,10 @@ SPOTIFY_TRACK: dict[str, Any] = {
     "media_type": "track",
     "uri": f"{SPOTIFY}://track/T1",
     "duration": 369,
-    # unit-05 fact 10: streaming-provider tracks carry no HA-servable url.
-    "url": None,
+    # unit-01 (facts 2/10): a streaming-provider track carries no
+    # HA-servable mapping — the real serialization has no top-level ``url``
+    # at all, and the mapping list is empty (nothing local exists).
+    "provider_mappings": [],
     # Streaming tracks anchor on the recording id; album/artist ids live on
     # the nested items (MA listings return full items here, ItemMappings in
     # shallower views).
@@ -475,13 +576,18 @@ _PLAYERS_BY_ID: dict[str, dict[str, Any]] = {p["player_id"]: p for p in PLAYERS}
 # Tracks resolvable by music/item_by_uri and used to stamp queue items:
 # the two full fixtures plus the "No Metadata" f-2 track from the local
 # browse listing (reused, not re-declared — single source of fixture truth),
-# plus the unit-05 /share-url arm (disjoint uri, dispatch untouched).
+# plus the unit-05 /share-url arm (disjoint uri, dispatch untouched), the
+# unit-01 flat-url drift guard, and the unit-01 review-F1 real-MA-shape arm
+# (all disjoint uris: the dispatch table is unchanged, only extended — D5's
+# extend-only rule).
 _TRACKS_BY_URI: dict[str, dict[str, Any]] = {
     track["uri"]: track
     for track in (
         LOCAL_TRACK,
         SPOTIFY_TRACK,
         LOCAL_TRACK_OUTSIDE,
+        LOCAL_TRACK_FLAT_URL,
+        LOCAL_TRACK_MA_REAL,
         next(item for item in _BROWSE_LOCAL_TOP if item.get("item_id") == "f-2"),
     )
 }

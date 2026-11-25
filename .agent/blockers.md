@@ -87,7 +87,7 @@ Format for new entries (append at the bottom, keep numbers):
   invariant 18 rather than deleting the pin.
 
 ## B3 — Subsonic stream/download reads a top-level item `url` that the real serialization never produces (2026-11-24)
-- Status: open (fix scheduled in `local-file-sync` unit-01, human-approved 2026-11-24 as intent 8 D5)
+- Status: closed (2026-11-25 — option (a′) declared-root, human-approved; closure record at the bottom of this entry)
 - What/why: `app/subsonic/media_api.py` gates its signed-URL redirect on
   `item.get("url")` from `music/item_by_uri`. Verified 2026-11-24 against
   primary sources (music-assistant-models 1.1.205 `media_item.py` /
@@ -108,3 +108,58 @@ Format for new entries (append at the bottom, keep numbers):
 - Disposition: fixed by `.ai-dlc/local-file-sync/unit-01-file-source-of-truth`
   (a second fix route — hotfix branch — was considered and rejected 2026-11-24).
   Do not re-report as new; do not "fix" it twice.
+- Update (2026-11-25, PR #53 review F1): unit-01 lands the READ correctly
+  (`file_mapping` now reads `provider_mappings[*].url`, the flat read is gone,
+  the drift guard is pinned) but does NOT close this blocker, because facts
+  1–2 are only half verified. What is verified: there is no top-level `url`.
+  What is not: that a *track* mapping carries the path. Against MA 2.10.6
+  source, `_parse_track_impl` (`providers/filesystem_local/__init__.py:
+  2450-2464`) passes no `url=` at all — only the Artist (`:2733`) and Album
+  (`:3266`) mappings get one, and those are provider-relative DIRECTORY paths
+  (`str(file_item.relative_path)`), never `/media/...`. The library-track
+  projection (`controllers/music/media/base.py:1683-1696`) emits
+  `'url', pm.url`, i.e. `null` on the wire; models 1.1.205
+  `provider_mapping.py:34` documents the field as "link to provider details
+  page if exists", and streaming providers use it as exactly that
+  (`url=f"https://tidal.com/track/{id}"`, providers/tidal/parsers.py:205).
+  A grep of all of MA 2.10.6 finds NO provider that writes a `/media/` path
+  into any mapping `url`. So the value the frozen contract mandates on the
+  track fixtures is one MA does not produce, and against a real MA the gate
+  still answers the honest error 0 — same symptom as before the fix, now for
+  a different reason. `LOCAL_TRACK_MA_REAL` / `_real_track_mapping()` are the
+  arms that pin this. BLOCKED ON A MAINTAINER FORK (see PR #53): where does
+  the HA-servable path actually come from — (a) compose `base_path` (the
+  provider's configured `CONF_PATH`, not observable in the item) with
+  `item_id`, (b) a different MA command/field not yet identified, or (c) B3
+  closes as won't-fix and Subsonic download delegates to MA.
+  SIZING WARNING (PR #53 round-2 design note): option (a) is NOT a one-line
+  edit to `file_mapping`. `file_mapping` requires a non-empty `str` `url`,
+  while MA's own reader requires `available` and then reads `item_id`, never
+  `url` (`_track_representative_path` :1431-1442, `_get_stream_details_for_track`
+  :3427-3441 → `resolve(item_id)`) — opposite field priorities. Adopting (a)
+  replaces which mapping field carries the path AND which qualifier gates it,
+  on top of the unreachable `CONF_PATH` operand.
+  The reviewer's anchor for (a): MA's own stream path is
+  `_get_stream_details_for_track` (`__init__.py:3413-3444`) →
+  `resolve(item_id)` + `get_absolute_path(base_path, path)`
+  (`helpers.py:519-530`), i.e. `item_id` IS the file-relative path and
+  `base_path` is the missing operand — but `get_absolute_path` joins `path`
+  onto `base_path` and rejects anything that escapes it, so MA never produces
+  a `/media/...` string and a naive prefix would not match MA's own semantics.
+  Options (a)/(b)
+  are new external facts and need a live-MA observation; the unit's own
+  verification protocol forbids the agent inventing them.
+- CLOSED (2026-11-25, amendment approved —
+  `.agent/reports/pr53-b3-fork-a-amendment-proposal.md`): the path source is
+  the operator-declared scan root (`SONDUIT_MA_LOCAL_PATH`, intent-8 fact 7)
+  joined with the track mapping's `item_id`, gated `available` + `/media/` —
+  option (a′). Facts re-anchored at MA **2.10.13** (the version the HA add-on
+  ships) and live-verified on that add-on against a synthetic test library:
+  `music/item_by_uri` shows track mapping `url: null` + relative `item_id`;
+  `config/providers/get` carries no `setup_data` and `values` no `path`, and
+  `config/providers/get_value key=path` errors — the pure-API variant of (a)
+  is dead; the album mapping's provider-relative `url` was the last (b)
+  candidate and it is a directory, not a servable path.
+  Residual OPERATOR smoke (non-blocking): re-run the two-curl check against
+  the real library once MA holds it; confirm the real scan root is under
+  `/media`.

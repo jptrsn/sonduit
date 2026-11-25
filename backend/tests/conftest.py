@@ -20,6 +20,8 @@ _SUBSONIC_ENV_VARS = ("SUBSONIC_USERNAME", "SUBSONIC_PASSWORD", "SUBSONIC_API_KE
 
 _INGRESS_ENV_VARS = ("SONDUIT_INGRESS_ALLOWLIST",)
 
+_SYNC_ENV_VARS = ("SONDUIT_MA_LOCAL_PATH",)
+
 
 @pytest.fixture(autouse=True)
 def _ingress_env_scrubbed(monkeypatch):
@@ -65,6 +67,19 @@ def _subsonic_env_scrubbed(monkeypatch):
     (review PR 8, F1). Tests that need a value (the env-bootstrap tests)
     delenv/setenv in the test body via _env, after this fixture runs."""
     for name in _SUBSONIC_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _sync_env_scrubbed(monkeypatch):
+    """Keep the suite hermetic (leak-class pattern, review PR 8 F1): media
+    reads SONDUIT_MA_LOCAL_PATH (intent-8 fact 7, B3 amendment) AT CALL
+    TIME, so a scan root exported on the dev host would silently flip
+    every eligibility arm from the honest 0 to a redirect — the assertion
+    that a fixture "answers the honest error 0" would be a lie. Tests that
+    need a value monkeypatch it in the test body, after this fixture
+    runs."""
+    for name in _SYNC_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
 
 
