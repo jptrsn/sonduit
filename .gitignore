@@ -43,13 +43,3 @@ frontend/.e2e-data/
 *.db
 *.db-wal
 *.db-shm
-
-# memory-distiller local state — must never be committed:
-#   memory-human-turn  its mere presence authorises adopt/dismiss/correct, so a
-#                      committed marker silently disables the human gate forever
-# The consolidation PR does commit .agent/candidates/ and .agent/threads/ — those
-# are the review surface, so they are deliberately NOT ignored here. That includes
-# .agent/threads/.ingested.json, the thread-ingest ledger: the nightly clone is
-# deleted and re-cloned every run, so if the ledger were ignored each run would
-# re-ingest every thread and append duplicate blocks and duplicate candidates.
-.agent/memory-human-turn
