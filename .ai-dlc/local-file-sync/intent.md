@@ -85,9 +85,11 @@ unit-01 and it must be answered by the human before emission.
   (invariant 12 / §6.4): the track's MA item has a `filesystem_local`-domain
   provider mapping (fact 3 — the local-disk provider; `filesystem_smb` /
   `filesystem_nfs` / `filesystem_google_drive` / `filesystem_onedrive` /
-  `webdav` are separate domains and **excluded**) whose `url` starts
-  `/media/` (inherited intent-6 fact 11's namespace). A non-eligible member
-  is not silently dropped: it appears in the manifest with
+  `webdav` are separate domains and **excluded**) whose `item_id` is a
+  non-empty relative path, with `available` true; the file path is the
+  operator-declared scan root joined with `item_id` (fact 7) and must land
+  in `/media/` (inherited intent-6 fact 11's namespace). A non-eligible
+  member is not silently dropped: it appears in the manifest with
   `sync: false` + a reason, so the client UI can say "streaming — cannot
   sync" instead of inventing one.
 - **Manifest = stateless, versioned, diffable (D3)** — the invariant-30
@@ -119,11 +121,11 @@ unit-01 and it must be answered by the human before emission.
 |---|---|---|
 | §6.4 (LOCKED) manifest + checksum + mtime + delta + budget | U3, U4 | stateless versioned manifest; MA `details` mtime (fact 4) + mapped-disk size/sha256 (D4); `max_bytes` prefix budget |
 | §6.4 resume, WiFi-only | — | resume = HA's Range-capable `FileResponse` (inherited fact 11) over the un-re-resolved signed URL; WiFi-only is the client's contract — documented in U6's docs, no server state |
-| §6.4 / invariant 12 "local-library files only" | U1, U3 | eligibility = `filesystem_local` domain + `/media/` path, expressed once (facts 2/3); non-eligible members `sync: false` + reason |
+| §6.4 / invariant 12 "local-library files only" | U1, U3 | eligibility = `filesystem_local` domain + declared-root join + `available` + `/media/` path, expressed once (facts 2/3/7); non-eligible members `sync: false` + reason |
 | FR-3.1 (REST: offline file sync manifests) | U2–U5 | `/api/sync/manifest`, `/api/sync/file/{track_id}` (302 only) |
 | FR-3.1 (background scrobble batch reconciliation) + US-10 | U5 | idempotent `POST /api/sync/scrobbles`; (c)-trigger counters via `update_playback_stats`; zero inserts |
 | US-10 (secure connect) | U2 | bearer apiKey / basic over `subsonic_credentials`; constant-time compares; identity from the credential row only (invariant 7's namespace, 25's lesson) |
-| Intent-6 offline download (fact 10 correction, D5) | U1 | `provider_mappings[*].url/details` source-of-truth fix in `media_api` + fixtures + shared eligibility helper; pin against the real serialization |
+| Intent-6 offline download (fact 10 correction, D5) | U1 | declared-root + `item_id` composition + `details` source-of-truth fix in `media_api` + fixtures + shared eligibility helper; pin against the real serialization |
 | US-05/06 + invariant 2 | U3, U5 | manifest/scrobble write zero `tracks` rows (byte-identity test); scrobble counters are UPDATEs |
 | Invariant 6 | U5 | batch counters stay GLOBAL on tracks (per-user history is intent 9, not smuggled here) |
 | Invariants 10/14 (Ingress) | U2–U5 | `/api/sync` rides the existing middleware; duality pinned |
@@ -146,22 +148,31 @@ below); HA apps docs = current.
    results through `_localized_json_response`
    (`controllers/webserver/controller.py:812–819, 872–884`) — model fields
    with name-localization only, no field injection.
-2. **The serialized item has no top-level `url`.**
-   `music_assistant_models/media_item.py` @1.1.205: `_MediaItemBase` fields
-   are `{item_id, provider, name, version, sort_name, uri, external_ids,
-   is_playable, media_type}`; `MediaItem` adds `{provider_mappings,
-   metadata, favorite, position, date_added}`; `Track` adds `{duration,
-   artists, last_played, album, disc_number, track_number,
-   audio_metadata}`. `ProviderMapping`
-   (`media_items/provider_mapping.py`) is
-   `{item_id, provider_domain, provider_instance, available, in_library,
-   is_unique, audio_format, url, details}` — **the file path is
-   `provider_mappings[*].url`** (fs_local constructs
-   `ProviderMapping(…, url=album_dir)` at `providers/filesystem_local/__init__.py:3266`
-   and `url=artist_path` at 2733 — the sites intent-6 fact 10 cited).
-   `ma_fixtures.py`'s top-level `"url"` keys (LOCAL_TRACK f-1, f-2) are a
-   fixture simplification that the real serialization never produces —
-   fixture drift (AGENTS.md's named trap).
+2. **The serialized item has no top-level `url`, and no file path in
+   `url` at all.** `music_assistant_models/media_item.py` @1.1.205:
+   `_MediaItemBase` fields are `{item_id, provider, name, version,
+   sort_name, uri, external_ids, is_playable, media_type}`; `MediaItem`
+   adds `{provider_mappings, metadata, favorite, position, date_added}`;
+   `Track` adds `{duration, artists, last_played, album, disc_number,
+   track_number, audio_metadata}`. `ProviderMapping`
+   (`media_items/provider_mapping.py`) is `{item_id, provider_domain,
+   provider_instance, available, in_library, is_unique, audio_format, url,
+   details}` — documented "link to provider details page if exists".
+   **For a track, MA never sets `url`** (`_parse_track_impl`,
+   providers/filesystem_local/`__init__.py` @2.10.13:2437 builds the
+   mapping with no `url=`; live-verified on the HA add-on 2.10.13 —
+   `url: null` on the wire). The sites intent-6 fact 10 cited set url only
+   on **folder-level** mappings — `url=artist_path` :2733, `url=album_dir`
+   :3271 — and those are provider-RELATIVE directories, not servable
+   paths. The track file identity is `item_id` = the provider-relative
+   path (`item_id=file_item.relative_path`; live:
+   `"SonduitTest/ForkTest/0Alpha.mp3"`), and MA's own reader of these
+   mappings gates on `available` and resolves the path as scan-root +
+   `item_id` (`_track_representative_path` :1429; `resolve` :1169 →
+   `get_absolute_path` :1207). `ma_fixtures.py`'s top-level `"url"` keys
+   (LOCAL_TRACK f-1, f-2) are fixture drift (AGENTS.md's named trap).
+   (Re-anchored 2026-11-25 at 2.10.13 with a live HA add-on observation;
+   supersedes the 2026-11-24 url-source reading.)
 3. **`filesystem_local` is the local-disk music provider domain.**
    `providers/filesystem_local/manifest.json` @2.10.6: `{"domain":
    "filesystem_local", "type": "music", "description": "Play music and
@@ -202,9 +213,22 @@ below); HA apps docs = current.
    2025.10.2: `LocalMediaView` GET returns `aiohttp.web.FileResponse`
    (**Range-capable** — resume), auth is `Authorization: Bearer` or the
    signed `?sign=` request, WS `media_source/resolve_media` returns the
-   absolute signed URL, expiry default 24 h. The redirect target of
-   `/api/sync/file` and (after U1's fix) Subsonic `stream`/`download` is
-   exactly that.
+    absolute signed URL, expiry default 24 h. The redirect target of
+    `/api/sync/file` and (after U1's fix) Subsonic `stream`/`download` is
+    exactly that.
+7. **The scan root is operator knowledge, not API output.** The provider's
+   scan root is read from `setup_data` (`base_path =
+   get_setup_value(CONF_PATH)`, `__init__.py` @2.10.13:234), and models
+   `ProviderConfig.__post_serialize__` never serializes `setup_data` over
+   the API; `config/providers/get`/`get_value` read only `values/…` — live
+   on the add-on: the payload has no `setup_data`, `values` has no `path`,
+   and `get_value key=path` errors. HA's media source serves only `/media`
+   (MA docs, "only the /media folder can be accessed"; in the add-on the
+   media share is mounted at `/media`). **Decision (human fork 2026-11-25):**
+   sonduit takes one operator-declared option — `SONDUIT_MA_LOCAL_PATH` —
+   and composes `path = join(SONDUIT_MA_LOCAL_PATH, mapping.item_id)`,
+   gated `available` + `/media/` (unit-01 frozen contract). Unset ⇒ nothing
+   is eligible (honest error 0 / `sync: false`), never a guessed root.
 
 ## Design decisions
 
@@ -295,10 +319,13 @@ write-amplification for files that may never sync.
 
 **D5 (human fork) — fold the fact-10 fix into this intent as U1 (TDD).**
 New shared `app/sync/eligibility.py` owns the mapping extraction
-(`file_mapping(item) -> FileMapping(url, details, domain, instance_id) |
-None`, per facts 2–4), `media_api._stream_or_download` switches from the
-top-level `item.get("url")` to `file_mapping(...)`, `ma_fixtures.py` moves
-the `url` keys into `provider_mappings` entries (plus `details`, real
+(`file_mapping(item, scan_root) -> FileMapping | None`, per facts 2–4 and
+7: qualify on domain + relative `item_id`, compose `scan_root + item_id`,
+traversal-guard; `FileMapping{url(composed), details, domain, instance_id,
+available}`), `media_api._stream_or_download` switches from the top-level
+`item.get("url")` to `eligible(item, scan_root=option)`, `ma_fixtures.py`
+moves the `url` keys into `provider_mappings` entries (track mappings
+carry `url: null` — the wire shape; plus `details`, real
 `filesystem_local` domain) — **the sanctioned exception to "existing
 fixtures frozen"**, justified by fact 1–2 (the current shape does not exist
 on the wire) and guarded: every existing test's *assertions* stay green,
@@ -369,11 +396,12 @@ untouched-code regressions at intent close).
   `item` dict → `file_mapping` call — nothing else; its docstring's fact-10
   citation updates to facts 2/4.
 - `backend/tests/ma_fixtures.py` (U1, sanctioned shape correction): items
-  carry `provider_mappings: [{item_id, provider_domain:
-  "filesystem_local", provider_instance: <instance>, url, details,
-  available: true, …}]` instead of top-level `url`; PROVIDERS fixture domain
-  → `filesystem_local`; a top-level-`url`-only fixture item is added as the
-  negative pin (must NOT redirect).
+  carry `provider_mappings: [{item_id (relative path), provider_domain:
+  "filesystem_local", provider_instance: <instance>, url: null (the track
+  wire shape — fact 2), details, available: true, …}]` instead of
+  top-level `url`; PROVIDERS fixture domain → `filesystem_local`; a
+  top-level-`url`-only fixture item is added as the negative pin (must NOT
+  redirect).
 - `backend/app/main.py` (U2): one `include_router` for `app.sync.api`
   beside the existing surfaces.
 - `app/config.yaml` (U6): `map: + {type: media, path: /media}` (read-only
@@ -476,3 +504,9 @@ untouched-code regressions at intent close).
   fix rides as this intent's unit-01), D6 (offline telemetry batch in this
   intent). `status: approved`. Do not re-litigate the rejected
   alternatives without new evidence.
+- **D5 amendment — B3 fork resolved 2026-11-25 (attended): option (a′)
+  declared-root** (`SONDUIT_MA_LOCAL_PATH` + `item_id` composition,
+  `available`-gated; the scan root is not API-observable — fact 7).
+  Live-verified on the HA MA add-on 2.10.13 against a synthetic test
+  library (real-library smoke remains operator duty). Full evidence and
+  the exact contract: `.agent/reports/pr53-b3-fork-a-amendment-proposal.md`.

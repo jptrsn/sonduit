@@ -87,7 +87,7 @@ Format for new entries (append at the bottom, keep numbers):
   invariant 18 rather than deleting the pin.
 
 ## B3 — Subsonic stream/download reads a top-level item `url` that the real serialization never produces (2026-11-24)
-- Status: open (fix scheduled in `local-file-sync` unit-01, human-approved 2026-11-24 as intent 8 D5)
+- Status: closed (2026-11-25 — option (a′) declared-root, human-approved; closure record at the bottom of this entry)
 - What/why: `app/subsonic/media_api.py` gates its signed-URL redirect on
   `item.get("url")` from `music/item_by_uri`. Verified 2026-11-24 against
   primary sources (music-assistant-models 1.1.205 `media_item.py` /
@@ -149,3 +149,17 @@ Format for new entries (append at the bottom, keep numbers):
   Options (a)/(b)
   are new external facts and need a live-MA observation; the unit's own
   verification protocol forbids the agent inventing them.
+- CLOSED (2026-11-25, amendment approved —
+  `.agent/reports/pr53-b3-fork-a-amendment-proposal.md`): the path source is
+  the operator-declared scan root (`SONDUIT_MA_LOCAL_PATH`, intent-8 fact 7)
+  joined with the track mapping's `item_id`, gated `available` + `/media/` —
+  option (a′). Facts re-anchored at MA **2.10.13** (the version the HA add-on
+  ships) and live-verified on that add-on against a synthetic test library:
+  `music/item_by_uri` shows track mapping `url: null` + relative `item_id`;
+  `config/providers/get` carries no `setup_data` and `values` no `path`, and
+  `config/providers/get_value key=path` errors — the pure-API variant of (a)
+  is dead; the album mapping's provider-relative `url` was the last (b)
+  candidate and it is a directory, not a servable path.
+  Residual OPERATOR smoke (non-blocking): re-run the two-curl check against
+  the real library once MA holds it; confirm the real scan root is under
+  `/media`.

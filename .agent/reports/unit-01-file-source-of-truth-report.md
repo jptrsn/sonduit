@@ -389,3 +389,74 @@ BLOCKERS — anything raised in .agent/blockers.md or escalated
     body's Frozen contract, Scope and Acceptance criteria are identical to the
     unit spec's (verified by diffing the four mirrored sections) — the fork is
     a defect in that shared contract, not a disagreement between the two.
+REVISION ROUND 3 — B3 path-source fork CLOSED, amendment executed (2026-11-25)
+
+The maintainer chose the fork: option (a'), operator-declared scan root,
+human-approved with the full spec text in
+`.agent/reports/pr53-b3-fork-a-amendment-proposal.md`. This round executes it.
+
+WHAT CHANGED (all four spec-chain seams moved together — spec, unit contract,
+blockers, invariant):
+  - `.ai-dlc/local-file-sync/intent.md`: fact 2 rewritten (track mapping `url`
+    is null on the wire — live-verified on the HA add-on 2026-11-25), NEW fact
+    7 (the scan root is operator knowledge: `setup_data` is never serialized,
+    `get_value key=path` errors), D5 amended, US/FR + domain-model rows
+    updated, fork footer.
+  - `.ai-dlc/local-file-sync/unit-01-…md`: Frozen contract rewritten to the
+    composition (`FileMapping.available`, `file_mapping(item, scan_root)`,
+    `eligible()` adds `available` + `/media/`, D-A1..D-A5), Build steps and
+    Completion criteria per the approved proposal section 4.2.
+  - `.agent/blockers.md` B3: Status -> closed, closure record appended
+    (live-verified facts at 2.10.13; the pure-API variant of (a) is dead;
+    the (b) candidate — the album-mapping relative `url` — is a directory).
+  - `.agent/invariants.md` invariant 32: rewritten to the composition-in-one-
+    place rule (declared root + `item_id`, traversal guard, `available` gates
+    `eligible()` only, total pick key `(instance_id, item_id, details or "")`).
+  - `eligibility.py`: `file_mapping(item, scan_root)` COMPOSES
+    `posixpath.normpath(posixpath.join(scan_root, item_id))` (D-A2), refuses
+    absolute/`..`/escaping `item_id` (D-A3), never reads the mapping's path
+    field (AST-pinned), total sort key (D-A4); `eligible()` adds MA's
+    `available` refusal (@2.10.13:1429) + `is_ha_served`;
+    `ma_local_scan_root(environ)` reads the `SONDUIT_MA_LOCAL_PATH` option
+    (D-A1, off => nothing eligible).
+  - `media_api.py`: branch gate is `eligible(item, scan_root=…)`; docstrings
+    re-cited (facts 2/4/7).
+  - Fixtures: track mappings carry `url: null` (the wire shape) + relative
+    `item_id`; `LOCAL_TRACK_MA_REAL` flips from the honest-0 arm to the
+    redirecting arm; NEW media tests: `/share`-root declination, unset-root
+    honest-0 (D-A1 pin), real-shape redirect with byte-equal content id.
+
+DEVIATIONS (declared):
+  - The proposal's "config.py: option" names a file this codebase does not
+    have; the option convention here is module-local env reads via pure
+    functions over `environ` (`main.py::_playback_events_enabled`). The
+    reader therefore lives in `eligibility.py` (invariant 32 keeps the rule
+    in one place) and `media_api` passes `os.environ` per call; `eligibility`
+    stays stdlib-pure — its import pin is now `["dataclasses", "posixpath"]`.
+  - `available` is gated strictly (`is True`): a truthy non-bool is not MA's
+    wire shape and is refused (sync-on-doubt never happens here).
+  - conftest gains a new autouse `_sync_env_scrubbed` group for the new
+    option (same leak-class pattern as `_static_env_scrubbed`).
+
+GATES (observed, this head):
+  - `cd backend && uv run pytest -q` -> 1292 passed (1 pre-existing
+    StarletteDeprecationWarning).
+  - `cd backend && uv run ruff check .` -> All checks passed.
+  - `cd backend && uv run ruff format --check .` -> 113 files already formatted.
+
+TWO-CLAIM RED OBSERVATION (AGENTS.md negative-test rule): with the url source
+reverted to the pre-amendment flat read (`item.get("url")`), all five
+eligibility arms fail together —
+`test_stream_media_item_redirects_to_ha_signed_url`,
+`test_stream_outside_media_share_answers_honest_zero`,
+`test_stream_flat_url_drift_guard_answers_honest_zero`,
+`test_stream_real_ma_track_shape_redirects_when_root_declared`,
+`test_stream_without_declared_scan_root_answers_honest_zero` (5 failed, then
+restored and 7 passed). The harness sees a known-present thing AND the drift.
+
+NOT VERIFIED (manual/human, non-blocking per B3's closure record):
+  - Container-level check against a real MA is excluded by the tests-only
+    device policy. Residual OPERATOR smoke: re-run the two-curl check against
+    the real library once MA holds it, and confirm the real scan root is
+    declared under `/media` (the add-on mounts the media share there; an
+    outside root => every arm honestly 0 by D-A1, never a wrong-file read).

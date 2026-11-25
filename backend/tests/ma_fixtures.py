@@ -103,29 +103,27 @@ LOCAL_TRACK: dict[str, Any] = {
     "media_type": "track",
     "uri": f"{LOCAL}://track/f-1",
     "duration": 245,
-    # unit-01 (intent-8 facts 2/4, D5): the serialized Track has NO top-level
-    # ``url``. The local-file path is ``provider_mappings[*].url`` and MA's
-    # change token is ``provider_mappings[*].details`` —
-    # ``str(int(st_mtime))`` (filesystem_local/helpers.py:151-175). The old
-    # top-level ``"url"`` key was fixture drift (blocker B3): code, tests and
-    # fixture agreed with each other and none matched MA. The shape is
-    # fact 2's complete ProviderMapping field table.
-    # HYPOTHETICAL, not observed (review F1): ``_parse_track_impl``
-    # (filesystem_local/__init__.py:2450-2464) passes no ``url=`` on a track
-    # and the library projection emits ``'url', pm.url`` → null, so no real MA
-    # track mapping carries this path. This fixture is the shape the frozen
-    # predicate ACCEPTS, not the shape MA SENDS — see LOCAL_TRACK_MA_REAL for
-    # the latter, and .agent/blockers.md B3 for the open path-source fork.
+    # unit-01 (intent-8 facts 2/4/7, B3 amendment): the serialized Track has
+    # NO top-level ``url``, and its track mapping carries ``url: null`` —
+    # ``_parse_track_impl`` (@2.10.13:2437) passes no ``url=``; live-verified
+    # ``"url": null`` on the add-on's ``music/item_by_uri`` (2026-11-25). The
+    # file identity is ``item_id`` (``file_item.relative_path``,
+    # provider-relative — live-verified shape
+    # ``"SonduitTest/ForkTest/0Alpha.mp3"``) COMPOSED with the
+    # operator-declared scan root (fact 7); MA's change token is ``details``
+    # (fact 4 — ``str(int(st_mtime))``). The test scan root is ``/media``
+    # (the add-on's media share), so this mapping composes the old
+    # fabricated-path value byte-for-byte and the redirect assertions stand.
     "provider_mappings": [
         {
-            "item_id": "f-1",
+            "item_id": "local/Music/daft-punk/one.flac",
             "provider_domain": "filesystem_local",
             "provider_instance": LOCAL,
             "available": True,
             "in_library": True,
             "is_unique": False,
             "audio_format": {},
-            "url": "/media/local/Music/daft-punk/one.flac",
+            "url": None,
             "details": "1730000000",
         }
     ],
@@ -180,21 +178,21 @@ LOCAL_TRACK_OUTSIDE: dict[str, Any] = {
     "artists": [],
     "album": None,
     "metadata": {"images": []},
-    # unit-01 (facts 2/4): same real shape — the path lives on the mapping,
-    # and eligibility's second gate (not the first) is what rejects it. The
-    # mapping `url` value is HYPOTHETICAL for the same reason LOCAL_TRACK's is
-    # (review F1 — MA sets no track-mapping `url`); this arm only needs a
-    # path-shaped value that `is_ha_served` rejects, which any of them is.
+    # unit-01 (facts 2/4/7): same wire shape — the mapping carries
+    # ``url: null`` and the identity is the relative ``item_id``. This arm
+    # composes OUTSIDE the media namespace: its test declares the scan root
+    # as ``/share``, so eligibility's second gate (not the first) is what
+    # rejects it.
     "provider_mappings": [
         {
-            "item_id": "f-2",
+            "item_id": "nas/music/two.flac",
             "provider_domain": "filesystem_local",
             "provider_instance": "local",
             "available": True,
             "in_library": True,
             "is_unique": False,
             "audio_format": {},
-            "url": "/share/nas/music/two.flac",
+            "url": None,
             "details": "1730000001",
         }
     ],
@@ -221,18 +219,17 @@ LOCAL_TRACK_FLAT_URL: dict[str, Any] = {
     "url": "/media/local/Music/daft-punk/drift.flac",
 }
 
-# unit-01 review F1: a track built from MA 2.10.6's REAL track-mapping field
-# set — `providers/filesystem_local/__init__.py:2450-2464` (`_parse_track_impl`)
+# unit-01 review F1 (kept after the B3 amendment as the primary-source arm):
+# a track built from MA 2.10.13's REAL track-mapping field set —
+# ``_parse_track_impl`` (``providers/filesystem_local/__init__.py:2437``)
 # passes only item_id / provider_domain / provider_instance / audio_format /
-# details / in_library, and the library-track projection
-# (`controllers/music/media/base.py:1683-1696`) emits `'url', pm.url`
-# explicitly, so `url` arrives as None. `ProviderMapping.url` is documented
+# details / in_library, and the wire carries ``url`` as None (live-verified
+# on the HA add-on, 2026-11-25). ``ProviderMapping.url`` is documented
 # "link to provider details page if exists" (models 1.1.205
-# `provider_mapping.py:34-35`) and no MA provider ever puts a filesystem path
-# — let alone a `/media/` one — in it. This fixture therefore answers the
-# honest error 0 today: it is the arm whose ABSENCE let the fabricated sibling
-# `url` pass every gate. It stays green under whichever way the pending
-# path-source fork resolves.
+# ``provider_mapping.py:34-35``) and no MA provider ever puts a filesystem
+# path — let alone a ``/media/`` one — in it. Under the declared-root
+# amendment this arm REDIRECTS (``item_id`` + scan root is the path source);
+# it is what the fabricated mapping ``url`` could never substitute for.
 LOCAL_TRACK_MA_REAL: dict[str, Any] = {
     "item_id": "Music/daft-punk/get-lucky.flac",
     "provider": LOCAL,

@@ -476,41 +476,33 @@ HA connection freezing under a command while every test that injects via
 direct `handle_command` (bypassing the reader) stays green. The
 single-frame contract is what HA automations key `request_id` listeners
 on; a double-fire silently duplicates automation actions.
-**32. A MA item has NO top-level `url`; where a local-file path legitimately
-comes from is OPEN pending B3 (intent 8, unit 01).**
-OPEN (PR #53 review F1 — needs a maintainer): only half of this entry's
-premise is verified. VERIFIED (music-assistant-models 1.1.205 `media_item.py`
-/ `provider_mapping.py` and MA 2.10.6's webserver serialization, intent-8
-facts 1-2): the serialized item has no top-level `url` field, so the old flat
-read was `None` against a real MA and intent 6's offline-download half
-answered the honest error 0 forever. NOT VERIFIED: that a *track* mapping
-carries the path —
-`_parse_track_impl`
-(`providers/filesystem_local/__init__.py:2450-2464`) passes no `url=` (only
-Artist `:2733` and Album `:3266` do, with provider-relative **directory**
-paths), the library projection (`controllers/music/media/base.py:1683-1696`)
-serializes `'url', pm.url` as `null`, and models 1.1.205 documents the field
-as "link to provider details page if exists" (streaming providers put
-`https://tidal.com/track/<id>` there). No MA 2.10.6 provider ever puts a
-`/media/` path in a mapping `url`. So `file_mapping` returns `None` for a real
-MA track and B3 is NOT yet closed — the path source is an unresolved fork
-(see `.agent/blockers.md` B3 and PR #53), and the `url` currently in the
-track fixtures is a value MA does not produce.
-ENFORCED (verified, and what units 03-05 may rely on today): eligibility for
-anything file-shaped is `app/sync/eligibility.py` — `file_mapping` (domain ==
-`filesystem_local` + non-empty str `url`, picked deterministically by
-`(provider_instance, item_id, url)` — total, per review F4) and
-`is_ha_served` (`/media/` prefix); `eligible` is the conjunction. Reading a
-flat `item.get("url")`, re-deriving the domain check, or hand-rolling the
-`/media/` prefix elsewhere is forbidden, as is giving a track fixture a
-top-level `url` (the one sanctioned exception is
-`ma_fixtures.LOCAL_TRACK_FLAT_URL`, which exists ONLY to carry that shape as
-the negative control and is pinned by an AST walk in
-`tests/test_sync_eligibility.py`).
+**32. The local-file path is composed ONCE, in `app/sync/eligibility.py`:**
+`posixpath.join(SONDUIT_MA_LOCAL_PATH, provider_mappings[*].item_id)` over a
+`filesystem_local` mapping, with `available` gating only inside `eligible()`
+(unit-03's reason attribution needs unavailable mappings visible to
+`file_mapping`), and a traversal guard on `item_id` (absolute, `..`-segment,
+or root-escaping ⇒ not eligible). The track mapping's `url` is NEVER a path
+source — MA never sets it on tracks (2.10.13 `_parse_track_impl` @2437;
+live-verified `url: null` on the wire) — and folder-level urls are
+provider-relative directories; `setup_data`, where MA keeps the scan root,
+is never read: models `ProviderConfig` never serializes it and
+`config/providers/get_value` errors on `path` (intent-8 fact 7, live-verified
+on the HA add-on 2026-11-25). Call sites use `eligible()`; reading a flat
+`item.get("url")`, re-deriving the domain check, or hand-rolling the
+`/media/` prefix or the join elsewhere is forbidden, as is giving a track
+fixture a top-level `url`. The deterministic pick key is
+`(provider_instance, item_id, details or "")` — total, per review F2. Track
+fixtures carry `url: null` (the wire shape); the one sanctioned flat-`url`
+fixture is `ma_fixtures.LOCAL_TRACK_FLAT_URL`, the negative control pinned
+by the AST walk in `tests/test_sync_eligibility.py`.
 WHY: the flat-key drift shipped through every gate because code, tests and
 fixture invented the same fictional key and agreed with each other (blocker
-B3, AGENTS.md's named fixture-drift trap realized). The AST pin and the
-drift-guard fixture are what make the next such drift a test failure instead
-of a consensus; `test_stream_flat_url_drift_guard_answers_honest_zero` and
+B3, AGENTS.md's named fixture-drift trap realized); the track-`url` reading
+was the second instance of the same trap, caught only by primary-source
+review (PR #53 F1). The AST pin, the drift-guard fixture, and the
+composition-in-one-place rule are what make the next such drift a test
+failure instead of a consensus;
+`test_stream_flat_url_drift_guard_answers_honest_zero` and
 `test_stream_media_item_redirects_to_ha_signed_url` fail together if the
-source line moves back.
+source line moves back. (Fork CLOSED 2026-11-25 together with B3 via the
+approved amendment `.agent/reports/pr53-b3-fork-a-amendment-proposal.md`.)
