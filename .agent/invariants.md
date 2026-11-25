@@ -41,7 +41,7 @@ surface it, do not silently pick a side.
 | 29 | U6 rule editor: smart rows keep both D6 context-menu actions (no kind-gating prop), dialog is the third event publisher, all editor controls render from the live catalog, smart rules span the whole table (e2e zeroes foreign ratings) | architecture |
 | 30 | The playlist mirror compares membership with a STATELESS `playlist_tracks` read — memoizing pushed URIs is forbidden (cold-boot write storm); mirror stays the intent's only MA-write surface, default off, hooks via `request_mirror_sync` on both playlist surfaces | architecture |
 | 31 | A command result fire is SCHEDULED as a strong-ref task — awaiting `listener.call` inline from `handle_command` self-deadlocks the listener's sole reader; exactly one result frame per command path | architecture |
-| 32 | A MA item's local-file path is `provider_mappings[*].url` — no top-level `url`; eligibility is `app/sync/eligibility.py` only, and only `LOCAL_TRACK_FLAT_URL` may carry a flat `url` | architecture |
+| 32 | No top-level `url` on a MA item; eligibility is `app/sync/eligibility.py` only, and only `LOCAL_TRACK_FLAT_URL` may carry a flat `url` — **OPEN: the track-mapping half of the path source is unforked (PR #53 / B3)** | architecture |
 
 ## Data layer
 
@@ -491,7 +491,21 @@ WHY: verified against music-assistant-models 1.1.205 `media_item.py` /
 `provider_mapping.py` and MA 2.10.6's webserver serialization (intent-8 facts
 1–2) — the serialized item has no `url` field, so the flat read was `None`
 against a real MA 2.10.6 and intent 6's offline-download half answered the
-honest error 0 forever. It shipped through every gate because code, tests and
+honest error 0 forever.
+OPEN (PR #53 review F1 — needs a maintainer, do not build on the sentence
+below): the FIRST sentence of this entry is only half verified. What IS
+verified is that there is no top-level `url`. What is NOT is that a *track*
+mapping carries the path: `_parse_track_impl`
+(`providers/filesystem_local/__init__.py:2450-2464`) passes no `url=` (only
+Artist `:2733` and Album `:3266` do, with provider-relative **directory**
+paths), the library projection (`controllers/music/media/base.py:1683-1696`)
+serializes `'url', pm.url` as `null`, and models 1.1.205 documents the field
+as "link to provider details page if exists" (streaming providers put
+`https://tidal.com/track/<id>` there). No MA 2.10.6 provider ever puts a
+`/media/` path in a mapping `url`. So `file_mapping` returns `None` for a real
+MA track and B3 is NOT yet closed — the path source is an unresolved fork
+(see `.agent/blockers.md` B3 and PR #53), and the `url` currently in the
+track fixtures is a value MA does not produce. It shipped through every gate because code, tests and
 fixture invented the same fictional key and agreed with each other (blocker
 B3, AGENTS.md's named fixture-drift trap realized). The AST pin and the
 drift-guard fixture are what make the next such drift a test failure instead

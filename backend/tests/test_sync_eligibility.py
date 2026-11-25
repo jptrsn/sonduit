@@ -60,6 +60,16 @@ def _mapping(**overrides):
     Every field is present by default so a test that overrides one field
     proves it read the right one; the values are the fixture's, so the
     eligibility tests and the media-redirect tests agree on one shape.
+
+    Review F2: this is the ``ProviderMapping`` FIELD TABLE (models 1.1.205
+    ``provider_mapping.py`` — what the dataclass can carry), NOT what MA 2.10.6
+    puts on a *track* mapping. ``_parse_track_impl``
+    (``providers/filesystem_local/__init__.py:2450-2464``) passes no ``url=``;
+    ``url`` is set on the Artist (``:2733``) and Album (``:3266``) mappings
+    only, and is documented "link to provider details page if exists". Tests
+    of the *qualification and ordering* rules run against this shape because
+    those rules are about ``url``; tests of what a real MA hands back run
+    against ``_real_track_mapping()`` below.
     """
     mapping = {
         "item_id": "f-1",
@@ -70,6 +80,32 @@ def _mapping(**overrides):
         "is_unique": False,
         "audio_format": {},
         "url": MEDIA_URL,
+        "details": DETAILS,
+    }
+    mapping.update(overrides)
+    return mapping
+
+
+def _real_track_mapping(**overrides):
+    """A TRACK mapping exactly as MA 2.10.6 serializes one (review F1).
+
+    ``_parse_track_impl`` (``providers/filesystem_local/__init__.py:2450-2464``)
+    constructs ``ProviderMapping(item_id, provider_domain, provider_instance,
+    audio_format, details, in_library)`` — no ``url=`` — and the library-track
+    projection (``controllers/music/media/base.py:1683-1696``) emits
+    ``'url', pm.url`` explicitly, so on the wire it is present as ``None``.
+    The CUE track (``cue.py:503-510``) is the same shape. ``item_id`` is
+    ``file_item.relative_path`` — provider-relative, not a ``/media/`` path.
+    """
+    mapping = {
+        "item_id": "Music/daft-punk/get-lucky.flac",
+        "provider_domain": LOCAL,
+        "provider_instance": "local--1",
+        "available": True,
+        "in_library": True,
+        "is_unique": None,
+        "audio_format": {"content_type": "flac", "sample_rate": 44100},
+        "url": None,
         "details": DETAILS,
     }
     mapping.update(overrides)
@@ -175,6 +211,28 @@ def test_item_id_breaks_the_instance_id_tie():
     )
     assert file_mapping(item) is not None
     assert file_mapping(item).url == "/media/a.flac"
+
+
+def test_exact_tie_on_instance_and_item_id_is_still_order_independent():
+    """Review F4: the pick key must be TOTAL. ``min()`` returns the FIRST
+    minimum, so with only ``(instance_id, item_id)`` two mappings sharing both
+    fields are settled by MA's list order — the dependence this rule exists to
+    remove (the mappings arrive from a ``JSON_GROUP_ARRAY`` projection with no
+    ordering guarantee). Same item, two mappings differing only in ``url``,
+    both list orders must agree."""
+
+    def pair(reversed_: bool) -> dict:
+        a = _mapping(item_id="same", provider_instance="i-a", url="/media/a.flac")
+        b = _mapping(item_id="same", provider_instance="i-a", url="/media/b.flac")
+        return _item(provider_mappings=[b, a] if reversed_ else [a, b])
+
+    forward, backward = pair(False), pair(True)
+    assert file_mapping(forward) == file_mapping(backward)
+    # And the winner is the value itself, not "whichever came first".
+    assert file_mapping(forward) is not None
+    assert file_mapping(forward).url == "/media/a.flac"
+    # Stable across repeated calls too (the manifest version hash depends on it).
+    assert file_mapping(backward) == file_mapping(backward)
 
 
 def test_non_local_mappings_do_not_block_a_local_one():
@@ -338,6 +396,10 @@ MALFORMED_ITEMS = [
         {"provider_mappings": [{"provider_domain": LOCAL, "provider_instance": "l", "url": None}]},
         id="null-url",
     ),
+    pytest.param(
+        {"provider_mappings": [_real_track_mapping()]},
+        id="ma-real-track-mapping",
+    ),
 ]
 
 
@@ -425,6 +487,80 @@ def test_eligible_is_none_when_there_is_no_mapping_at_all():
     ):
         assert file_mapping(item) is None
         assert eligible(item) is None
+
+
+# --- review F1: what a REAL MA 2.10.6 track mapping does (the missing arm) --------------
+
+
+def test_real_ma_track_mapping_is_not_a_file_mapping():
+    """Review F1: MA 2.10.6 never sets ``url`` on a TRACK mapping
+    (``_parse_track_impl``, providers/filesystem_local/__init__.py:2450-2464),
+    and the library projection (``controllers/music/media/base.py:1683-1696``)
+    serializes it as ``"url": null``. So the item a real MA hands back for a
+    local file is NOT recognized here.
+
+    This test is the arm whose absence let a fabricated mapping ``url`` pass
+    every gate: it documents the CURRENT behaviour, which is the honest error
+    0 (B3 stays open), not a crash. It is the evidence for the needs-human
+    escalation on this PR — the unit's frozen contract mandates
+    ``url = <the old top-level value>`` on a track mapping, a value no MA
+    provider ever produces (models 1.1.205 ``provider_mapping.py:34``:
+    "url = link to provider details page if exists")."""
+    item = _item(provider_mappings=[_real_track_mapping()])
+    assert file_mapping(item) is None
+    assert eligible(item) is None
+
+
+def test_details_survive_on_a_real_track_mapping_shape():
+    """The real-shape mapping is not disqualified by its other fields — it is
+    the ``url`` alone that fails the gate, so the fix has one clear seam."""
+    mapping = _real_track_mapping(url="/media/Music/daft-punk/get-lucky.flac")
+    item = _item(provider_mappings=[mapping])
+    assert file_mapping(item) == FileMapping(
+        url="/media/Music/daft-punk/get-lucky.flac",
+        details=DETAILS,
+        domain=LOCAL,
+        instance_id="local--1",
+    )
+
+
+# --- review F3: `available` is deliberately NOT part of the predicate -------------------
+
+
+@pytest.mark.parametrize("available", [False, None, "no", 0])
+def test_available_does_not_disqualify_a_mapping(available):
+    """Review F3, pinned as a DECISION rather than a silence. The frozen
+    predicate is domain + non-empty str ``url``; ``available`` never reaches
+    ``_qualifies``. MA's own reader refuses an unavailable mapping
+    (``_track_representative_path``, ``__init__.py:1431-1435`` — "a stale
+    library row, not a resolvable path"), so this is a deliberate divergence,
+    recorded in ``file_mapping``'s docstring: unit 03's manifest needs the
+    path in order to explain why an item cannot sync. If a later unit needs
+    MA's behaviour it changes HERE, once (invariant 32) — this test is what
+    makes a silent divergence impossible."""
+    item = _item(provider_mappings=[_mapping(available=available)])
+    mapping = file_mapping(item)
+    assert mapping is not None
+    assert mapping.url == MEDIA_URL
+
+
+# --- review F5: invariant 9's "asserted" half — the module's import surface -------------
+
+
+def test_eligibility_module_imports_nothing_but_the_stdlib_dataclass():
+    """Invariant 9 (sonduit never streams/buffers audio) is only "asserted" if
+    the shared rule itself can never reach a socket or a file. A static read
+    of the module's own imports (AST, like the fixture pin below): the only
+    import allowed is ``dataclasses``. An ``httpx``/``aiofiles``/``os`` import
+    here would put the bytes path back inside the rule every unit imports."""
+    source = (Path(__file__).parent.parent / "app" / "sync" / "eligibility.py").read_text()
+    imported: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.append(node.module)
+    assert imported == ["dataclasses"]
 
 
 # --- the fixture-shape pin (D5's drift guard, AC: not a grep) ---------------------------

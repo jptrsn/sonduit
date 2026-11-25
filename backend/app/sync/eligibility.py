@@ -5,15 +5,26 @@ dict ``app/ma/client.py:get_item_by_uri`` returns unchanged — invariant 18):
 
 1. ``file_mapping`` — "did MA hand out a local file for this item?" The real
    ``music/item_by_uri`` serialization has **no top-level ``url``** (intent-8
-   fact 2, music-assistant-models 1.1.205 ``media_item.py``): the path is
-   ``provider_mappings[*].url`` and MA's file-change token is
-   ``provider_mappings[*].details`` (fact 4 — ``str(int(st_mtime))``,
+   fact 2, music-assistant-models 1.1.205 ``media_item.py``); the path source
+   this rule reads is ``provider_mappings[*].url``, and MA's file-change token
+   is ``provider_mappings[*].details`` (fact 4 — ``str(int(st_mtime))``,
    ``providers/filesystem_local/helpers.py:151-175``). Only the
    ``filesystem_local`` provider domain counts (fact 3): the network
    filesystems are *separate* MA domains (``filesystem_smb``,
    ``filesystem_nfs``, ``filesystem_google_drive``, ``filesystem_onedrive``,
    ``webdav``), so the domain check doubles as invariant 12's scope guard
    (offline sync covers local-library files only).
+   OPEN (PR #53 review F1, B3): reading the mapping beats the old flat read —
+   a flat ``url`` really is never there — but MA 2.10.6 also does not set
+   ``url`` on a *track* mapping (``_parse_track_impl``,
+   ``providers/filesystem_local/__init__.py:2450-2464`` passes no ``url=``;
+   only Artist ``:2733``/Album ``:3266`` do, with provider-relative directory
+   paths), and the field is documented "link to provider details page". So for
+   a real track this predicate returns ``None`` and the caller answers the
+   honest error 0. Do NOT treat the ``url`` in ``ma_fixtures.LOCAL_TRACK`` as
+   MA's output. Where the HA-servable path legitimately comes from is a
+   maintainer fork (``.agent/blockers.md`` B3); until it is settled, this is
+   the rule's shape, not yet its wire-verified input.
 2. ``is_ha_served`` — "can Home Assistant actually serve this path?" Only the
    ``/media/`` namespace, which is what ``LocalMediaView`` serves with a
    Range-capable ``FileResponse`` (inherited intent-6 fact 11).
@@ -74,22 +85,45 @@ def _qualifies(mapping: dict) -> bool:
     )
 
 
-def _sort_key(mapping: dict) -> tuple[str, str]:
-    """The deterministic pick key: ``(instance_id, item_id)``.
+def _sort_key(mapping: dict) -> tuple[str, str, str]:
+    """The deterministic pick key: ``(instance_id, item_id, url)``.
 
-    MA's list order is not a contract, so the winner must not depend on it.
-    ``item_id`` is ordering-only (it is not part of the returned value), so a
-    missing one sorts first as ``""``; ``provider_instance`` is required by
-    ``_qualifies`` and is already a ``str`` by the time sorting runs.
+    MA's list order is not a contract, so the winner must not depend on it —
+    which means the key must be TOTAL, not just the ``(instance_id,
+    item_id)`` pair the contract names. ``min()`` returns the FIRST minimum,
+    so a pair-only key leaves an exact tie (two mappings sharing both fields,
+    reachable from the DB's ``JSON_GROUP_ARRAY`` projection of the mappings
+    table) settled by MA's list order — the very dependence this rule exists
+    to remove. ``url`` refines the pair without changing any decision the
+    pair already determines, so the winner is a pure function of the mapping
+    SET rather than of MA's ordering. ``item_id`` is ordering-only (it is not
+    part of the returned value), so a missing one sorts first as ``""``;
+    ``provider_instance`` and ``url`` are guaranteed ``str`` by ``_qualifies``.
     """
-    return (mapping["provider_instance"], _str_or_none(mapping.get("item_id")) or "")
+    return (
+        mapping["provider_instance"],
+        _str_or_none(mapping.get("item_id")) or "",
+        mapping["url"],
+    )
 
 
 def file_mapping(item: dict) -> FileMapping | None:
-    """The FIRST mapping (deterministic: sort by ``(instance_id, item_id)``
-    over ``provider_mappings``) whose domain is ``FILESYSTEM_LOCAL_DOMAIN``
-    and whose ``url`` is a non-empty ``str``; ``None`` when
-    ``provider_mappings`` is missing/not-a-list or no mapping qualifies."""
+    """The FIRST mapping over ``provider_mappings`` (deterministic: sort by
+    ``(instance_id, item_id)``, refined by ``url`` so the key is total — see
+    ``_sort_key``) whose domain is ``FILESYSTEM_LOCAL_DOMAIN`` and whose
+    ``url`` is a non-empty ``str``; ``None`` when ``provider_mappings`` is
+    missing/not-a-list or no mapping qualifies.
+
+    ``available`` deliberately does NOT qualify or disqualify a mapping: the
+    frozen predicate is the domain + ``url`` test above, and an unavailable
+    mapping is not a *different kind of file* — unit 03's manifest needs the
+    path to exist in order to report why an item cannot sync. MA's own reader
+    of these mappings does refuse one (``_track_representative_path``,
+    providers/filesystem_local/__init__.py:1431-1435 — "an unavailable
+    mapping is a stale library row, not a resolvable path"), so if a later
+    unit needs the MA-side behaviour it must ask for it here, once, rather
+    than re-deriving the predicate at its own call site (invariant 32).
+    """
     if not isinstance(item, dict):
         return None
     mappings = item.get("provider_mappings")

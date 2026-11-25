@@ -617,6 +617,30 @@ async def test_stream_flat_url_drift_guard_answers_honest_zero(ha_app):
     assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
 
 
+async def test_stream_real_ma_track_shape_answers_honest_zero(ha_app):
+    """Review F1's honest arm: ``LOCAL_TRACK_MA_REAL`` is a track built from
+    MA 2.10.6's REAL track-mapping field set — ``_parse_track_impl``
+    (providers/filesystem_local/__init__.py:2450-2464) sets no ``url``, and the
+    library projection (controllers/music/media/base.py:1683-1696) serializes
+    ``'url', pm.url`` as null. Reading the mapping (rather than a flat key) is
+    necessary but NOT sufficient: against a real MA this item still answers
+    the honest error 0, which is why blocker B3 needs the path-source fork this
+    PR escalates. Same harness shape as the flat-url guard: the MA lookup
+    really happened and no signed leg was attempted, and the fabricated-url
+    twin in the same app still 302s."""
+    client, mock, server = ha_app
+    real = await _track(client, LOCAL, "Music/daft-punk/get-lucky.flac", "Get Lucky")
+    body = await _fail_media(client, "/rest/stream", 0, id=song_id(real["id"]))
+    assert body["error"]["message"] == NOT_SERVED
+    assert body["error"]["helpUrl"] == HELP_URL
+    assert _ma_command_count(mock, "music/item_by_uri") == 1  # item consulted
+    assert _resolve_frames(server) == []  # gated before the signed leg
+    download_body = await _fail_media(client, "/rest/download", 0, id=song_id(real["id"]))
+    assert download_body == body  # stream/download share one impl
+    media = await _track(client, LOCAL, "f-1", "Midnight City")  # fabricated-url twin
+    assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
+
+
 async def test_stream_smb_url_answers_same_honest_zero(ma_app, monkeypatch):
     """``smb://`` arm via a test-local registration in the mock's own dispatch
     dict (monkeypatch.setitem: zero new machinery, restored after the test):

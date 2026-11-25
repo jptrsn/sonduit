@@ -110,6 +110,12 @@ LOCAL_TRACK: dict[str, Any] = {
     # top-level ``"url"`` key was fixture drift (blocker B3): code, tests and
     # fixture agreed with each other and none matched MA. The shape is
     # fact 2's complete ProviderMapping field table.
+    # HYPOTHETICAL, not observed (review F6): ``_parse_track_impl``
+    # (filesystem_local/__init__.py:2450-2464) passes no ``url=`` on a track
+    # and the library projection emits ``'url', pm.url`` → null, so no real MA
+    # track mapping carries this path. This fixture is the shape the frozen
+    # predicate ACCEPTS, not the shape MA SENDS — see LOCAL_TRACK_MA_REAL for
+    # the latter, and .agent/blockers.md B3 for the open path-source fork.
     "provider_mappings": [
         {
             "item_id": "f-1",
@@ -175,7 +181,10 @@ LOCAL_TRACK_OUTSIDE: dict[str, Any] = {
     "album": None,
     "metadata": {"images": []},
     # unit-01 (facts 2/4): same real shape — the path lives on the mapping,
-    # and eligibility's second gate (not the first) is what rejects it.
+    # and eligibility's second gate (not the first) is what rejects it. The
+    # mapping `url` value is HYPOTHETICAL for the same reason LOCAL_TRACK's is
+    # (review F6 — MA sets no track-mapping `url`); this arm only needs a
+    # path-shaped value that `is_ha_served` rejects, which any of them is.
     "provider_mappings": [
         {
             "item_id": "f-2",
@@ -210,6 +219,44 @@ LOCAL_TRACK_FLAT_URL: dict[str, Any] = {
     "album": None,
     "metadata": {"images": []},
     "url": "/media/local/Music/daft-punk/drift.flac",
+}
+
+# unit-01 review F1: a track built from MA 2.10.6's REAL track-mapping field
+# set — `providers/filesystem_local/__init__.py:2450-2464` (`_parse_track_impl`)
+# passes only item_id / provider_domain / provider_instance / audio_format /
+# details / in_library, and the library-track projection
+# (`controllers/music/media/base.py:1683-1696`) emits `'url', pm.url`
+# explicitly, so `url` arrives as None. `ProviderMapping.url` is documented
+# "link to provider details page if exists" (models 1.1.205
+# `provider_mapping.py:34-35`) and no MA provider ever puts a filesystem path
+# — let alone a `/media/` one — in it. This fixture therefore answers the
+# honest error 0 today: it is the arm whose ABSENCE let the fabricated sibling
+# `url` pass every gate. It stays green under whichever way the pending
+# path-source fork resolves.
+LOCAL_TRACK_MA_REAL: dict[str, Any] = {
+    "item_id": "Music/daft-punk/get-lucky.flac",
+    "provider": LOCAL,
+    "name": "Get Lucky",
+    "media_type": "track",
+    "uri": f"{LOCAL}://track/Music/daft-punk/get-lucky.flac",
+    "duration": 240,
+    "external_ids": [],
+    "artists": [],
+    "album": None,
+    "metadata": {"images": []},
+    "provider_mappings": [
+        {
+            "item_id": "Music/daft-punk/get-lucky.flac",
+            "provider_domain": "filesystem_local",
+            "provider_instance": LOCAL,
+            "available": True,
+            "in_library": True,
+            "is_unique": None,
+            "audio_format": {"content_type": "flac", "sample_rate": 44100},
+            "url": None,
+            "details": "1730000002",
+        }
+    ],
 }
 
 SPOTIFY_TRACK: dict[str, Any] = {
@@ -532,9 +579,10 @@ _PLAYERS_BY_ID: dict[str, dict[str, Any]] = {p["player_id"]: p for p in PLAYERS}
 # Tracks resolvable by music/item_by_uri and used to stamp queue items:
 # the two full fixtures plus the "No Metadata" f-2 track from the local
 # browse listing (reused, not re-declared — single source of fixture truth),
-# plus the unit-05 /share-url arm (disjoint uri, dispatch untouched) and the
-# unit-01 flat-url drift guard (also a disjoint uri: the dispatch table is
-# unchanged, only extended — D5's extend-only rule).
+# plus the unit-05 /share-url arm (disjoint uri, dispatch untouched), the
+# unit-01 flat-url drift guard, and the unit-01 review-F1 real-MA-shape arm
+# (all disjoint uris: the dispatch table is unchanged, only extended — D5's
+# extend-only rule).
 _TRACKS_BY_URI: dict[str, dict[str, Any]] = {
     track["uri"]: track
     for track in (
@@ -542,6 +590,7 @@ _TRACKS_BY_URI: dict[str, dict[str, Any]] = {
         SPOTIFY_TRACK,
         LOCAL_TRACK_OUTSIDE,
         LOCAL_TRACK_FLAT_URL,
+        LOCAL_TRACK_MA_REAL,
         next(item for item in _BROWSE_LOCAL_TOP if item.get("item_id") == "f-2"),
     )
 }

@@ -13,8 +13,9 @@ GO/NO-GO CHECK
     real `music/item_by_uri` serialization produces, and the drift guard
     (a flat-url item) must NOT redirect.
   Did you run it: YES
-  What you observed: `uv run pytest -q` → **1270 passed, 1 warning** (1219
-    inherited green unmodified + 51 new). The eligibility tests were red
+  What you observed: `uv run pytest -q` → **1280 passed, 1 warning** (1219
+    inherited green unmodified + 61 new; 51 at the first head, +10 on the
+    review revision — see REVISION below). The eligibility tests were red
     BEFORE the module existed (collection error, `No module named
     'app.sync'`); the redirect tests were red against the corrected fixtures
     BEFORE the source line moved (13 failed); and reverting the source line
@@ -25,7 +26,8 @@ GO/NO-GO CHECK
     1–4, not re-derived: container/live-MA checks are NOT VERIFIED.
 
 STEPS (the unit's four build steps, in order)
-  - Step 1 `tests/test_sync_eligibility.py` written FIRST (50 tests) →
+  - Step 1 `tests/test_sync_eligibility.py` written FIRST (22 functions /
+    50 cases at that head) →
     red: `ModuleNotFoundError: No module named 'app.sync'` (collection error,
     1 error). The file is the specification; nothing in `app/` was written
     yet.
@@ -152,6 +154,30 @@ DEVIATIONS — anything not done as the unit specified
     `filesystem_smb` `provider_mappings` entry. Assertions unchanged; the
     item shape had to become real for the test to probe the domain gate at
     all (with a flat key it would pass for the wrong reason after the fix).
+  - **Review F4, declared because it refines the frozen contract's literal
+    wording**: the contract says "sort by `(instance_id, item_id)`". The
+    implementation sorts by `(instance_id, item_id, url)`. The pair is not a
+    total order and `min()` returns the FIRST minimum, so an exact tie (two
+    qualifying mappings sharing both fields — reachable from MA's
+    `JSON_GROUP_ARRAY` projection of the mappings table, which carries no
+    ordering guarantee) was settled by MA's list order, which is precisely the
+    dependence the rule exists to remove. `url` refines the pair without
+    changing any decision the pair already determined, so every AC-asserted
+    ordering outcome (`test_first_pick_is_by_instance_id_not_list_order`,
+    `test_item_id_breaks_the_instance_id_tie`, the AC's "sort order is
+    asserted with a two-`filesystem_local`-mapping item") is unchanged; only
+    the undefined case gained a definition. Pinned by
+    `test_exact_tie_on_instance_and_item_id_is_still_order_independent`, and
+    the two-claim rule was run on it (pair-only key → that test alone goes
+    red). Flagged here for the same maintainer who owns the F1 fork, since it
+    touches frozen text.
+  - **Review F1, new fixture (declared)**: `LOCAL_TRACK_MA_REAL` is a fifth
+    local-track fixture and is NOT sanctioned by the frozen contract — it is
+    the honest shape MA actually produces, added as the review's requested
+    arm. It is registered in `_TRACKS_BY_URI` (extend-only, disjoint uri) so
+    the mock can serve it; its `url` is `None`, so the AST pin's
+    provider_mapping-entry rule holds and no top-level `url` is introduced.
+    It changes no existing assertion.
   - The unit spec's frozen text says `media_api`'s gate reads
     `file_mapping(item)` … `is_ha_served(mapping)`. Implemented exactly so,
     which makes the internal `eligible()` helper unused by `media_api` (the
@@ -162,9 +188,81 @@ DEVIATIONS — anything not done as the unit specified
     the four sanctioned ways (plus `LOCAL_TRACK_FLAT_URL` registration in
     `_TRACKS_BY_URI`, required for the mock to serve it at all).
 
+REVISION — PR #53 review (2026-11-25, head 1883783d → this head)
+  Seven findings; each verified against MA 2.10.6 / models 1.1.205 source
+  before acting, and the three code ones reproduced by execution on the
+  reviewed head.
+  - F1 (blocking, VERIFIED, escalated): the review is right, and the cause is
+    the frozen contract, not the implementation — it commands
+    `"url": <the old top-level value>` on a TRACK mapping, which MA never
+    produces (`_parse_track_impl` passes no `url=`; the DB projection emits
+    `'url', pm.url` → null; models document the field as a provider details
+    page and tidal puts `https://tidal.com/track/<id>` there; no MA provider
+    writes a `/media/` path into any mapping `url`). Reproduced: the real
+    track mapping returns `None` from `file_mapping`/`eligible`. NOT fixed by
+    code, because every candidate path source (compose `CONF_PATH` +
+    `item_id`; another MA field) would be a NEW external fact that this
+    environment cannot observe — inventing one is exactly the B3 failure mode.
+    Escalated `needs-human` with the fork written out in `.agent/blockers.md`
+    B3; invariant 32 flagged OPEN (its first sentence overclaimed what facts
+    1–2 prove); the three fabricated-`url` fixtures documented in place as the
+    hypothetical shape the predicate accepts. Evidence added: `LOCAL_TRACK_MA_REAL`
+    + `_real_track_mapping()` + `test_real_ma_track_mapping_is_not_a_file_mapping`
+    + `test_stream_real_ma_track_shape_answers_honest_zero` (the honest arm
+    whose absence let the drift through — it asserts today's real-MA behaviour,
+    error 0, and stays green under any resolution of the fork).
+  - F2 (VERIFIED, fixed as documentation): `_mapping()`'s "COMPLETE field
+    table" claim was misleading — it is the ProviderMapping dataclass shape,
+    not MA's track mapping. Docstring now says which is which and points the
+    real-shape tests at `_real_track_mapping()`.
+  - F3 (VERIFIED, fixed as a pinned decision): `_qualifies` never reads
+    `available` (executed: `False`/`None`/`"no"` all still qualify). The
+    frozen predicate does not include it and unit 03's manifest needs the path
+    to explain a non-syncable item, so rather than silently diverge from MA's
+    `_track_representative_path` (`__init__.py:1431-1435`) the divergence is
+    now written into `file_mapping`'s docstring and pinned by
+    `test_available_does_not_disqualify_a_mapping` (4 params), so a later unit
+    cannot re-derive the predicate quietly (invariant 32).
+  - F4 (VERIFIED, fixed): `min()` returns the FIRST minimum, so the pair key
+    left an exact tie settled by MA's list order. Key is now total
+    (`instance_id, item_id, url`). Two-claim rule executed: reverting the key
+    to the pair turns ONLY the new
+    `test_exact_tie_on_instance_and_item_id_is_still_order_independent` red
+    (1 failed, 58 passed); restored → green.
+  - F5 (VERIFIED, a real gap in MY report, fixed): the report claimed
+    invariant 9 was "intact by construction **and asserted**" while no test
+    asserted it — the cited `test_media_api_imports_no_counter_writer` only
+    checks `not hasattr(media_api, "update_playback_stats")` and would stay
+    green if `eligibility.py` imported `httpx` and `os`. Added
+    `test_eligibility_module_imports_nothing_but_the_stdlib_dataclass`: an AST
+    read of the module's own import list, which must equal `["dataclasses"]`.
+    The claim is now backed by the assert it described.
+  - F6 (VERIFIED, recorded not fixed): `frontend/src/test/fixtures.ts:58`
+    still carries `domain: 'filesystem'` for the local provider — the same
+    fact-3 drift this unit removes on the backend. Confirmed harmless today
+    (`lib/types.ts:156` types the field; nothing in `frontend/src` reads or
+    branches on `.domain`), so this unit's quartet passes with it, but it is
+    drift. Reported in the PR body under `FINDINGS (not fixed)` (the skill's
+    route for adjacent problems) and flagged for U6's integration surface
+    rather than widened into this unit's scope.
+  - F7 (VERIFIED, fixed): step 1 said "(50 tests)"; the file defines 22
+    functions and collects 50 cases. Both numbers now stated separately with
+    the command that measures each (`grep -c '^def test_'` and
+    `--collect-only`): 22 functions / 50 cases at the reviewed head, 27
+    functions / 59 cases at this head.
+  - Also added, beyond the review's wording (F1/F2's intent): the two
+    fixtures whose mapping `url` is invented (`LOCAL_TRACK`,
+    `LOCAL_TRACK_OUTSIDE`) now carry an in-place `HYPOTHETICAL, not observed`
+    comment naming the source line that proves MA does not produce the value
+    (`__init__.py:2450-2464`) and pointing at `LOCAL_TRACK_MA_REAL` for the
+    shape MA does send, so a reader auditing eligibility cannot mistake the
+    fixture for reality. `LOCAL_TRACK_FLAT_URL` already declared itself the
+    shape "the real MA serialization never produces"; left as is.
+
 GATES
   `cd backend && uv run pytest -q` →
-    `1270 passed, 1 warning in 155.87s (0:02:35)`  (exit 0)
+    `1280 passed, 1 warning in 157.60s (0:02:37)`  (exit 0)
+    (revision head; was `1270 passed` at 1883783d, baseline `1219`)
     (the 1 warning is the pre-existing Starlette
     `StarletteDeprecationWarning: Using httpx with starlette.testclient is
     deprecated` from site-packages, present on the untouched baseline too)
@@ -194,10 +292,11 @@ ASSUMPTIONS — ambiguities resolved by minimal interpretation
     change token), not an eligibility input. Pinned by
     `test_details_may_be_absent_and_the_mapping_still_qualifies`.
   - `file_mapping`'s "sort by `(instance_id, item_id)`" read as ascending
-    string sort on the PAIR, first qualifying winner wins (`min`), with
-    missing `item_id` sorting as `""`. `min` over the filtered candidates is
-    deterministic regardless of MA's list order, which is the point of the
-    pin.
+    string sort, first qualifying winner wins (`min`), with missing `item_id`
+    sorting as `""` — and, since the review, with `url` appended so the key is
+    total (see DEVIATIONS: an exact pair-tie was otherwise settled by MA's
+    list order). `min` over the filtered candidates is deterministic
+    regardless of MA's list order, which is the point of the pin.
   - `is_ha_served` is `startswith("/media/")` exactly — so bare `/media`
     is NOT served and `/mediaextra/…` is not. Pinned both ways.
   - `LOCAL_TRACK_FLAT_URL` (spec: "a `filesystem_local`-item whose dict
