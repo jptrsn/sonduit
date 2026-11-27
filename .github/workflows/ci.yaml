@@ -26,6 +26,8 @@ name: CI
 # the whole CI suite. Branch protection is unavailable on this private repo,
 # so the required-check strings above name nothing - those two statuses plus
 # this workflow's own green runs are the only merge gate that exists.
+# Both publishers scope to PRs whose head ref matches the factory branch_prefix,
+# so ordinary human PRs carry no software-factory/* checks at all.
 
 on:
   pull_request:
@@ -47,7 +49,7 @@ jobs:
     # without it a failing gate skips this job, the status stays absent, and the
     # PR parks with no readable signal. Keep needs in sync with job renames - a
     # dropped job silently shrinks what this status claims to cover.
-    if: always() && github.event_name == 'pull_request' && github.base_ref == 'develop'
+    if: always() && github.event_name == 'pull_request' && github.base_ref == 'develop' && startsWith(github.event.pull_request.head.ref, 'factory/issue')
     needs: [gates, frontend, e2e]
     runs-on: ubuntu-24.04
     permissions:
