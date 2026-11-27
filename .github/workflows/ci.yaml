@@ -18,6 +18,14 @@ name: CI
 #                 the release PR ran the gates on its merge ref, and the v*
 #                 tag run is the only CI on the landed commit. Tag runs are a
 #                 release-quality signal only; they gate nothing on main.
+#
+# Factory gate: the delivery watchdog merges a factory PR only when the
+# commit statuses software-factory/review and software-factory/tests are
+# both success on its exact head. review is published by factory-gate.yaml;
+# tests is published by the factory-tests aggregator below, which mirrors
+# the whole CI suite. Branch protection is unavailable on this private repo,
+# so the required-check strings above name nothing - those two statuses plus
+# this workflow's own green runs are the only merge gate that exists.
 
 on:
   pull_request:
@@ -26,7 +34,43 @@ on:
     branches: [develop, 'release/v*', 'hotfix/*']
     tags: ['v*']
 
+permissions:
+  contents: read
+  statuses: write  # factory-tests publishes software-factory/tests; read-only otherwise
+
 jobs:
+  factory-tests:
+    # Aggregates the CI suite into the software-factory/tests commit status the
+    # delivery watchdog requires. Statuses go to the PR head SHA (event payload),
+    # never GITHUB_SHA - on pull_request events that is the merge ref commit, and
+    # the watchdog reads statuses only for pr.head.sha. always() is required:
+    # without it a failing gate skips this job, the status stays absent, and the
+    # PR parks with no readable signal. Keep needs in sync with job renames - a
+    # dropped job silently shrinks what this status claims to cover.
+    if: always() && github.event_name == 'pull_request' && github.base_ref == 'develop'
+    needs: [gates, frontend, e2e]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Publish software-factory/tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GATES: ${{ needs.gates.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          E2E: ${{ needs.e2e.result }}
+        run: |
+          S=success
+          for r in "$GATES" "$FRONTEND" "$E2E"; do
+            [ "$r" = "success" ] || S=failure
+          done
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$S" -f context=software-factory/tests \
+            -f "description=CI suite $S (gates=$GATES frontend=$FRONTEND e2e=$E2E)" \
+            -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
   gates:
     # pinned: ubuntu-latest migrates to a new base image 2026-10-19
     runs-on: ubuntu-24.04
