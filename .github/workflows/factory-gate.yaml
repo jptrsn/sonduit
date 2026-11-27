@@ -1,0 +1,109 @@
+name: Factory gate
+
+# Publishes the commit status `software-factory/review` that the OpenHands
+# delivery watchdog requires before it will merge a factory pull request
+# (`software-factory/tests` is published by the `factory-tests` aggregator in
+# ci.yaml). This is the GitHub-native stand-in for the hosted review-status
+# automation: it runs with GITHUB_TOKEN, reads reviews through the API, and
+# posts the status itself. The watchdog reads /commits/{sha}/statuses and does
+# not filter by status creator, so a workflow-published status is authoritative.
+#
+# The verdict token is the closing line the reviewer's publication module
+# appends itself (see OpenHands/extensions skills/github-pr-reviewer):
+#   "✅ APPROVED" -> success | "🔄 CHANGES REQUESTED" -> failure | "⏸ INCONCLUSIVE" -> pending
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: factory-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: review gate
+    if: github.event.pull_request.base.ref == 'develop'
+    runs-on: ubuntu-24.04
+    env:
+      REVIEWER_LOGIN: openhandsbot
+      GH_TOKEN: ${{ github.token }}
+      API: https://api.github.com/repos/${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Decide and publish software-factory/review
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          api, pr, sha = os.environ["API"], os.environ["PR"], os.environ["SHA"]
+          reviewer = os.environ["REVIEWER_LOGIN"].lower()
+          token = os.environ["GH_TOKEN"]
+
+          def request(path, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  (path if path.startswith("http") else api + path), data=data,
+                  method="POST" if data else "GET",
+                  headers={"Authorization": f"Bearer {token}",
+                           "Accept": "application/vnd.github+json",
+                           "Content-Type": "application/json",
+                           "X-GitHub-Api-Version": "2022-11-28"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return r.read()
+
+          def post(state, description):
+              request(f"/statuses/{sha}", {"state": state,
+                  "context": "software-factory/review",
+                  "description": description[:140],
+                  "target_url": os.environ["RUN_URL"]})
+              print(f"software-factory/review -> {state}: {description}")
+
+          TOKENS = {
+              "\u2705 APPROVED": ("success", "review approved"),
+              "\U0001f504 CHANGES REQUESTED": ("failure", "review requested changes"),
+              "\u23f8 INCONCLUSIVE": ("pending", "review inconclusive (maintainer or host tools needed)"),
+          }
+
+          # The reviewer worker appends an "LLM profile: X · Model: Y" provenance
+          # footer and an HTML run marker AFTER the verdict line, and may wrap the
+          # verdict in markdown decoration. Strip all three or every review the
+          # reviewer publishes reads as "no verdict token" and parks the PR.
+          PROVENANCE = re.compile(r"LLM profile: .* \u00b7 Model: .*")
+          DECORATION = " \t*_>`#|"
+
+          def closing_line(body):
+              lines = [l for l in (body or "").splitlines()
+                       if not PROVENANCE.fullmatch(l.strip())]
+              body = re.sub(r"<!--.*?-->", "", "\n".join(lines), flags=re.S)
+              for line in reversed(body.splitlines()):
+                  text = line.strip().strip(DECORATION).strip()
+                  if text:
+                      return text
+              return ""
+
+          reviews = json.loads(request(f"/pulls/{pr}/reviews?per_page=100"))
+          eligible = [r for r in reviews
+                      if (r.get("user") or {}).get("login", "").lower() == reviewer
+                      and r.get("commit_id") == sha
+                      and r.get("state") in {"APPROVED", "COMMENTED", "CHANGES_REQUESTED"}]
+          if not eligible:
+              post("pending", f"awaiting review from {reviewer} on {sha[:7]}")
+              raise SystemExit(0)
+          latest = max(eligible, key=lambda r: r.get("submitted_at") or "")
+          closing = closing_line(latest.get("body"))
+          for token_text, (state, description) in TOKENS.items():
+              if closing.endswith(token_text):
+                  post(state, f"{description} [{latest['state']}] on {sha[:7]}")
+                  break
+          else:
+              post("pending", f"no verdict token on closing line [{latest['state']}] on {sha[:7]}")
+          PY
