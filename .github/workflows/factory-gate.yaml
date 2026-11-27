@@ -31,7 +31,10 @@ concurrency:
 jobs:
   review:
     name: review gate
-    if: github.event.pull_request.base.ref == 'develop'
+    # Only factory branches are mergeable by the watchdog (its branch_prefix), so a
+    # status on any other PR is noise no one will ever satisfy. Keep the prefix in
+    # sync with issue-to-pr and watchdog branch_prefix config.
+    if: github.event.pull_request.base.ref == 'develop' && startsWith(github.event.pull_request.head.ref, 'factory/issue')
     runs-on: ubuntu-24.04
     env:
       REVIEWER_LOGIN: openhandsbot
