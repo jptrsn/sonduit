@@ -30,7 +30,8 @@ lands. Mobile clients are separate, non-interdependent projects.
 | `.ai-dlc/<intent>/intent.md` + `unit-NN-*.md` | Building an intent | The active intent's spec and each unit's completion criteria. |
 | `.agent/verification-protocol.md` | Verifying or reporting | What counts as evidence, and the required report format. |
 | `.agents/skills/` | Building via the Software Factory (issue → PR → review) | The four role skills: triage gate, issue-to-PR (developer), phase report, reviewer. |
-| `docs/openhands-factory.md` | Building via the factory, or auditing it | **The mechanics**: branch model, label state machine, the five stations and their settings, the two commit statuses, human duties. |
+| `docs/openhands-factory.md` | Building via the factory, or auditing it | **The mechanics**: branch model, label state machine, the stations and their settings, the two commit statuses, human duties. |
+| `docs/openhands-factory-learnings.md` | **Before changing any factory config, skill, or workflow** | **Verified** behaviour of the deployed stations with file:line citations: the verdict-token contract, who may write labels, why nothing publishes `software-factory/*`, why review rounds are uncapped, what the catalog forms cannot set. Read this instead of re-deriving. |
 | `.agent/overnight-pipeline.md` | **Never to execute — retired 2026-11-22** | Superseded by the OpenHands Software Factory. Kept as provenance for the process adaptations behind the invariants. |
 | `.agent/reports/` | Rarely | Historical evidence of what was verified. **Not guidance** — anything still binding was promoted into `invariants.md`. |
 

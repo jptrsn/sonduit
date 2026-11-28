@@ -81,6 +81,13 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+      - name: Factory gate decision matrix
+        # Not greenfield-guarded: it tests the workflow that decides whether the
+        # watchdog may merge, and it is stdlib-only so it runs before backend/
+        # exists. A regression here silently un-gates or permanently parks every
+        # factory PR, so its result is part of software-factory/tests.
+        working-directory: .
+        run: python3 scripts/test_factory_gate.py
       - name: Detect backend
         id: detect
         # job-level if cannot use hash-files, so the greenfield guard lives

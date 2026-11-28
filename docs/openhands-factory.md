@@ -30,8 +30,7 @@ nothing else**. Elaboration stays attended and human-led.
 Two choices worth their WHY, because both look like shortcuts:
 
 - **`main` has no push-triggered CI.** A docs-only commit once turned `main`
-  red on a push-triggered run with nothing to merge-gate (owntone_remote,
-  2026-11-17). `main` receives only already-gated merges; it gets its checks
+  red on a push-triggered run with nothing to merge-gate (2026-11-17). `main` receives only already-gated merges; it gets its checks
   from the `release/*`/`hotfix/*` PR that brought the change.
 - **Merge method is squash, always.** The delivery watchdog only speaks
   `merge_method: "squash"`, and one commit per unit on `develop` is what keeps
@@ -40,7 +39,7 @@ Two choices worth their WHY, because both look like shortcuts:
   history does not.
 
 `factory/issue-<n>` is a hyphen, not `factory/issue/<n>`. That is not a style
-call: the watchdog, the review-status producer, and the developer station's own
+call: the watchdog, the review gate, and the developer station's own
 "which PR belongs to which issue" match all use `^\Q<branch_prefix>\E-\d+$`.
 `factory/issue/42` never matches, so a PR named that way can be reviewed
 forever and never merge.
@@ -55,7 +54,8 @@ forever and never merge.
 [github-issue-to-pr]   sonduit-issue-to-pr builds it → push `factory/issue-<n>` → PR (ready)
                           → adds `openhands-review` to the PR
 [github-pr-reviewer]   sonduit-reviewer verdict on the exact head (+ deletes `openhands-review`)
-[github-review-status] the verdict and the CI gates become commit statuses on the exact head
+[CI: factory-gate.yaml]  the verdict token becomes `software-factory/review` on the exact head
+[CI: ci.yaml factory-tests] the Actions runs become `software-factory/tests` on the exact head
 [github-delivery-watchdog] squash-merges to `develop` when every gate is green
 [human]                close the issue, sync unit `status: pending → completed` + the backlog row
 [any agent]            `needs-human` — terminal until a human clears it
@@ -123,14 +123,20 @@ Each of these has a consequence:
   labelled nor explicitly requested) and unmergeable forever (the watchdog
   requires `not pr["draft"]`). No station transitions draft → ready, so `draft`
   is a one-way door: the developer station runs `pull_request_mode: ready`.
-- **The reviewer must not create commit statuses or Checks** — that write is
-  owned by `github-review-status`, which is why it exists.
+- **The reviewer may only publish a review.** The station prompt forbids commit
+  statuses, Checks, extra issue comments and **label changes**
+  (`pr-reviewer/main.py:955-957`), so the reviewer cannot label its own park: it
+  parks by ending the body with `🛑 MAINTAINER DECISION REQUIRED`, which the worker
+  recognises at `worker.py:463` and clears `openhands-review` for. The two statuses
+  are published by `factory-gate.yaml` and `ci.yaml`, not by any station.
 - **The watchdog's CI rule fails open on an empty `required_workflow_ids`.**
   `ci_passed()` is `set(required) <= ran and all(completed and success)`. With
   no required ids *and* no runs for the head, both halves are vacuously true and
   it answers "CI passed". So naming the CI workflow (`382733494`) in
-  `required_workflow_ids` is **not optional** — on the watchdog *and* on the
-  review-status producer. It is what turns "no evidence" into "not merged".
+  `required_workflow_ids` is **not optional**. It is what turns "no evidence"
+  into "not merged" — and because the catalog form cannot set it
+  (`docs/openhands-factory-learnings.md` §7), confirm it is actually present in
+  `config.json` rather than assuming the form saved it.
 - **`base_branch` is not a catalog form field.** Every station reads
   `config.get("base_branch") or repository.default_branch`, so pointing them at
   `develop` means editing `config.json` in the uploaded tarball. A `PATCH`
@@ -194,17 +200,20 @@ id, not name — update this table on every change.
 |---|---|---|---|
 | Issue triage | *triage* | `*/5 * * * *` | gate: `sonduit-triage-gate`, `base_branch: develop` |
 | Issue to PR (developer) | *developer* | `*/15 * * * *` | `trigger_label: ready-for-dev`, `branch_prefix: factory/issue`, `review_label: openhands-review`, `pull_request_mode: ready`, `max_new_per_run: 1`, `base_branch: develop` |
-| Code review | *reviewer* | `*/5 * * * *` | `trigger_label: openhands-review`, `trigger_reviewer: all-hands-bot`, `max_new_per_run: 1`, `review_tone: thorough`, `base_branch: develop` |
-| Review status (producer) | `8dabfcfb-39e4-4455-abed-cc48c625484e` | `*/5 * * * *` | shared station; per-repo `branch_prefix` + `required_workflow_ids: {jptrsn/sonduit: [382733494]}` |
+| Code review | *reviewer* | `*/5 * * * *` | `trigger_label: openhands-review`, `trigger_reviewer: openhandsbot`, `github_token_secret: GITHUB_BOT_TOKEN`, `max_new_per_run: 1`, `review_tone: thorough`, `base_branch: develop` |
+
+The reviewer runs as **`openhandsbot`** (a write collaborator) while the developer
+authoring the PRs runs as **`jptrsn`**. That split is required, not cosmetic:
+GitHub rejects `APPROVE`/`REQUEST_CHANGES` from a PR's own author, so with a single
+identity every review is `state=COMMENTED` and no verdict can ever be adopted.
 | Delivery watchdog | *watchdog* | `*/5 * * * *` | `branch_prefix: factory/issue`, `required_workflow_ids: [382733494]`, `base_branch: develop` |
 
-Stations are **org-wide, one per template** (`github-review-status` also serves
-`esp-airsync` and `owntone_remote`), while the catalog form takes a `repos`
-list. Anything that must differ per repository — `branch_prefix`,
+Stations are **org-wide, one per template**, while the catalog form takes a
+`repos` list. Anything that must differ per repository — `branch_prefix`,
 `required_workflow_ids` — is therefore stored as a `{"owner/repo": …}` map in
-`config.json`, which the producer resolves with `_per_repository()`. A scalar
-station-wide value here is a bug: sonduit's prefix would silently stop
-publishing statuses on the two repositories that merge on `openhands/issue`.
+`config.json`, resolved by `_per_repository()`. A scalar station-wide value here is
+a bug. Only `jptrsn/sonduit` is wired today; the other repositories were removed so
+this pipeline could be validated in isolation.
 
 The per-role profiles and least-privilege tokens in the handoff checklist are
 not expressible in this deployment: one profile, one secret, every station.
@@ -216,8 +225,11 @@ once has already broken the invariant.
 
 ### The two commit statuses are the loop's wiring
 
-Nothing else connects the stations. Both are published by `github-review-status`
-on the **exact head SHA**, because every reader keys on the head.
+Nothing else connects the stations, and **no station publishes them**: no
+shipped template posts these contexts (verified across the catalog and every
+deployed bundle — `docs/openhands-factory-learnings.md` §1). The two workflows in
+this repository are the only publishers, on the **exact head SHA**, because every
+reader keys on the head.
 
 | Context | Source of truth | Read by | Effect |
 |---|---|---|---|
@@ -330,7 +342,7 @@ names named in the command line so the agent server injects them, and
 > tarball from the catalog manifest, which has no `base_branch` or
 > `required_workflow_ids` field — so they would silently restore
 > `default_branch` (`main`) and drop the CI gate. And the service de-dupes on
-> template id, so `create` returns the existing two-repository station unchanged
+> template id, so `create` can return an existing station for the same template
 > rather than making a sonduit one. Every station here is a raw tarball
 > (`template: null`); treat the tarball edit above as the only supported path,
 > and never run `$F tune` on a sonduit station.

@@ -8,20 +8,38 @@ name: Factory gate
 # posts the status itself. The watchdog reads /commits/{sha}/statuses and does
 # not filter by status creator, so a workflow-published status is authoritative.
 #
-# The verdict token is the closing line the reviewer's publication module
-# appends itself (see OpenHands/extensions skills/github-pr-reviewer):
-#   "✅ APPROVED" -> success | "🔄 CHANGES REQUESTED" -> failure | "⏸ INCONCLUSIVE" -> pending
+# The verdict token is the closing line of the reviewer agent's own review body
+# (the reviewer station's prompt demands it: skills/github-pr-reviewer
+# main.py:971). The authoritative contract is the reviewer worker's own
+# endswith() test (worker.py:454-466), so these strings must stay byte-identical
+# to what it recognises:
+#   ✅ APPROVED                      -> success
+#   🔄 CHANGES REQUESTED              -> failure (dispatches a developer revision pass)
+#   🛑 MAINTAINER DECISION REQUIRED   -> pending — the official park. worker.py:463
+#                               recognises it even with structured_publication off,
+#                               so the worker clears openhands-review and stops.
+#   ⏸ INCONCLUSIVE                   -> pending, but recognised by THIS gate only:
+#                               worker.py:460 needs structured_publication, so that
+#                               token would otherwise stall a PR without ever
+#                               clearing the trigger label.
+# Two repo-side escalations also publish pending instead of failure, so a stuck
+# PR stops burning build passes: the `needs-human` label, and a deterministic cap
+# on change-request rounds (nothing in the official stations caps them). Rationale
+# and citations: docs/openhands-factory-learnings.md.
 
 on:
   pull_request:
     branches: [develop]
     types: [opened, synchronize, reopened]
   pull_request_review:
-    types: [submitted]
+    # edited/dismissed are included so a changed or withdrawn verdict cannot
+    # leave a stale success on the head.
+    types: [submitted, edited, dismissed]
 
 permissions:
   contents: read
   pull-requests: read  # the gate reads the PR's reviews to find the verdict
+  issues: read  # the park checks read PR labels and comments through the issues API
   statuses: write
 
 concurrency:
@@ -38,6 +56,8 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       REVIEWER_LOGIN: openhandsbot
+      MAX_CHANGE_ROUNDS: "3"
+      PARK_LABEL: needs-human
       GH_TOKEN: ${{ github.token }}
       API: https://api.github.com/repos/${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
@@ -51,6 +71,8 @@ jobs:
           api, pr, sha = os.environ["API"], os.environ["PR"], os.environ["SHA"]
           reviewer = os.environ["REVIEWER_LOGIN"].lower()
           token = os.environ["GH_TOKEN"]
+          max_rounds = int(os.environ.get("MAX_CHANGE_ROUNDS", "3"))
+          park_label = os.environ.get("PARK_LABEL", "needs-human")
 
           def request(path, payload=None):
               data = json.dumps(payload).encode() if payload is not None else None
@@ -71,10 +93,14 @@ jobs:
                   "target_url": os.environ["RUN_URL"]})
               print(f"software-factory/review -> {state}: {description}")
 
+          CHANGE_TOKEN = "\U0001f504 CHANGES REQUESTED"
           TOKENS = {
               "\u2705 APPROVED": ("success", "review approved"),
-              "\U0001f504 CHANGES REQUESTED": ("failure", "review requested changes"),
-              "\u23f8 INCONCLUSIVE": ("pending", "review inconclusive (maintainer or host tools needed)"),
+              CHANGE_TOKEN: ("failure", "review requested changes"),
+              "\U0001f6d1 MAINTAINER DECISION REQUIRED": (
+                  "pending", "maintainer decision required (parked for host QA)"),
+              "\u23f8 INCONCLUSIVE": (
+                  "pending", "review inconclusive (host tools or maintainer needed)"),
           }
 
           # The reviewer worker appends an "LLM profile: X · Model: Y" provenance
@@ -94,20 +120,70 @@ jobs:
                       return text
               return ""
 
-          reviews = json.loads(request(f"/pulls/{pr}/reviews?per_page=100"))
-          eligible = [r for r in reviews
-                      if (r.get("user") or {}).get("login", "").lower() == reviewer
-                      and r.get("commit_id") == sha
-                      and r.get("state") in {"APPROVED", "COMMENTED", "CHANGES_REQUESTED"}]
-          if not eligible:
-              post("pending", f"awaiting review from {reviewer} on {sha[:7]}")
-              raise SystemExit(0)
-          latest = max(eligible, key=lambda r: r.get("submitted_at") or "")
-          closing = closing_line(latest.get("body"))
-          for token_text, (state, description) in TOKENS.items():
-              if closing.endswith(token_text):
+          def change_rounds(authored, human_since):
+              # Heads whose newest reviewer verdict asked for changes, counted only
+              # after the last human comment. Per-head counting keeps a re-review of
+              # one head from inflating the tally; the human cut-off mirrors the
+              # reviewer worker's own _clarified_since (worker.py:1015-1034), where a
+              # human speaking up is what makes another round legitimate.
+              newest = {}
+              for r in authored:
+                  head = r.get("commit_id") or ""
+                  if not head:
+                      continue
+                  prev = newest.get(head)
+                  if prev is None or (r.get("submitted_at") or "") >= (
+                          prev.get("submitted_at") or ""):
+                      newest[head] = r
+              return sum(1 for r in newest.values()
+                         if (r.get("submitted_at") or "") > human_since
+                         and closing_line(r.get("body")).endswith(CHANGE_TOKEN))
+
+          def decide():
+              reviews = json.loads(request(f"/pulls/{pr}/reviews?per_page=100"))
+              authored = [r for r in reviews
+                          if (r.get("user") or {}).get("login", "").lower() == reviewer
+                          and r.get("state") != "DISMISSED"]
+              eligible = [r for r in authored if r.get("commit_id") == sha]
+              if not eligible:
+                  post("pending", f"awaiting review from {reviewer} on {sha[:7]}")
+                  return
+
+              labels = {l.get("name", "").casefold()
+                        for l in json.loads(request(f"/issues/{pr}/labels?per_page=100"))}
+              if park_label.casefold() in labels:
+                  post("pending", f"parked: {park_label} label set on this PR")
+                  return
+
+              latest = max(eligible, key=lambda r: r.get("submitted_at") or "")
+              closing = closing_line(latest.get("body"))
+              for token_text, (state, description) in TOKENS.items():
+                  if not closing.endswith(token_text):
+                      continue
+                  if state == "failure":
+                      # Nothing in the official stations caps review rounds, so cap
+                      # them here: every failure re-dispatches a build, so a disputed
+                      # or host-blocked PR would otherwise burn build passes forever.
+                      comments = json.loads(request(f"/issues/{pr}/comments?per_page=100"))
+                      human_since = max(
+                          [c.get("created_at") or "" for c in comments
+                           if ((c.get("user") or {}).get("login") or "").lower()
+                           not in {"", reviewer}] or [""])
+                      rounds = change_rounds(authored, human_since)
+                      if rounds >= max_rounds:
+                          post("pending",
+                               f"parked: {rounds} change-request rounds since the last "
+                               "human comment, maintainer QA needed")
+                          return
                   post(state, f"{description} [{latest['state']}] on {sha[:7]}")
-                  break
-          else:
-              post("pending", f"no verdict token on closing line [{latest['state']}] on {sha[:7]}")
+                  return
+              post("pending",
+                   f"no verdict token on closing line [{latest['state']}] on {sha[:7]}")
+
+          # Never leave the head without a status: an unreadable API would otherwise
+          # strand the PR with no signal at all. Anything unexpected parks it.
+          try:
+              decide()
+          except Exception as exc:  # noqa: BLE001 - fail closed, never crash silently
+              post("pending", f"gate could not decide: {type(exc).__name__}: {exc}"[:140])
           PY
