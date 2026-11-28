@@ -57,7 +57,12 @@ jobs:
     env:
       REVIEWER_LOGIN: openhandsbot
       MAX_CHANGE_ROUNDS: "3"
-      PARK_LABEL: needs-human
+      # Comma-separated. `needs-host-tools` is the label the maintainer watches for
+      # work that needs a device/adb/ESP32/emulator/JDK; `needs-human` is the general
+      # park. No station applies either - the reviewer cannot write labels - so a
+      # maintainer applies one to force a park, and the reviewer's stop tokens park
+      # on their own.
+      PARK_LABEL: needs-human,needs-host-tools
       GH_TOKEN: ${{ github.token }}
       API: https://api.github.com/repos/${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
@@ -72,7 +77,9 @@ jobs:
           reviewer = os.environ["REVIEWER_LOGIN"].lower()
           token = os.environ["GH_TOKEN"]
           max_rounds = int(os.environ.get("MAX_CHANGE_ROUNDS", "3"))
-          park_label = os.environ.get("PARK_LABEL", "needs-human")
+          park_labels = {p.strip().casefold() for p in
+                         os.environ.get("PARK_LABEL", "needs-human").split(",")
+                         if p.strip()}
 
           def request(path, payload=None):
               data = json.dumps(payload).encode() if payload is not None else None
@@ -171,8 +178,9 @@ jobs:
 
               labels = {l.get("name", "").casefold()
                         for l in json.loads(request(f"/issues/{pr}/labels?per_page=100"))}
-              if park_label.casefold() in labels:
-                  post("pending", f"parked: {park_label} label set on this PR")
+              parked = sorted(labels & park_labels)
+              if parked:
+                  post("pending", f"parked: {parked[0]} label set on this PR")
                   return
 
               state, description, latest = newest_verdict(eligible)

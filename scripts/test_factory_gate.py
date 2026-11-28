@@ -37,7 +37,7 @@ def gate_namespace():
     os.environ.update({"API": "https://api.invalid/x", "PR": "1", "SHA": S,
                        "REVIEWER_LOGIN": "openhandsbot", "GH_TOKEN": "t",
                        "RUN_URL": "http://run", "MAX_CHANGE_ROUNDS": "3",
-                       "PARK_LABEL": "needs-human"})
+                       "PARK_LABEL": "needs-human,needs-host-tools"})
     ns = {"__name__": "gate"}
     exec(DEFINITIONS, ns)
     return ns
@@ -49,7 +49,7 @@ def rev(login, state, body, cid=S, sub="2026-01-01T00:00:00Z"):
 
 
 def run(reviews, labels=(), sha=S, token="openhandsbot", max_rounds="3", boom=None,
-        comments=()):
+        comments=(), park="needs-human,needs-host-tools"):
     calls = []
 
     class R:
@@ -75,7 +75,7 @@ def run(reviews, labels=(), sha=S, token="openhandsbot", max_rounds="3", boom=No
 
     os.environ.update({"API": "https://api/REPO", "PR": "1", "SHA": sha,
                        "REVIEWER_LOGIN": token, "GH_TOKEN": "t", "RUN_URL": "http://run",
-                       "MAX_CHANGE_ROUNDS": max_rounds, "PARK_LABEL": "needs-human"})
+                       "MAX_CHANGE_ROUNDS": max_rounds, "PARK_LABEL": park})
     real = urllib.request.urlopen
     urllib.request.urlopen = fake
     try:
@@ -132,6 +132,20 @@ fail += check("park label wins over success",
 fail += check("park label case-insensitive",
               run([rev("openhandsbot", "COMMENTED", "✅ APPROVED")], labels=["Needs-Human"]),
               "pending", "parked")
+# The maintainer's host-QA handoff label must park too: a device/adb/ESP32/emulator/JDK
+# block is the one intended stopping condition, and the reviewer cannot label a PR itself.
+fail += check("needs-host-tools parks",
+              run([rev("openhandsbot", "COMMENTED", "🔄 CHANGES REQUESTED")],
+                  labels=["needs-host-tools", "openhands-review"]),
+              "pending", "parked")
+fail += check("needs-host-tools wins over success",
+              run([rev("openhandsbot", "COMMENTED", "✅ APPROVED")],
+                  labels=["Needs-Host-Tools"]),
+              "pending", "parked")
+fail += check("comma-separated PARK_LABEL honors both",
+              run([rev("openhandsbot", "COMMENTED", "✅ APPROVED")], labels=["x"],
+                  park="needs-human, needs-host-tools"),
+              "success")
 fail += check("other label no park",
               run([rev("openhandsbot", "COMMENTED", "✅ APPROVED")], labels=["openhands-review"]),
               "success")
