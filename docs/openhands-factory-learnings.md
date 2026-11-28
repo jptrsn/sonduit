@@ -82,9 +82,21 @@ Consequences that are easy to get wrong:
   `worker.py:1036` then suppresses any re-review of the unchanged head. Do not
   instruct reviewers to park with it.
 - The reviewer worker **does** write a provenance footer to GitHub in this path
-  (`worker.py:512-548`, `LLM profile: X · Model: Y`, plus an HTML run marker).
-  Both gate and worker strip it before the suffix test; a naive "last non-empty
-  line" parse reads every real review as "no verdict".
+  (`worker.py:512-548`), and the review agent copies a hidden run marker
+  `<!-- openhands-review-run: <conversation-id> -->` into the body
+  (`main.py:784-788`, prompt step 10 at `main.py:967`). **The worker strips only
+  the `LLM profile: … · Model: …` line** (`main.py:764-770`, `fullmatch` per line)
+  and then does a plain `body.endswith(token)` — it does **not** strip HTML
+  comments and does **not** tolerate markdown decoration. So a body ending
+  `✅ APPROVED` followed by the run marker has **no verdict** as far as the worker
+  is concerned.
+- Therefore the gate must mirror that parse exactly and must never be *more
+  lenient*. If the gate recognises a token the worker would not adopt, it publishes
+  `success`, the watchdog merges, and a PR merges that no reviewer verdict
+  authorised. Being **stricter** than the worker is the only safe direction (it can
+  merely park a PR). `scripts/test_factory_gate.py` encodes this as a parity
+  invariant over adversarial bodies and is mutation-tested against a re-permissive
+  parse.
 
 ## 3. The reviewer may not write labels — so it parks with a token
 

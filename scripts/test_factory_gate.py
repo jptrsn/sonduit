@@ -28,6 +28,19 @@ def load_script():
 
 
 CODE = load_script()
+# Definitions only: everything above the fail-closed driver, so the helpers can be
+# called directly without the script reaching the network.
+DEFINITIONS = CODE.split("# Never leave the head without a status")[0]
+
+
+def gate_namespace():
+    os.environ.update({"API": "https://api.invalid/x", "PR": "1", "SHA": S,
+                       "REVIEWER_LOGIN": "openhandsbot", "GH_TOKEN": "t",
+                       "RUN_URL": "http://run", "MAX_CHANGE_ROUNDS": "3",
+                       "PARK_LABEL": "needs-human"})
+    ns = {"__name__": "gate"}
+    exec(DEFINITIONS, ns)
+    return ns
 
 
 def rev(login, state, body, cid=S, sub="2026-01-01T00:00:00Z"):
@@ -92,8 +105,14 @@ fail += check("inconclusive", run([rev("openhandsbot", "COMMENTED", "b\n\n⏸ IN
 fail += check("no token", run([rev("openhandsbot", "COMMENTED", "b\n\nVERDICT: APPROVE")]), "pending", "no verdict token")
 fail += check("approved state", run([rev("openhandsbot", "APPROVED", "E\n\n✅ APPROVED" + FOOTER)]), "success")
 fail += check("footer after verdict", run([rev("openhandsbot", "COMMENTED", "f\n\n✅ APPROVED" + FOOTER)]), "success")
-fail += check("marker after verdict", run([rev("openhandsbot", "COMMENTED", "f\n\n✅ APPROVED\n<!-- m -->")]), "success")
-fail += check("bold decoration", run([rev("openhandsbot", "COMMENTED", "f\n\n**🔄 CHANGES REQUESTED**")]), "failure")
+# A run marker or markdown decoration after the token is NOT what the worker strips
+# (main.py:764-770 strips only the provenance line), so the worker would see no
+# verdict. The gate must agree: publishing success there would let the watchdog
+# merge a PR no reviewer verdict authorised.
+fail += check("marker after verdict", run([rev("openhandsbot", "COMMENTED", "f\n\n✅ APPROVED\n<!-- m -->")]), "pending", "no verdict token")
+fail += check("bold decoration", run([rev("openhandsbot", "COMMENTED", "f\n\n**🔄 CHANGES REQUESTED**")]), "pending", "no verdict token")
+fail += check("trailing spaces tolerated", run([rev("openhandsbot", "COMMENTED", "f\n\n✅ APPROVED   ")]), "success")
+fail += check("blockquote tolerated", run([rev("openhandsbot", "COMMENTED", "f\n\n> ✅ APPROVED")]), "success")
 fail += check("footer impersonates", run([rev("openhandsbot", "COMMENTED", "LLM profile: ✅ APPROVED · Model: x\n\nnothing")]), "pending", "no verdict token")
 fail += check("null commit_id", run([rev("openhandsbot", "COMMENTED", "✅ APPROVED") | {"commit_id": None}]), "pending", "awaiting")
 
@@ -155,6 +174,57 @@ fail += check("comment between rounds", run(four, sha=h[3],
               comments=[("jptrsn", "2026-01-02T12:00:00Z")]), "failure")
 fail += check("comments endpoint 503 fails closed", run(four, sha=h[3],
               boom="/comments"), "pending", "could not decide")
+
+print("\n-- worker parity: the gate must never be more permissive than the worker --")
+# The authority is the reviewer worker: main.py:764-770 strips ONLY the provenance
+# line, then worker.py:453-466 does a plain endswith() with structured_reviews None
+# (structured_publication is off in this deployment). If the gate ever publishes
+# success for a body the worker would not adopt, the watchdog merges a PR that no
+# reviewer verdict authorised. Being stricter is safe: it can only park a PR.
+WORKER_PROVENANCE = re.compile(r"LLM profile: .* · Model: .*")
+
+
+def worker_state(body):
+    text = "\n".join(l for l in (body or "").splitlines()
+                     if not WORKER_PROVENANCE.fullmatch(l.strip())).strip()
+    for token, state in (("\u2705 APPROVED", "success"),
+                         ("\U0001f504 CHANGES REQUESTED", "failure")):
+        if text.endswith(token):
+            return state
+    if text.endswith("\U0001f6d1 MAINTAINER DECISION REQUIRED"):
+        return "pending"
+    return None
+
+
+def gate_state(body):
+    return gate_namespace()["verdict_of"](body)[0]
+
+
+PARITY_BODIES = [
+    "b\n\n\u2705 APPROVED",
+    "b\n\n\u2705 APPROVED" + FOOTER,
+    "b\n\n\u2705 APPROVED\n<!-- openhands-review-run: 7c1 -->",
+    "b\n\n\u2705 APPROVED\n<!-- m -->\n\nLLM profile: `Q` \u00b7 Model: `m`",
+    "b\n\n**\u2705 APPROVED**",
+    "b\n\n\u2705 APPROVED\n```",
+    "b\n\n> \u2705 APPROVED",
+    "b\n\n\u2705 APPROVED   ",
+    "b\n\n\U0001f504 CHANGES REQUESTED\n<!-- m -->",
+    "b\n\n\U0001f6d1 MAINTAINER DECISION REQUIRED\n<!-- m -->",
+    "b\n\n\u23f8 INCONCLUSIVE",
+    "docs say to write:\n\n```\n\u2705 APPROVED\n```\ncannot approve, X is wrong",
+    "b\n\nLGTM, please merge",
+]
+for index, body in enumerate(PARITY_BODIES):
+    expected, got = worker_state(body), gate_state(body)
+    if got == "success" and expected != "success":
+        fail += 1
+        print(f"  FAIL  body#{index} UNSAFE: worker={expected} gate=success")
+    elif got != expected and not (expected is None and got == "pending"):
+        fail += 1
+        print(f"  FAIL  body#{index} unexplained: worker={expected} gate={got}")
+    else:
+        print(f"  PASS  body#{index:<2} worker={str(expected):8} gate={got}")
 
 print("\n" + ("ALL PASS" if fail == 0 else f"{fail} FAILURES"))
 sys.exit(1 if fail else 0)

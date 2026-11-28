@@ -99,26 +99,41 @@ jobs:
               CHANGE_TOKEN: ("failure", "review requested changes"),
               "\U0001f6d1 MAINTAINER DECISION REQUIRED": (
                   "pending", "maintainer decision required (parked for host QA)"),
+              # Recognised here but NOT by the worker: worker.py:460 needs
+              # structured_publication, which is off. Pending is safe (more blocking
+              # than the worker can never merge something it would have merged), and
+              # it gives the maintainer a readable signal instead of a silent stall.
               "\u23f8 INCONCLUSIVE": (
                   "pending", "review inconclusive (host tools or maintainer needed)"),
           }
 
-          # The reviewer worker appends an "LLM profile: X · Model: Y" provenance
-          # footer and an HTML run marker AFTER the verdict line, and may wrap the
-          # verdict in markdown decoration. Strip all three or every review the
-          # reviewer publishes reads as "no verdict token" and parks the PR.
+          # Mirror the reviewer worker's parse EXACTLY: main.py:764-770 strips only the
+          # "LLM profile: ... · Model: ..." provenance line, then worker.py:453-466 does
+          # a plain endswith(). Deliberately no HTML-comment or markdown-decoration
+          # stripping: a token the worker would not adopt must not publish success, or
+          # the watchdog merges a PR no reviewer verdict authorised. Being stricter than
+          # the worker only ever parks a PR, which is the safe direction.
           PROVENANCE = re.compile(r"LLM profile: .* \u00b7 Model: .*")
-          DECORATION = " \t*_>`#|"
 
-          def closing_line(body):
-              lines = [l for l in (body or "").splitlines()
-                       if not PROVENANCE.fullmatch(l.strip())]
-              body = re.sub(r"<!--.*?-->", "", "\n".join(lines), flags=re.S)
-              for line in reversed(body.splitlines()):
-                  text = line.strip().strip(DECORATION).strip()
-                  if text:
-                      return text
-              return ""
+          def verdict_of(body):
+              text = "\n".join(
+                  l for l in (body or "").splitlines()
+                  if not PROVENANCE.fullmatch(l.strip())).strip()
+              for token_text, (state, description) in TOKENS.items():
+                  if text.endswith(token_text):
+                      return state, description
+              return None, None
+
+          def newest_verdict(reviews):
+              """The worker's own rule (worker.py:448-466): newest first, the first
+              review carrying a recognised token wins - an undecorated follow-up
+              review does not erase the verdict of the review before it."""
+              for r in sorted(reviews, key=lambda r: r.get("submitted_at") or "",
+                              reverse=True):
+                  state, description = verdict_of(r.get("body"))
+                  if state is not None:
+                      return state, description, r
+              return None, None, None
 
           def change_rounds(authored, human_since):
               # Heads whose newest reviewer verdict asked for changes, counted only
@@ -126,18 +141,23 @@ jobs:
               # one head from inflating the tally; the human cut-off mirrors the
               # reviewer worker's own _clarified_since (worker.py:1015-1034), where a
               # human speaking up is what makes another round legitimate.
-              newest = {}
+              rounds = 0
+              by_head = {}
               for r in authored:
                   head = r.get("commit_id") or ""
                   if not head:
                       continue
-                  prev = newest.get(head)
+                  prev = by_head.get(head)
                   if prev is None or (r.get("submitted_at") or "") >= (
                           prev.get("submitted_at") or ""):
-                      newest[head] = r
-              return sum(1 for r in newest.values()
-                         if (r.get("submitted_at") or "") > human_since
-                         and closing_line(r.get("body")).endswith(CHANGE_TOKEN))
+                      by_head[head] = r
+              for r in by_head.values():
+                  if (r.get("submitted_at") or "") <= human_since:
+                      continue
+                  state, _ = verdict_of(r.get("body"))
+                  if state == "failure":
+                      rounds += 1
+              return rounds
 
           def decide():
               reviews = json.loads(request(f"/pulls/{pr}/reviews?per_page=100"))
@@ -155,30 +175,29 @@ jobs:
                   post("pending", f"parked: {park_label} label set on this PR")
                   return
 
-              latest = max(eligible, key=lambda r: r.get("submitted_at") or "")
-              closing = closing_line(latest.get("body"))
-              for token_text, (state, description) in TOKENS.items():
-                  if not closing.endswith(token_text):
-                      continue
-                  if state == "failure":
-                      # Nothing in the official stations caps review rounds, so cap
-                      # them here: every failure re-dispatches a build, so a disputed
-                      # or host-blocked PR would otherwise burn build passes forever.
-                      comments = json.loads(request(f"/issues/{pr}/comments?per_page=100"))
-                      human_since = max(
-                          [c.get("created_at") or "" for c in comments
-                           if ((c.get("user") or {}).get("login") or "").lower()
-                           not in {"", reviewer}] or [""])
-                      rounds = change_rounds(authored, human_since)
-                      if rounds >= max_rounds:
-                          post("pending",
-                               f"parked: {rounds} change-request rounds since the last "
-                               "human comment, maintainer QA needed")
-                          return
-                  post(state, f"{description} [{latest['state']}] on {sha[:7]}")
+              state, description, latest = newest_verdict(eligible)
+              if state is None:
+                  newest = max(eligible, key=lambda r: r.get("submitted_at") or "")
+                  post("pending",
+                       f"no verdict token on closing line [{newest['state']}] "
+                       f"on {sha[:7]}")
                   return
-              post("pending",
-                   f"no verdict token on closing line [{latest['state']}] on {sha[:7]}")
+              if state == "failure":
+                  # Nothing in the official stations caps review rounds, so cap them
+                  # here: every failure re-dispatches a build, so a disputed or
+                  # host-blocked PR would otherwise burn build passes forever.
+                  comments = json.loads(request(f"/issues/{pr}/comments?per_page=100"))
+                  human_since = max(
+                      [c.get("created_at") or "" for c in comments
+                       if ((c.get("user") or {}).get("login") or "").lower()
+                       not in {"", reviewer}] or [""])
+                  rounds = change_rounds(authored, human_since)
+                  if rounds >= max_rounds:
+                      post("pending",
+                           f"parked: {rounds} change-request rounds since the last "
+                           "human comment, maintainer QA needed")
+                      return
+              post(state, f"{description} [{latest['state']}] on {sha[:7]}")
 
           # Never leave the head without a status: an unreadable API would otherwise
           # strand the PR with no signal at all. Anything unexpected parks it.

@@ -93,13 +93,25 @@ blocker/major/minor/nit, type fact/judgment, file:line, issue, evidence,
 suggested fix). Minors/nits may ship; state them, don't block on them.
 
 Then end the body with **exactly one** of these tokens, alone on the final
-line, nothing after it:
+line, nothing after it — no trailing sentence, no signature, no sign-off, no
+closing code fence, no `**bold**` or `> quote` wrapper, and no blank content
+after it. The reviewer automation decides the whole loop with a literal
+`body.endswith(token)` after removing only its own `LLM profile: … · Model: …`
+footer, so anything following the token means **no verdict at all**: the trigger
+label is never cleared and the PR stalls silently.
+
+The token, exactly as spelled. Copy the block verbatim and delete the two lines
+you do not mean — nothing may share the token's line:
 
 ```
-✅ APPROVED                 (no blocker/major findings)
-🔄 CHANGES REQUESTED        (at least one blocker or major)
-🛑 MAINTAINER DECISION REQUIRED   (see the two cases below)
+✅ APPROVED
+🔄 CHANGES REQUESTED
+🛑 MAINTAINER DECISION REQUIRED
 ```
+
+Choose `✅ APPROVED` only with no blocker or major findings; `🔄 CHANGES
+REQUESTED` when there is at least one blocker or major; `🛑 MAINTAINER DECISION
+REQUIRED` for the two cases below.
 
 Those tokens — not the review `event` — are the contract. The reviewer
 automation decides whether to clear `openhands-review` by testing whether your
