@@ -42,6 +42,7 @@ surface it, do not silently pick a side.
 | 30 | The playlist mirror compares membership with a STATELESS `playlist_tracks` read — memoizing pushed URIs is forbidden (cold-boot write storm); mirror stays the intent's only MA-write surface, default off, hooks via `request_mirror_sync` on both playlist surfaces | architecture |
 | 31 | A command result fire is SCHEDULED as a strong-ref task — awaiting `listener.call` inline from `handle_command` self-deadlocks the listener's sole reader; exactly one result frame per command path | architecture |
 | 32 | No top-level `url` on a MA item; eligibility is `app/sync/eligibility.py` only, and only `LOCAL_TRACK_FLAT_URL` may carry a flat `url` — **OPEN: the track-mapping half of the path source is unforked (PR #53 / B3)** | architecture |
+| 33 | The `/api/sync` surface is gated by `authenticate_sync`: identity is the credential row (never an `X-Remote-User-*` header), its 401 handler is registered for `SyncUnauthorized` alone, and the credential matrix may never be forked to read query params or a second secret store | architecture |
 
 ## Data layer
 
@@ -506,3 +507,24 @@ failure instead of a consensus;
 `test_stream_media_item_redirects_to_ha_signed_url` fail together if the
 source line moves back. (Fork CLOSED 2026-11-25 together with B3 via the
 approved amendment `.agent/reports/pr53-b3-fork-a-amendment-proposal.md`.)
+
+**33. The `/api/sync` surface is credential-gated by `app/sync/auth.py::authenticate_sync`,
+and the credential row is its only identity** (local-file-sync unit-02, intent-8 D1/D2):
+`Authorization: Bearer <apiKey>` (the at-rest sha256 list via
+`db.subsonic_credentials.get_by_api_key`) or `Authorization: Basic base64(user:pass)`
+(clear or `enc:`-hex, through the **imported** `app.subsonic.auth._password_from_param` /
+`_check_password`), writing `request.state.sync_user_id` / `sync_auth_method` and raising
+`SyncUnauthorized` for every other case — missing, malformed, unsupported scheme,
+unknown user/key, wrong secret, or a blank-`password_secret` row. Its 401 handler is
+registered for `SyncUnauthorized` alone (invariant 23).
+WHY: a direct sync client is outside the supervisor proxy's trust domain, so any header
+identity would be forgeable — invariant 25's lesson generalized, and the reason
+invariant 7's `X-Remote-User-Id` resolution must NEVER be consulted on `/api/sync/*`
+(the pin records every header name the gate looks up, so "the response was right" cannot
+hide a read). Importing rather than copying the subsonic password helpers is load-bearing:
+two gates over one `subsonic_credentials` table that each define "a valid secret" can
+drift, and the drift direction that matters is the permissive one (the blank-secret trap
+is the concrete instance — `_check_password("", "")` returns True, so the blank-row
+refusal must happen before any comparison in BOTH gates). A third reason the matrix may
+not be forked: accepting credentials from query params (the Subsonic `u`/`p`/`apiKey`
+shape) would move secrets into URLs, access logs and referrer headers.
