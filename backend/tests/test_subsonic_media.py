@@ -878,7 +878,7 @@ async def test_signed_cache_expiry_re_resolves_without_re_querying_ma(ha_app, mo
     the ITEM cache hit keeps ``music/item_by_uri`` at exactly one."""
     client, mock, server = ha_app
     media = await _track(client, LOCAL, "f-1", "Midnight City")
-    monkeypatch.setattr(media_api, "_SIGNED_URL_TTL_SECONDS", 0.0)
+    monkeypatch.setattr("app.ha.media_signing._SIGNED_URL_TTL_SECONDS", 0.0)
     assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
     assert await _moved_media(client, "/rest/stream", id=song_id(media["id"])) == HA_SIGNED_URL
     assert len(_resolve_frames(server)) == 2
