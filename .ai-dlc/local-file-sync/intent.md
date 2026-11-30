@@ -282,7 +282,7 @@ restarts, changes on membership or file change; `since_version` equal →
 diff engine (stateless server — invariant 30's cold-process lesson: a
 server-side sync-state table would storm after restart). Budget:
 `max_bytes` selects a deterministic prefix in playlist position order
-(`items_selected`, `selected_bytes`); no budget = all eligible items.
+(`items[].selected`, `selected_bytes`); no budget = all eligible items.
 Rejected: per-(user,playlist) server cursors (sync-state to migrate, prune,
 and invalidate; every restart a cold-start hazard); content-hash-only
 versioning (hashing the whole library is D4's lazy path, not a per-request

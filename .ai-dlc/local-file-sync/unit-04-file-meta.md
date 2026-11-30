@@ -54,13 +54,15 @@ bytes (D4's WHY).
   ```
 - Manifest integration (`manifest.py`): with the option set, eligible items
   gain `size` (int), `sha256` (str, 64 hex), `total_bytes` (Σ over
-  `sync: true` items), and `mtime_disk` ONLY when `int(details) != stat
-  st_mtime`; `file_meta` None → `sync: false, reason: "file_missing"`.
+  `sync: true` items), and `mtime_disk` (int, `int(st_mtime)`, key omitted
+  entirely when equal — never null) ONLY when `int(details) != int(st_mtime)`;
+  `file_meta` None → `sync: false, reason: "file_missing"`.
   `max_bytes` now valid: deterministic prefix in playlist position order
   over `sync: true` items (`items` gains `selected: bool`, plus
   `selected_bytes`); option empty → `max_bytes` stays the U3 400
   `budget_unsupported`.
-- `version` EXTENDS (frozen update): the per-member term becomes
+- `version` EXTENDS (frozen update, invariant 34 — amended for U4 in the
+  same change; the term set is closed at five): the per-member term becomes
   `f"{track_id}|{path_token or '-'}|{mtime or '-'}|{size or '-'}|{sha256 or '-'}"`
   — documented in the spec's version rule (the U3 test's expectation
   updates in lockstep; a changed version after first-ever hashing is
