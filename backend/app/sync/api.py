@@ -1,10 +1,19 @@
-"""The ``/api/sync`` surface: router skeleton + its 401 handler (unit-02, D2).
+"""The ``/api/sync`` surface: the credential gate's routes + its 401 handler.
 
-One probe route for this unit — ``GET /api/sync/ping`` — which is the gate's
-observable half: it answers the authenticated row's ``user_id``, so a passing
-request proves identity came from the credential (the two-claim control that
-makes the 401s real gate behaviour rather than a 404 shadow). The U3-U6 route
-modules (manifest / file / scrobbles) attach to this router later.
+Two routes so far. ``GET /api/sync/ping`` (unit-02) is the gate's observable
+half: it answers the authenticated row's ``user_id``, so a passing request
+proves identity came from the credential (the two-claim control that makes the
+401s real gate behaviour rather than a 404 shadow). ``GET /api/sync/manifest``
+(unit-03, D3) is the sync contract: a stateless, versioned playlist manifest
+whose per-member ``sync``/``reason``/``path_token``/``mtime`` come from U1's
+frozen rule (``app/sync/manifest.py``), never re-derived here.
+
+Every route calls ``authenticate_sync`` itself — no endpoint is exempt — and
+reads the owner off ``request.state.sync_user_id``, so ownership cannot be
+claimed through a header (invariant 33). Ownership scoping reuses the repo's
+``PlaylistNotFound`` handler for the 404, which is what gives the no-
+existence-leak answer for free: a foreign id and a nonexistent id are the same
+``None`` from ``app.db.get_playlist`` and therefore the same response.
 
 The router carries its own ``/api/sync`` prefix, so ``include_router`` takes no
 prefix argument; every route therefore starts ``/api/sync`` and the existing
@@ -14,19 +23,32 @@ prefix argument; every route therefore starts ``/api/sync`` and the existing
 ``register_sync_error_handlers`` registers for the SPECIFIC class
 ``SyncUnauthorized`` only (invariant 23): a base-class handler would rewrite
 error semantics for every other route in the app, which the sibling surfaces
-have been bitten by before (see the playlists canary test).
+have been bitten by before (see the playlists canary test). The manifest route
+adds NO handler: its 404 rides ``PlaylistNotFound``'s registered handler and
+its 422s are FastAPI's own.
 """
 
 from typing import Literal
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
+from app.db import PlaylistNotFound, get_playlist
 from app.db.database import Database
+from app.ma.client import MusicAssistantClient
 from app.sync.auth import SyncUnauthorized, authenticate_sync
+from app.sync.manifest import ERROR_BUDGET_UNSUPPORTED, build_manifest
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
+
+
+# ``playlist_id``: required, StrictInt, ≥ 1 — ``true``, a quoted number, ``1.5``
+# and anything ≤ 0 are FastAPI 422s, never coerced ids (``api/tracks.py``'s
+# rating and ``api/playback.py``'s priority arms are this repo's StrictInt
+# precedent). Module-level because B008 forbids a call in an argument default
+# and names this form as the alternative.
+_PLAYLIST_ID_QUERY = Query(..., ge=1)
 
 
 class SyncPingResponse(BaseModel):
@@ -36,8 +58,58 @@ class SyncPingResponse(BaseModel):
     user_id: str
 
 
+class SyncManifestItem(BaseModel):
+    """One member (the frozen shape in ``app/sync/manifest.py``).
+
+    U1's single eligibility rule decides every field, so they cannot disagree:
+    ``sync: true`` carries a ``null`` reason and the file tokens, and a member
+    with a reason always has ``sync: false`` and null tokens. One honest
+    remainder — a ``filesystem_local`` mapping that is ``/media``-served but
+    ``available: false`` — is ``sync: false`` with a ``null`` reason too,
+    because the frozen contract names no token for it (see the unit report's
+    FINDINGS; pinned by
+    ``test_unavailable_mapping_is_not_syncable_and_names_no_invented_token``).
+    """
+
+    track_id: int
+    sync: bool
+    reason: Literal["not_local_file", "not_media_served", "file_missing"] | None = None
+    provider: str
+    provider_item_id: str
+    title: str
+    artist: str | None = None
+    album: str | None = None
+    duration: int | None = None
+    path_token: str | None = None
+    mtime: str | None = None
+
+
+class SyncManifestResponse(BaseModel):
+    """The frozen manifest envelope.
+
+    A ``since_version`` hit answers ``changed`` AND ``items`` both ``null`` —
+    the client keeps its copy — with every other field still present, so a
+    delta response is self-describing. ``changed`` is always ``null`` at this
+    unit: the stateless design (D3) has no per-item delta, only
+    full-or-nothing. ``total_bytes`` is null until U4's media map.
+    """
+
+    playlist_id: int
+    name: str
+    is_smart: bool
+    updated_at: str
+    version: str
+    changed: list[SyncManifestItem] | None = None
+    items: list[SyncManifestItem] | None = None
+    total_bytes: int | None = None
+
+
 def _db(request: Request) -> Database:
     return request.app.state.db
+
+
+def _ma(request: Request) -> MusicAssistantClient:
+    return request.app.state.ma
 
 
 @router.get("/ping", response_model=SyncPingResponse)
@@ -49,6 +121,49 @@ async def sync_ping(request: Request) -> SyncPingResponse:
     """
     await authenticate_sync(request, _db(request))
     return SyncPingResponse(ok=True, user_id=request.state.sync_user_id)
+
+
+@router.get("/manifest", response_model=SyncManifestResponse)
+async def sync_manifest(
+    request: Request,
+    playlist_id: StrictInt = _PLAYLIST_ID_QUERY,
+    since_version: str | None = None,
+    # Typed as int (its U4 type) although this unit never reads it: a value
+    # that is not an integer is the client's error (FastAPI's 422), while any
+    # integer is the honest no below. Accepting it as a str and 400-ing
+    # everything would grade a malformed value as "budget unsupported", i.e.
+    # a claim about an option this unit does not implement.
+    max_bytes: int | None = None,
+) -> SyncManifestResponse | JSONResponse:
+    """The stateless versioned manifest for one owned playlist (D3).
+
+    Frozen order: authenticate, then the request-shape refusals, then the
+    owner-scoped playlist read (404), then the build. ``max_bytes`` answers 400
+    ``budget_unsupported`` whenever it is supplied — an honest no rather than a
+    silently ignored budget the client believes was honoured (D4: budgets mean
+    something only once the media map provides sizes; U4 replaces this line).
+    """
+    await authenticate_sync(request, _db(request))
+    if max_bytes is not None:
+        # The frozen body carries no ``detail``: there is nothing to explain
+        # beyond the type, and no option name to name until U4 introduces one.
+        return JSONResponse(status_code=400, content={"error": {"type": ERROR_BUDGET_UNSUPPORTED}})
+    playlist = await get_playlist(_db(request), request.state.sync_user_id, playlist_id)
+    if playlist is None:
+        # Missing and foreign are one answer (the repo's no-existence-leak
+        # semantics, D6): get_playlist's own 404 shape, registered handler.
+        raise PlaylistNotFound(f"playlist {playlist_id} not found")
+    manifest = await build_manifest(
+        _db(request), _ma(request), request.state.sync_user_id, playlist
+    )
+    if since_version is not None and since_version == manifest["version"]:
+        # Delta hit: keep every field, send neither item list. The build still
+        # ran, so the MA calls behind it came from the shared item cache
+        # (``app/sync/manifest.py`` documents the identity) — a client polling
+        # an unchanged playlist costs MA nothing, and the version it compares
+        # against is recomputed rather than remembered (invariant 30's lesson).
+        manifest = {**manifest, "changed": None, "items": None}
+    return SyncManifestResponse(**manifest)
 
 
 def register_sync_error_handlers(application: FastAPI) -> None:

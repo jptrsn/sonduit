@@ -43,6 +43,7 @@ surface it, do not silently pick a side.
 | 31 | A command result fire is SCHEDULED as a strong-ref task — awaiting `listener.call` inline from `handle_command` self-deadlocks the listener's sole reader; exactly one result frame per command path | architecture |
 | 32 | No top-level `url` on a MA item; eligibility is `app/sync/eligibility.py` only, and only `LOCAL_TRACK_FLAT_URL` may carry a flat `url` — **OPEN: the track-mapping half of the path source is unforked (PR #53 / B3)** | architecture |
 | 33 | The `/api/sync` surface is gated by `authenticate_sync`: identity is the credential row (never an `X-Remote-User-*` header), its 401 handler is registered for `SyncUnauthorized` alone, and the credential matrix may never be forked to read query params or a second secret store | architecture |
+| 34 | The sync manifest is STATELESS: its `version` is the frozen sha1 over sorted `track_id\|path_token\|mtime` of all members, recomputed per request, with reasons read only from U1's rule — no server sync-state table, and no widening of the formula | architecture |
 
 ## Data layer
 
@@ -528,3 +529,23 @@ is the concrete instance — `_check_password("", "")` returns True, so the blan
 refusal must happen before any comparison in BOTH gates). A third reason the matrix may
 not be forked: accepting credentials from query params (the Subsonic `u`/`p`/`apiKey`
 shape) would move secrets into URLs, access logs and referrer headers.
+
+**34. The sync manifest is STATELESS and its `version` formula is frozen**:
+`sha1("\n".join(sorted(f"{track_id}|{path_token or '-'}|{mtime or '-'}"))).hexdigest()`
+over ALL members, computed fresh from the rows on every request by
+`app/sync/manifest.py::manifest_version`, with per-member `sync`/`reason`/
+`path_token`/`mtime` read from U1's rule and nowhere else (invariant 32) — no
+server-side sync-state table, no memo, no per-item delta (D3, applying
+invariant 30's lesson to sync; `changed` is therefore always null at this unit).
+WHY: every sync client's stored copy is keyed on this hash, so widening the
+formula (adding a display field, adding size or a hash before U4 owns them) or
+reading membership from anything but the frozen `app.db.get_items` silently
+invalidates — or worse, fails to invalidate — every client's offline library,
+which is a data-integrity failure the gates cannot see. A server-side
+sync-state table is the rejected alternative and must stay rejected: it needs
+migration, pruning and invalidation, and every restart is a cold-start hazard
+(the exact storm invariant 30 records for the mirror). The zero-writes claim is
+likewise load-bearing (invariant 2): the builder imports no write path at all,
+and its per-member MA lookups ride `media_api._ITEM_CACHE` — sharing that dict
+rather than keeping a second one is what keeps one eviction rule and one
+per-URI MA budget across the redirect and sync surfaces.
