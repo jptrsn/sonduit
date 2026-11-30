@@ -38,6 +38,7 @@ from app.providers import scope
 from app.subsonic.router import include_subsonic, register_subsonic_error_handlers
 from app.sync.api import register_sync_error_handlers
 from app.sync.api import router as sync_router
+from app.sync.file_meta import sync_media_path
 from app.telemetry.pipeline import TelemetryPipeline
 from app.telemetry.sessions import Transition
 
@@ -324,6 +325,12 @@ def create_app(
     application.state.ha_listener = listener
     application.state.ha_bridge = bridge
     application.state.ma_playlist_mirror = mirror
+    # D4's media map, resolved ONCE here (the frozen contract's "create_app
+    # reads it once at startup"): one manifest is then internally consistent
+    # even if the option changes underneath it, the same reason the scan root
+    # is resolved once per request. Empty (the default) = the mode is off, no
+    # disk is read, and max_bytes keeps its honest 400 budget_unsupported.
+    application.state.sync_media_path = sync_media_path(os.environ)
     register_ma_error_handlers(application)
     register_playback_error_handlers(application)
     register_playlist_error_handlers(application)

@@ -53,9 +53,13 @@ surface's OWN item cache (``app.subsonic.media_api._ITEM_CACHE`` — see
 contract's "U1's shared item cache"), and zero calls for an empty playlist.
 
 Nothing here opens a file, builds a URL or touches bytes (invariant 9); the
-bytes path stays HA's own signed ``/media`` response. The size/hash half of
-§6.4 belongs to U4, which replaces this module's null ``total_bytes`` and
-``api.py``'s ``budget_unsupported`` refusal when the media map lands.
+bytes path stays HA's own signed ``/media`` response. U4 landed the size/hash
+half of §6.4 as a DELEGATION, not an implementation: ``total_bytes`` and the
+per-item ``size``/``sha256`` come from ``app/sync/file_meta.py`` — the only
+module in the sync surface allowed to open a file, and only when the
+``SONDUIT_SYNC_MEDIA_PATH`` media map is configured (D4's mode). Unset option:
+this module behaves exactly as U3 shipped it, and api.py keeps its
+``budget_unsupported`` refusal.
 """
 
 import hashlib
@@ -69,6 +73,7 @@ from app.ma.client import MusicAssistantClient
 from app.subsonic import media_api
 
 from .eligibility import FileMapping, eligible, file_mapping, is_ha_served, ma_local_scan_root
+from .file_meta import FileMetaResult, file_meta
 
 # The three non-eligible reasons the frozen contract names: ``file_missing``
 # is MA's answer, the other two come from the eligibility rule.
@@ -93,24 +98,41 @@ class ManifestItem:
 
     Frozen for U1's reason (``FileMapping``): the value feeds the ``version``
     hash, and a consumer mutating it would silently change a sync decision.
-    Only these three fields take part in the hash — the display fields
-    (title/artist/album/duration) deliberately do NOT, because MA
-    re-normalising one of them would otherwise force every client to
-    re-download an unchanged file.
+    Only these five fields take part in the hash — the display fields
+    (title/artist/album/duration) and U4's ``mtime_disk`` deliberately do NOT,
+    because MA re-normalising one of them would otherwise force every client
+    to re-download an unchanged file (and ``mtime_disk`` measures the disk,
+    which is already fully described by ``size`` + ``sha256``).
     """
 
     track_id: int
     path_token: str | None
     mtime: str | None
+    size: int | None = None
+    sha256: str | None = None
 
 
 def version_token(item: ManifestItem) -> str:
-    """The frozen record: ``f"{track_id}|{path_token or '-'}|{mtime or '-'}"``."""
+    """The frozen record (invariant 34, amended 2026-11-30 for U4):
+    ``f"{track_id}|{path_token or '-'}|{mtime or '-'}|{size or '-'}|{sha256 or '-'}"``.
+
+    The two U4 terms append UNCONDITIONALLY, so every member's token changed
+    once on the U4 merge — unmapped mode included, where both render ``'-'``.
+    That is invariant 34's ACCEPTED ONE-TIME COST, not churn: read the WHY
+    before "fixing" it back to three terms."""
     return _FIELD_SEPARATOR.join(
         (
-            str(item.track_id),
-            item.path_token or _MISSING_FIELD,
-            item.mtime or _MISSING_FIELD,
+            # Each term is the contract's f-string form, ``f"{value or '-'}"``:
+            # an int size stringifies, and 0 (or None) renders '-'.
+            f"{item.track_id}",
+            f"{item.path_token or _MISSING_FIELD}",
+            f"{item.mtime or _MISSING_FIELD}",
+            # The contract's `{size or '-'}` read literally: a 0-byte file's
+            # size renders '-' too. Harmless — the sha256 term still pins that
+            # file exactly (the empty digest), so no two distinct files share
+            # a token — and a formula this load-bearing is not quietly forked.
+            f"{item.size or _MISSING_FIELD}",
+            f"{item.sha256 or _MISSING_FIELD}",
         )
     )
 
@@ -149,7 +171,13 @@ def member_reason(item: dict | None, mapping: FileMapping | None) -> str | None:
 
 
 def _manifest_entry(
-    row: dict, mapping: FileMapping | None, *, sync: bool, reason: str | None
+    row: dict,
+    mapping: FileMapping | None,
+    *,
+    sync: bool,
+    reason: str | None,
+    meta: FileMetaResult | None = None,
+    mapped: bool = False,
 ) -> dict:
     """The frozen item shape, assembled once (api.py's response model mirrors it).
 
@@ -158,9 +186,20 @@ def _manifest_entry(
     ``path_token``, it is the file identity for diffs — and both ``null`` for
     anything carrying a reason. The display fields come from the ``tracks``
     row, which is the repo's truth for a member and costs no MA round-trip.
+
+    U4's fields ride the media-map mode only (``mapped`` — the option set), so
+    an unmapped build returns U3's shape byte-for-byte: ``size``/``sha256``/
+    ``selected``/``mtime_disk`` keys ABSENT (never ``null``: api.py's response
+    model drops unset fields), and no ``selected_bytes`` in the envelope.
+    With a media map, ``size``/``sha256`` come from the disk and
+    ``mtime_disk`` rides ONLY the divergence arm — ``int(details) != st_mtime``
+    (``int()`` on BOTH sides, per the #42 decision: MA's token is a decimal
+    string of integer seconds, and comparing it to a raw float mtime would
+    report every fractional-mtime file as stale). ``mtime`` stays the string
+    token, never coerced.
     """
     carry = mapping if sync and mapping is not None else None
-    return {
+    entry: dict = {
         "track_id": row["id"],
         "sync": sync,
         "reason": reason,
@@ -173,6 +212,30 @@ def _manifest_entry(
         "path_token": carry.url if carry is not None else None,
         "mtime": carry.details if carry is not None else None,
     }
+    if mapped:
+        entry["size"] = meta.size if meta is not None else None
+        entry["sha256"] = meta.sha256 if meta is not None else None
+        entry["selected"] = False  # the budget pass below is what sets this True
+        if meta is not None and _mtime_diverges(carry, meta):
+            entry["mtime_disk"] = meta.mtime
+    return entry
+
+
+def _mtime_diverges(mapping: FileMapping | None, meta: FileMetaResult) -> bool:
+    """True when the disk's mtime disagrees with MA's ``details`` token.
+
+    A missing/non-numeric token is read as divergence, not as equality: the
+    key exists to tell the client "the file moved and MA has not caught up",
+    and an unparseable token is exactly the state where that claim cannot be
+    ruled out. The comparison is int-vs-int for the reason recorded on #42.
+    """
+    if mapping is None:
+        return False
+    try:
+        ma_mtime = int(mapping.details)
+    except (TypeError, ValueError):
+        return True
+    return ma_mtime != meta.mtime
 
 
 async def _fetch_item(ma: MusicAssistantClient, uri: str) -> dict | None:
@@ -202,7 +265,13 @@ async def _fetch_item(ma: MusicAssistantClient, uri: str) -> dict | None:
 
 
 async def build_manifest(
-    db: Database, ma: MusicAssistantClient, user_id: str, playlist: dict
+    db: Database,
+    ma: MusicAssistantClient,
+    user_id: str,
+    playlist: dict,
+    *,
+    media_root: str = "",
+    max_bytes: int | None = None,
 ) -> dict:
     """The manifest for one owner-fetched playlist: meta + version + items.
 
@@ -211,13 +280,26 @@ async def build_manifest(
     the 404, this function never re-reads the playlist row. ``items`` is
     membership in ``get_items`` order; ``version`` ignores that order.
 
+    ``media_root`` is D4's mapped-disk mode: the value ``create_app`` resolved
+    once from ``SONDUIT_SYNC_MEDIA_PATH`` (empty ⇒ off, and then this is
+    byte-for-byte the U3 build — no disk is touched, no extra keys, ``total_bytes``
+    null). Set ⇒ every ``sync: true`` member is stat'd AND hashed through
+    ``file_meta`` regardless of ``max_bytes`` (invariant 34: the version
+    includes the digest and must not be a function of a caller parameter), a
+    member the disk cannot produce is demoted to ``sync: false`` with
+    ``reason: file_missing``, and the budget selects a prefix in playlist
+    position order — D3's rule, "no budget = all eligible items" — where the
+    prefix keeps taking items while the running total is still under
+    ``max_bytes``, so the member that crosses the budget rides along (that is
+    what makes the budget a size *target*, and what the boundary pin asserts).
+
     MA calls: exactly one per distinct member URI, and ZERO for an empty
     playlist — the loop body never runs, so an empty playlist answers even
-    with MA unreachable. ``total_bytes`` is null in this unit (U4's mapped-disk
-    mode fills it, along with per-item ``size``/``sha256``).
+    with MA unreachable.
     """
     rows = await get_items(db, user_id, playlist)
     scan_root = ma_local_scan_root(os.environ)
+    mapped = bool(media_root)
     entries: list[dict] = []
     fetched: set[str] = set()
     for row in rows:
@@ -232,18 +314,39 @@ async def build_manifest(
             item = media_api._ITEM_CACHE.get(uri)
         mapping = file_mapping(item, scan_root) if item is not None else None
         chosen = eligible(item, scan_root=scan_root) if item is not None else None
+        sync = chosen is not None
+        reason = member_reason(item, mapping)
+        meta: FileMetaResult | None = None
+        if sync and mapped:
+            # The disk gets the last word: a member MA still lists whose file
+            # is gone (or outside the map) cannot be downloaded, and
+            # "file_missing" is the honest reason rather than sync: true.
+            meta = await file_meta(db, row["id"], chosen, media_root)
+            if meta is None:
+                sync = False
+                reason = REASON_FILE_MISSING
         entries.append(
             _manifest_entry(
                 row,
                 mapping,
-                sync=chosen is not None,
-                reason=member_reason(item, mapping),
+                sync=sync,
+                reason=reason,
+                meta=meta,
+                mapped=mapped,
             )
         )
+    total_bytes = _apply_budget(entries, max_bytes, mapped=mapped)
     version = manifest_version(
-        ManifestItem(entry["track_id"], entry["path_token"], entry["mtime"]) for entry in entries
+        ManifestItem(
+            entry["track_id"],
+            entry["path_token"],
+            entry["mtime"],
+            entry.get("size"),
+            entry.get("sha256"),
+        )
+        for entry in entries
     )
-    return {
+    manifest = {
         "playlist_id": playlist["id"],
         "name": playlist["name"],
         "is_smart": bool(playlist["is_smart"]),
@@ -251,5 +354,38 @@ async def build_manifest(
         "version": version,
         "changed": None,
         "items": entries,
-        "total_bytes": None,
+        "total_bytes": total_bytes,
     }
+    if mapped:
+        manifest["selected_bytes"] = sum(entry["size"] for entry in entries if entry["selected"])
+    return manifest
+
+
+def _apply_budget(entries: list[dict], max_bytes: int | None, *, mapped: bool) -> int | None:
+    """Set ``selected`` in playlist position order; return ``total_bytes``.
+
+    ``total_bytes`` is the sum over ALL ``sync: true`` items and is always
+    defined in mapped mode (null in unmapped mode, the U3 shape);
+    ``selected_bytes`` is the sum over the selected prefix — the two
+    aggregates are distinct by construction and never conflated. No budget
+    selects every eligible member (D3: "no budget = all eligible items"),
+    which makes ``selected_bytes`` equal ``total_bytes`` in that arm rather
+    than a second question the client has to guess at.
+    """
+    if not mapped:
+        return None
+    limit = max_bytes if max_bytes is not None else float("inf")
+    total_bytes = 0
+    running = 0
+    for entry in entries:
+        if not entry["sync"]:
+            continue
+        total_bytes += entry["size"]
+        if running < limit:
+            # Crossing item included: take while the running total has not
+            # yet reached the budget, so the prefix is "enough bytes" rather
+            # than "bytes that fit" (budget 0 selects nothing, 250 over
+            # 100/200/300 selects the first two).
+            entry["selected"] = True
+            running += entry["size"]
+    return total_bytes

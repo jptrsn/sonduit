@@ -15,6 +15,10 @@
   through MIGRATIONS (version 5) as a _GuardedColumn ALTER, never in the
   base STATEMENTS: base-only files keep their pre-v5 shape until
   migrate() applies the tuple.
+- file_sync_meta (local-file-sync unit 04, D4) likewise arrives through
+  MIGRATIONS (version 6), never in the base STATEMENTS: the manifest's
+  disk stat/hash cache, keyed by track with a tracks(id) FK that cascades
+  so a cached digest can never outlive the row it describes.
 - schema_version records which schema version a file has been migrated to.
 
 Every statement is idempotent (IF NOT EXISTS, or PRAGMA-guarded for the
@@ -23,7 +27,7 @@ ALTER); migrate() may run on every startup.
 
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 @dataclass(frozen=True)
@@ -175,6 +179,31 @@ MIGRATIONS: tuple[tuple[int, tuple[str | _GuardedColumn, ...]], ...] = (
                 column="starred_at",
                 sql="ALTER TABLE user_ratings ADD COLUMN starred_at DATETIME",
             ),
+        ),
+    ),
+    # File meta cache (local-file-sync unit 04, D4): the disk-side identity of
+    # one track's mapped file — st_size/st_mtime and the sha256 computed over
+    # the media map — so a repeat manifest re-serves the digest instead of
+    # re-reading the file. ``sha256`` is NULL until it has been computed
+    # (lazily, per item a manifest actually showed). track_id is the PRIMARY
+    # KEY and an FK with ON DELETE CASCADE: a track row is per
+    # (provider, provider_item_id) (invariant 4), so the cached identity has
+    # exactly one owner and a deleted track must never leave a stale digest
+    # behind for a future row to inherit. updated_at is stamped by
+    # app.db.now_utc() (invariant 16).
+    (
+        6,
+        (
+            """
+            CREATE TABLE IF NOT EXISTS file_sync_meta (
+                track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                mtime INTEGER NOT NULL,
+                sha256 TEXT,
+                updated_at DATETIME NOT NULL
+            )
+            """,
         ),
     ),
 )

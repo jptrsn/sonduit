@@ -20,7 +20,7 @@ _SUBSONIC_ENV_VARS = ("SUBSONIC_USERNAME", "SUBSONIC_PASSWORD", "SUBSONIC_API_KE
 
 _INGRESS_ENV_VARS = ("SONDUIT_INGRESS_ALLOWLIST",)
 
-_SYNC_ENV_VARS = ("SONDUIT_MA_LOCAL_PATH",)
+_SYNC_ENV_VARS = ("SONDUIT_MA_LOCAL_PATH", "SONDUIT_SYNC_MEDIA_PATH")
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +76,12 @@ def _sync_env_scrubbed(monkeypatch):
     reads SONDUIT_MA_LOCAL_PATH (intent-8 fact 7, B3 amendment) AT CALL
     TIME, so a scan root exported on the dev host would silently flip
     every eligibility arm from the honest 0 to a redirect — the assertion
-    that a fixture "answers the honest error 0" would be a lie. Tests that
+    that a fixture "answers the honest error 0" would be a lie.
+    SONDUIT_SYNC_MEDIA_PATH (U4/D4) joins the scrub for the same reason and
+    is read EARLIER still — once per app by create_app — so a host-exported
+    media dir would silently put every TestClient into mapped-disk mode and
+    make the unmapped-shape pins (no size/sha256/selected, max_bytes ⇒ 400
+    budget_unsupported) claims about a mode the test never chose. Tests that
     need a value monkeypatch it in the test body, after this fixture
     runs."""
     for name in _SYNC_ENV_VARS:

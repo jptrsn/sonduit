@@ -69,6 +69,15 @@ class SyncManifestItem(BaseModel):
     because the frozen contract names no token for it (see the unit report's
     FINDINGS; pinned by
     ``test_unavailable_mapping_is_not_syncable_and_names_no_invented_token``).
+
+    U4's four fields exist only in D4's mapped-disk mode. The route serializes
+    with ``response_model_exclude_unset``, so the builder omitting a key is
+    what makes it ABSENT on the wire (a ``null`` would be a different answer,
+    and ``mtime_disk``'s equal-arm is pinned as absent): in unmapped mode none
+    of them is sent, and ``size``/``sha256``/``selected``/``mtime_disk`` are
+    all unset there. ``mtime_disk`` is ``int`` — the disk side of the same
+    quantity MA spells ``str(int(st_mtime))`` in ``mtime`` — and is set only
+    when the two disagree.
     """
 
     track_id: int
@@ -82,6 +91,10 @@ class SyncManifestItem(BaseModel):
     duration: int | None = None
     path_token: str | None = None
     mtime: str | None = None
+    size: int | None = None
+    sha256: str | None = None
+    mtime_disk: int | None = None
+    selected: bool | None = None
 
 
 class SyncManifestResponse(BaseModel):
@@ -91,7 +104,12 @@ class SyncManifestResponse(BaseModel):
     the client keeps its copy — with every other field still present, so a
     delta response is self-describing. ``changed`` is always ``null`` at this
     unit: the stateless design (D3) has no per-item delta, only
-    full-or-nothing. ``total_bytes`` is null until U4's media map.
+    full-or-nothing.
+
+    ``total_bytes`` is the sum over every ``sync: true`` item and
+    ``selected_bytes`` the sum over the ``max_bytes`` prefix actually selected
+    — two distinct aggregates, never conflated. Both are unset (absent) while
+    the media map option is empty, which is also when ``max_bytes`` is refused.
     """
 
     playlist_id: int
@@ -102,6 +120,7 @@ class SyncManifestResponse(BaseModel):
     changed: list[SyncManifestItem] | None = None
     items: list[SyncManifestItem] | None = None
     total_bytes: int | None = None
+    selected_bytes: int | None = None
 
 
 def _db(request: Request) -> Database:
@@ -123,30 +142,38 @@ async def sync_ping(request: Request) -> SyncPingResponse:
     return SyncPingResponse(ok=True, user_id=request.state.sync_user_id)
 
 
-@router.get("/manifest", response_model=SyncManifestResponse)
+@router.get("/manifest", response_model=SyncManifestResponse, response_model_exclude_unset=True)
 async def sync_manifest(
     request: Request,
     playlist_id: StrictInt = _PLAYLIST_ID_QUERY,
     since_version: str | None = None,
-    # Typed as int (its U4 type) although this unit never reads it: a value
-    # that is not an integer is the client's error (FastAPI's 422), while any
-    # integer is the honest no below. Accepting it as a str and 400-ing
-    # everything would grade a malformed value as "budget unsupported", i.e.
-    # a claim about an option this unit does not implement.
+    # Validated as an int in both modes: a value that is not an integer is the
+    # client's error (FastAPI's 422) whether or not the budget means anything.
     max_bytes: int | None = None,
 ) -> SyncManifestResponse | JSONResponse:
-    """The stateless versioned manifest for one owned playlist (D3).
+    """The stateless versioned manifest for one owned playlist (D3 + U4's D4 arm).
 
     Frozen order: authenticate, then the request-shape refusals, then the
     owner-scoped playlist read (404), then the build. ``max_bytes`` answers 400
-    ``budget_unsupported`` whenever it is supplied — an honest no rather than a
-    silently ignored budget the client believes was honoured (D4: budgets mean
-    something only once the media map provides sizes; U4 replaces this line).
+    ``budget_unsupported`` whenever it is supplied WITHOUT the media map — an
+    honest no rather than a silently ignored budget the client believes was
+    honoured (D4: sizes only exist once the map provides them). With the option
+    set it is a real budget: a deterministic prefix in playlist position order
+    over the ``sync: true`` items.
+
+    The media map is read ONCE, at ``create_app``, onto ``app.state`` — a
+    mid-request option change must not mix two roots into one manifest, the
+    same rule the scan root follows. The version never depends on
+    ``max_bytes`` (invariant 34): every ``sync: true`` member is hashed
+    regardless of the budget, so the same files answer a byte-identical version
+    under any budget.
     """
     await authenticate_sync(request, _db(request))
-    if max_bytes is not None:
+    media_root: str = request.app.state.sync_media_path
+    if max_bytes is not None and not media_root:
         # The frozen body carries no ``detail``: there is nothing to explain
-        # beyond the type, and no option name to name until U4 introduces one.
+        # beyond the type. The option's name belongs in a diagnostic, and
+        # naming it here would turn an error body into an option advertisement.
         return JSONResponse(status_code=400, content={"error": {"type": ERROR_BUDGET_UNSUPPORTED}})
     playlist = await get_playlist(_db(request), request.state.sync_user_id, playlist_id)
     if playlist is None:
@@ -154,7 +181,12 @@ async def sync_manifest(
         # semantics, D6): get_playlist's own 404 shape, registered handler.
         raise PlaylistNotFound(f"playlist {playlist_id} not found")
     manifest = await build_manifest(
-        _db(request), _ma(request), request.state.sync_user_id, playlist
+        _db(request),
+        _ma(request),
+        request.state.sync_user_id,
+        playlist,
+        media_root=media_root,
+        max_bytes=max_bytes,
     )
     if since_version is not None and since_version == manifest["version"]:
         # Delta hit: keep every field, send neither item list. The build still

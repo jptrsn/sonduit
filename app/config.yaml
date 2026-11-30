@@ -57,6 +57,15 @@ options:
   # Default matches the code default in app/main.py
   # (_playlist_mirror_enabled: off unless explicitly "true").
   SONDUIT_MA_PLAYLIST_MIRROR: "false"
+  # Media map (local-file-sync unit 04, D4): the container path the read-only
+  # media share is mounted at. Empty (the default) => the manifest carries no
+  # size/sha256 and a supplied max_bytes answers 400 budget_unsupported (an
+  # honest no, never a silently ignored budget). Set => app/sync/file_meta.py
+  # stats — and lazily sha256-hashes, cached in file_sync_meta — the mapped
+  # files under this dir. Invariant 20's options->env bridge applies it and
+  # create_app reads it once. The add-on's own map: {type: media, path:
+  # /media} entry lands with U6; dev/tests point this option at a temp dir.
+  SONDUIT_SYNC_MEDIA_PATH: ""
 schema:
   MA_BASE_URL: str
   MA_ACCESS_TOKEN: password
@@ -67,3 +76,4 @@ schema:
   SONDUIT_INGRESS_ALLOWLIST: str
   SONDUIT_HA_PLAYBACK_EVENTS: str
   SONDUIT_MA_PLAYLIST_MIRROR: str
+  SONDUIT_SYNC_MEDIA_PATH: str
