@@ -43,6 +43,35 @@ do not pick a side.
 7. The existing code of every file you touch or call, plus the previous
    unit's report in `.agent/reports/` if `Depends-on` names one.
 
+## Contract drift before code
+
+Run `python3 scripts/check_contract_consistency.py --unit <this unit spec>` and
+resolve every finding **before** implementing. Three defects parked #42, all one
+shape: two authoritative documents described one contract differently, and
+hierarchy cannot settle it — *both* sides were authoritative.
+
+If the script is absent from your branch (cut before it landed), fetch it with
+`git show origin/develop:scripts/check_contract_consistency.py > /tmp/cc.py` and run
+`python3 /tmp/cc.py` instead.
+
+- **Corroboration** — a field named in exactly one file, beside a sibling that is
+  corroborated, is drift. (`items_selected` occurred once; four sources said
+  `selected` + `selected_bytes`.)
+- **Bare type** — a sentence typing some wire fields and not a sibling leaves the
+  wire type undecided. (`mtime_disk`: int or str? null or key-omitted?)
+- **Frozen update** — extending a surface the invariants freeze without naming the
+  invariant amends it in prose only; the invariant text goes stale and the next
+  build stops on a phantom conflict. (invariant 34 vs unit-04's five-term hash.)
+
+The check is heuristic, so findings are advisory by design. Do **not** tick them
+off silently. Fix it in the spec if that is the right home (a human duty —
+`AGENTS.md` reserves `invariants.md` and `.ai-dlc/` to the maintainer). Otherwise
+declare it where the repo already has a slot: **DEVIATIONS** in the phase report
+if you built one reading of an ambiguous contract, **NOT VERIFIED** if you could
+not settle it, and the PR body's `FINDINGS (not fixed)` if it belongs to another
+unit. Name both sides and the evidence that chose. A build that quietly picks a
+side is how #42 would have shipped a wrong field name.
+
 ## Build discipline
 
 - Implement the unit spec's `## Build steps` in order. Each step is one

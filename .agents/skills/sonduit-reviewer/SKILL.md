@@ -78,7 +78,17 @@ fixtures drift.
 6. D-decisions and human-approved forks are settled. A finding that
    contradicts one must bring its own primary-source evidence, or it is
    dropped.
-7. Invariants: flag violations; flag *newly appended* invariants in the PR
+7. Contract drift: run `python3 scripts/check_contract_consistency.py --unit
+   <unit spec>` in your worktree (if absent there, `git show
+   origin/develop:scripts/check_contract_consistency.py > /tmp/cc.py` and run
+   `python3 /tmp/cc.py`). The check is heuristic, so a finding is not
+   itself a defect — but a finding the phase report neither fixes nor declares
+   (DEVIATIONS / NOT VERIFIED) is a **major**: the author picked a side between
+   two authoritative documents without saying so. Settle it on the evidence, not
+   on which reading the diff happened to implement. Expect false positives from
+   names a unit legitimately introduces; a declared and justified one is not a
+   finding against the author.
+8. Invariants: flag violations; flag *newly appended* invariants in the PR
    for human scrutiny (they bind every future session).
 
 ## Output
