@@ -339,3 +339,70 @@ the cancelled run, which publishes check runs and so stops being counted — ver
 on run `46387845637`, after which the next scheduled scan dispatched the review
 within one cycle. That is a one-shot repair, not a fix; the group is what created the
 ghost.
+
+## 14. Triage has a second human stop, and it is silent
+
+The factory can park a unit in **two** places, and only one of them is the one
+everyone plans for. `needs-host-tools` / `🛑 MAINTAINER DECISION REQUIRED` parks a
+PR that needs a device (§3, §5). But an issue can also be refused **entry**:
+`triage_publication.py` computes `decision == "decision_needed"` and then
+**withholds `ready-for-dev`**, so no build conversation is ever dispatched and no
+PR ever exists. Verified live on 2026-11-30 with #43, which the triage station
+correctly refused because its frozen section is internally unsatisfiable: a unit
+spec demands extracting four constants into a new module "verbatim, import line
+only" while pinning a frozen test that `monkeypatch.setattr`s one of them **on the
+importing module** — a verbatim move silently retargets that patch and the TTL
+never becomes 0.
+
+What makes this stop different, and dangerous:
+
+- **It is terminal by fingerprint, not retried.** `_submit` (`worker.py:155`, early return at
+  `:170-172`) when `<!-- triage-complete:<digest> -->` is present in the body or
+  an owned comment, and the publisher writes that marker on the decision. So the
+  station does **not** re-decide every 5 minutes — it will never nag, and it will
+  never unstick itself. The `*/5` run reports `COMPLETED` with nothing to show.
+- **No label marks it.** The publisher writes only `ready-for-dev` and
+  `priority:*`; it never applies `needs-human`, and the triage prompt does not
+  mention that label. After the park, #43's labels were exactly
+  `['priority:low', 'sonduit-unit']` — indistinguishable from never-triaged in any
+  label-based view.
+- **The comment is authored as the credential owner.** The triage station runs on
+  `GITHUB_PERSONAL_ACCESS_TOKEN`, so its `### Decision needed` comment appears from
+  `jptrsn`, not a bot. Do not mistake it for the maintainer having spoken.
+- **The only writer of `ready-for-dev` is the publisher**, never the conversation
+  (`triage_publication.py:246-247`, gated on `decision == "ready"` **and**
+  `writer_policy_allows`). `decision_needed` actively **deletes** the label
+  (`:210-211`), so a stale readiness cannot survive a refused decision.
+
+**Un-parking takes a human comment, not a label** — the exact shape of §8, one
+station earlier. `fingerprint` (`triage_publication.py`) hashes every non-owned,
+non-readiness comment, so any human comment changes the digest, the stored
+`triage-complete` marker no longer matches, and the next `*/5` poll re-decides. If
+the comment settles the conflict, the publisher recomputes `ready` and applies
+`ready-for-dev` on its own. Applying `ready-for-dev` by hand is the wrong move: the
+next poll re-decides and `:211` strips it again.
+
+### The readiness pin is a silent kill switch
+
+`writer_policy_allows` (`triage_publication.py:139-151`) demands
+`triage_readiness_policies[repo] == {mode: "authorized-writers", files: {path: sha}}`
+and then **`GET /contents/<path>` and compares `sha`**. Any mismatch returns
+`False` — with no error, no log line, and no label change. So:
+
+> Editing `.agents/skills/sonduit-triage-gate/SKILL.md` without re-pinning its blob
+> SHA silently stops the factory labelling **anything** ready. The pipeline does not
+> fail; it just never receives another issue.
+
+The pin lives outside version control, in
+`~/.openhands/factory-triage/publisher-config.json` (the station's
+`triage_publisher_path` points at that host directory, not at the repo), so no
+review diff shows it and no CI job covers it. Check it in one line after touching
+any pinned file:
+
+```
+git rev-parse origin/develop:.agents/skills/sonduit-triage-gate/SKILL.md   # must equal the pinned sha
+```
+
+The config also has no `github_token_secret` fallback problem to hide behind: the
+policy additionally requires `GET /collaborators/<login>/permission` to return
+`write|maintain|admin`. Both checks must pass for a single label to appear.
