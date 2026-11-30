@@ -20,6 +20,35 @@ def load_script():
         assert required in text, f"workflow lost permission {required!r}"
     assert "types: [submitted, edited, dismissed]" in text, "review triggers narrowed"
     assert "MAX_CHANGE_ROUNDS" in text and "PARK_LABEL" in text, "park knobs removed"
+
+    # Assertions on code, not prose: comments legitimately *explain* the things
+    # below, so stripping them is what makes "must not be present" assertable.
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+
+    # The gate must not sit in a concurrency group. The decision is a pure function
+    # of the PR's current state, so a group buys no correctness -- and it deadlocked
+    # PR #63 for 6h: every GraphQL thread reply GitHub records is a review
+    # "submitted" event, so four reply-reviews answered in one burst enqueued four
+    # gate runs into one group, GitHub cancelled the QUEUED one (preemption of a
+    # queued run happens even with cancel-in-progress: false), a run cancelled before
+    # its job starts publishes NO check run, and the reviewer station counts a
+    # current-head workflow run whose suite reported nothing (worker.py
+    # _latest_workflow_runs). That orphaned `cancelled` conclusion classified the head
+    # blocked forever, so the station never started the review the gate awaited.
+    assert "concurrency" not in code, (
+        "a concurrency block came back: a preempted-while-queued run is cancelled "
+        "with no check run and permanently blocks the reviewer station's head gate")
+    assert "cancel-in-progress" not in code, "cancel-in-progress came back with it"
+
+    # Developer reply-reviews are COMMENTED shells, not verdicts: they must not spend
+    # a run or race a status write against the reviewer's real one. The filter login
+    # is tied to REVIEWER_LOGIN so the two cannot drift apart silently.
+    login = re.search(r"REVIEWER_LOGIN:\s*(\S+)", code)
+    assert login, "REVIEWER_LOGIN vanished"
+    assert ("github.event.review.user.login == "
+            f"'{login.group(1)}'") in code, (
+        "the review-actor filter is missing or no longer matches REVIEWER_LOGIN, so "
+        "reply-reviews can preempt or out-write the verdict run")
     start = text.index("python3 - <<'PY'\n") + len("python3 - <<'PY'\n")
     end = text.index("\n          PY", start)
     src = textwrap.dedent(text[start:end])

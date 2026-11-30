@@ -176,7 +176,9 @@ currently untestable here: branch-protection calls answer `403` with the jptrsn
 PAT and `404` with the bot PAT (fine-grained, no admin).
 
 `factory-gate.yaml` triggers on `pull_request_review: [submitted, edited,
-dismissed]` so an edited or withdrawn verdict cannot leave a stale `success`.
+dismissed]` so an edited or withdrawn verdict cannot leave a stale `success` — but
+only for the reviewer's own reviews; see §13 for why the actor filter and the absent
+`concurrency` group are load-bearing.
 
 ## 7. Catalog forms cannot set several keys we rely on
 
@@ -283,3 +285,57 @@ with **no recognised token never clears the label**, so the PR keeps taking the
 labelled branch instead, where `:1234` suppresses the re-review — the label then
 survives forever and the PR is neither merged nor re-reviewed. That is the silent
 stall this file keeps warning about, and it is why the token must be exact.
+
+## 13. A concurrency group on the gate can strand the PR it is gating
+
+On 2026-11-30 PR #63 sat **6h47m** with `software-factory/review = pending
+("awaiting review from openhandsbot on a4bd6ba")` while the reviewer station ran
+every 5 minutes and exited without starting a conversation. Nothing was broken in
+the station, the token, the label, or the queue depth. The gate had blocked itself.
+
+The chain, each link verified against the deployed bundle and the live API:
+
+1. `factory-gate.yaml` triggered on `pull_request_review`, and **every GraphQL
+   thread reply GitHub records is a review `submitted` event**. Answering four
+   inline findings one-per-call posted four `COMMENTED` review objects seven
+   seconds apart (09:09:05/:07/:09/:12) → four gate runs.
+2. They shared one `concurrency` group. GitHub preempts the **queued** run when a
+   newer one enters a group — and a queued run is preempted even with
+   `cancel-in-progress: false`, which only governs *running* runs. Run #22 was
+   cancelled at 09:09:10, 3s after starting.
+3. A run cancelled **before its job starts publishes no check run at all**.
+   `worker.py` `_gate_head` first asks GitHub which contexts are `required`; with no
+   readable branch protection that set is **empty**, so it falls back to
+   `_classify_all_runs` (`worker.py:750-763`), which *includes* current-head workflow
+   runs whose check suite reported nothing (`_latest_workflow_runs`, `worker.py:692-722`).
+   Run #22 was exactly such an orphan.
+4. `NON_BLOCKING_CHECK_CONCLUSIONS = {success, neutral, skipped}` (`worker.py:33`)
+   does not contain `cancelled` → `blocked` → `continue` with no conversation
+   (`worker.py:1284-1300`). **The gate was waiting for a review, and a ghost run of the gate
+   itself was preventing that review from starting.**
+
+Two traps this records:
+
+- **Diagnosing it.** `gh pr checks` and a check-run listing both look *green* — the
+  ghost has no check run, which is the whole problem. Any replication of the station
+  must include the unreported-suite reporter or it reports a false `green`; the bot's
+  own managed gate comment (`created 06:45`, **upserted in place** at 09:15, so
+  `created_at` is not the time it last spoke) is ground truth.
+- **The fix is not narrowing `types`.** The burst was four `submitted` events, so
+  dropping `edited`/`dismissed` would have changed nothing. `pull_request_review`
+  has no actor-level filter, and a job-level `if:` produces `skipped` (harmless) but
+  still enqueues preemptable runs.
+
+So `factory-gate.yaml` now **carries no `concurrency` block at all** and filters
+review events by `github.event.review.user.login == REVIEWER_LOGIN`. Dropping the
+group is safe because the decision is a pure function of the PR's current
+reviews/labels/comments — concurrent runs compute the same verdict and the last
+`POST /statuses/{sha}` wins; `ci.yaml` has never had a group and has never raced.
+The actor filter is what actually removes the no-op runs, and it is pinned to
+`REVIEWER_LOGIN` by `scripts/test_factory_gate.py` so the two cannot drift.
+
+Recovery when it has already happened: `POST /actions/runs/{id}/rerun` re-executes
+the cancelled run, which publishes check runs and so stops being counted — verified
+on run `46387845637`, after which the next scheduled scan dispatched the review
+within one cycle. That is a one-shot repair, not a fix; the group is what created the
+ghost.

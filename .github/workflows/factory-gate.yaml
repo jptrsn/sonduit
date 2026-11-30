@@ -42,9 +42,19 @@ permissions:
   issues: read  # the park checks read PR labels and comments through the issues API
   statuses: write
 
-concurrency:
-  group: factory-gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+# Deliberately NO concurrency group. The decision below is a pure function of the
+# PR's current reviews/labels/comments, so concurrent runs compute the same verdict
+# and the last status write wins — a group buys no correctness, and it caused a
+# self-inflicted deadlock: every GraphQL thread reply GitHub records is a review
+# "submitted" event, so a developer answering four findings posted four gate runs
+# into one group in seven seconds; GitHub cancelled the QUEUED one (a queued run is
+# preempted even with cancel-in-progress: false), a run cancelled before its job
+# starts publishes NO check run, and the reviewer station counts a current-head
+# workflow run whose suite reported nothing (worker.py `_latest_workflow_runs`) —
+# that orphaned `cancelled` conclusion classified the head blocked forever, so the
+# station never started the review this gate was itself waiting for. Re-run of the
+# cancelled run re-creates check runs, but only removing the group prevents the
+# class. docs/openhands-factory-learnings.md §13 has the incident record.
 
 jobs:
   review:
@@ -52,7 +62,11 @@ jobs:
     # Only factory branches are mergeable by the watchdog (its branch_prefix), so a
     # status on any other PR is noise no one will ever satisfy. Keep the prefix in
     # sync with issue-to-pr and watchdog branch_prefix config.
-    if: github.event.pull_request.base.ref == 'develop' && startsWith(github.event.pull_request.head.ref, 'factory/issue')
+    # The actor clause: developer thread-reply reviews are COMMENTED shells, not
+    # verdicts — they must not spend a run, race a status write, or (historically)
+    # preempt a queued run that was about to publish the real verdict. Keep this
+    # login equal to REVIEWER_LOGIN below.
+    if: github.event.pull_request.base.ref == 'develop' && startsWith(github.event.pull_request.head.ref, 'factory/issue') && (github.event_name != 'pull_request_review' || github.event.review.user.login == 'openhandsbot')
     runs-on: ubuntu-24.04
     env:
       REVIEWER_LOGIN: openhandsbot
