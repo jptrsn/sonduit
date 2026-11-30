@@ -100,6 +100,12 @@ MEMBER_KEYS = {
     "duration",
     "path_token",
     "mtime",
+    # U4's size/sha256/selected/mtime_disk and the envelope's selected_bytes
+    # are deliberately NOT here: in unmapped mode (the option empty) the
+    # builder leaves them unset and the route serializes with
+    # response_model_exclude_unset, so they are ABSENT — this suite therefore
+    # still pins U3's exact unmapped shape. Their mapped arms are pinned in
+    # test_sync_file_meta.py.
 }
 ENVELOPE_KEYS = {
     "playlist_id",
@@ -500,7 +506,10 @@ async def test_sync_flag_is_u1s_rule_and_never_rederived(sync_app, monkeypatch):
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom) and node.level == 1
     }
-    assert imported == {"eligibility"}  # the rule's only home
+    # U4 extended this set with "file_meta" — the DELEGATION for the disk
+    # half (stat/hash/cache), which exports no eligibility primitive, so the
+    # rule still has exactly one home and nothing here can re-derive it.
+    assert imported == {"eligibility", "file_meta"}
     names = {
         alias.name
         for node in ast.walk(tree)
@@ -627,17 +636,31 @@ async def test_version_is_independent_of_membership_order(sync_app, monkeypatch)
 def test_version_builder_matches_the_frozen_formula():
     """The builder pinned to the contract's text rather than to itself: the
     sha1 of the sorted, "|"-joined, "\\n"-joined records, with a missing token
-    spelled "-", over ALL members (both kinds), order-independent."""
+    spelled "-", over ALL members (both kinds), order-independent.
+
+    The record is the FIVE-term form of invariant 34 as amended for U4:
+    ``track_id|path_token|mtime|size|sha256``. The two U4 terms append
+    unconditionally, so an unmapped member's token ends "|-|-" — the accepted
+    one-time cost of the U4 merge, not a regression (the why lives in the
+    invariant's WHY; do not "tidy" this back to three terms)."""
     items = [
         ManifestItem(9, None, None),
         ManifestItem(7, "/media/a.flac", "1730000000"),
-        ManifestItem(4, "/media/b.flac", None),
+        ManifestItem(4, "/media/b.flac", None, 2048, "a" * 64),
+        ManifestItem(11, "/media/c.flac", "1730000001", 0, "b" * 64),
     ]
-    records = ["7|/media/a.flac|1730000000", "9|-|-", "4|/media/b.flac|-"]
+    records = [
+        "7|/media/a.flac|1730000000|-|-",
+        "9|-|-|-|-",
+        "4|/media/b.flac|-|2048|" + "a" * 64,
+        # A 0-byte file's size renders "-" (the contract's literal
+        # ``{size or '-'}``); the sha256 term still pins the file exactly.
+        "11|/media/c.flac|1730000001|-|" + "b" * 64,
+    ]
     expected = hashlib.sha1("\n".join(sorted(records)).encode()).hexdigest()
     assert manifest_version(items) == expected
     assert manifest_version(list(reversed(items))) == expected
-    assert version_token(items[0]) == "9|-|-"
+    assert version_token(items[0]) == "9|-|-|-|-"
     # Empty membership is the sha1 of the empty string, not of a stray record.
     assert manifest_version([]) == hashlib.sha1(b"").hexdigest()
 

@@ -125,7 +125,7 @@ class Database:
             )
 
     @asynccontextmanager
-    async def transaction(self):
+    async def transaction(self, *, exclusive: bool = False):
         """An explicit write transaction; autocommit is otherwise on.
 
         Reentrant: when a transaction is already open on the connection, the
@@ -134,8 +134,19 @@ class Database:
         run ``get_or_insert_track`` — which opens its own transaction — inside
         the batch's single ``BEGIN IMMEDIATE`` and roll the track rows back
         with the batch on failure (unit-02 criterion 7).
+
+        ``exclusive=True`` is the other half of invariant 17 for a write path
+        that must own its own write lock: a caller that already holds a
+        transaction fails loudly instead of silently joining (and being
+        rolled back by) a frame it cannot see — the failure mode invariant 17's
+        CAVEAT records.
         """
         if self.conn.in_transaction:
+            if exclusive:
+                raise RuntimeError(
+                    "exclusive transaction() called inside an open transaction; the caller must"
+                    " own its write lock — drop exclusive=True to join the outer frame deliberately"
+                )
             yield
             return
         await self.conn.execute("BEGIN IMMEDIATE")
