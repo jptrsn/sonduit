@@ -41,13 +41,37 @@ query, no token. **Resume is HA's** (the fact-6 Range-capable
     set beyond what Starlette composes.
 - Counters: every branch writes ZERO rows (redirects are counter-free —
   the intent-6 fact-7 rule, re-pinned here).
-- `app/sync/file_meta.py` gains nothing; `media_api.py` imports
-  `signed_media_url` (the ONLY further change to that file this intent).
+- `app/sync/file_meta.py` gains nothing. `media_api.py` does NOT import
+  `signed_media_url`: it re-imports the verbatim-moved raising names
+  (`_signed_url`, `_cache_put`, `_ITEM_CACHE`, `_SIGNED_CACHE`) from
+  `app.ha.media_signing` and its body is unchanged — the frozen tests pin
+  the `SubsonicError(0, ...)` envelope on the signed leg. Its diff shows
+  import lines only. `signed_media_url(request, item_dict) -> str | None`
+  is the SYNC ROUTE's adapter: `eligible(item, scan_root=...)` → compose
+  `media_content_id` → `_signed_url`, every failure arm (no listener /
+  listener raises / malformed success) mapped to `None`, which the route
+  renders as the bare 503. The route's `ma.get_item_by_uri` goes through
+  the moved `_ITEM_CACHE`/`_cache_put` — the route holds no second cache.
+- Membership probe (invariant 5 keeps SQL in `app/db`): exactly ONE
+  `app/db` change this intent — `track_in_user_playlists(db, user_id,
+  track_id) -> bool`, an indexed static probe (`playlist_items JOIN
+  playlists ON playlists.id = playlist_items.playlist_id WHERE
+  playlists.user_id = ? AND playlist_items.track_id = ?`) short-circuited
+  on hit; smart playlists evaluated via the unit-01 compiler only on
+  miss. Row-exists source is `app/db.repositories.get_track_by_id`
+  (global): 404 is strictly absent-from-`tracks` (byte-identical to the
+  non-int-parse arm); 403 `sync_unreachable` is row-present with no
+  membership in ANY of the user's playlists, answered BEFORE any MA call,
+  its two sub-arms (nobody-owns / only-others-own) byte-identical.
 
 ## Scope
 
-`app/ha/media_signing.py`, the `media_api` import switch, the file route in
-`app/sync/api.py`, `backend/tests/test_sync_file_redirect.py`. NOT in
+`app/ha/media_signing.py`, the `media_api` import switch (the four
+re-imported names above — import lines only; `test_subsonic_media.py` is
+UNMODIFIED in this unit's diff, its TTL pin already retargeted to
+`app.ha.media_signing` on develop at `b09cbff`), the file route in
+`app/sync/api.py`, `app/db/repositories.py` (`track_in_user_playlists`
+only), `backend/tests/test_sync_file_redirect.py`. NOT in
 scope: scrobbles, config.yaml, docs.
 
 ## Build steps
