@@ -557,7 +557,12 @@ the gates for the same reason. A server-side sync-state table is the rejected
 alternative and must stay rejected: it needs migration, pruning and
 invalidation, and every restart is a cold-start hazard (the exact storm
 invariant 30 records for the mirror). The zero-writes claim is likewise
-load-bearing (invariant 2): the builder imports no write path at all, and its
+load-bearing (invariant 2): no tracks/playlist write path is imported, and
+`file_sync_meta` is the single table the build may write — U4's digest cache,
+reached only through `file_meta`, and only on a cache miss or a changed file,
+so a warm build performs no write at all. A grep of this module for writer
+names cannot see that delegation, so the cross-table dump is the load-bearing
+pin, not the grep. Its
 per-member MA lookups ride `media_api._ITEM_CACHE` — sharing that dict rather
 than keeping a second one is what keeps one eviction rule and one per-URI MA
 budget across the redirect and sync surfaces.
