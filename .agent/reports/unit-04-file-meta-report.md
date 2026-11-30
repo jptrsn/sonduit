@@ -336,3 +336,81 @@ FINDINGS (not fixed)
     `map: {type: media, path: /media}` entry is U6's (per the unit's Scope). Until
     it lands, a HA add-on install that sets the option without the mount gets the
     honest `file_missing` arm rather than a wrong digest.
+
+REVIEW ROUND 1 (PR #63, head 7eefa22 → this head) — findings and dispositions
+  One independent review (COMMENTED, verdict CHANGES REQUESTED) raised 3 major +
+  2 minor. All five were reproduced or checked before acting; none was declined.
+
+  - F1 (major, judgment) `db/file_sync.py:51` — the write was unconditional and
+    its BEGIN IMMEDIATE came from the REENTRANT `transaction()`, so under an
+    outer frame it degraded to a bare statement. Confirmed: an unrelated
+    request's frame could absorb this write and roll it back after the caller
+    had returned the row as stored (invariant 17's own CAVEAT). Reproduced the
+    cost on this machine over a real temp-file DB, 200 members/200 rows, warm:
+    median 115.7 ms/build with the unconditional UPSERT (400 write statements)
+    vs 22.5 ms with the skip (0 statements). Fixed both halves: `file_meta`
+    writes only when the fresh row differs in `(path, size, mtime, sha256)`
+    — which also makes the contract's `else hash (re)compute + put` arm
+    reachable only on a miss/change — and `put_meta` now takes
+    `transaction(exclusive=True)`, a new opt-in that raises instead of joining.
+    Pinned by `test_file_meta_writes_only_on_a_miss_or_a_change`,
+    `test_warm_manifest_build_writes_nothing_at_all` (counts `put_meta` calls,
+    so the claim is a test, not a reading of the pins) and
+    `test_put_meta_refuses_to_join_an_open_transaction`.
+    DEVIATION-ADJACENT, deliberate: the refusal is caught in `file_meta` and the
+    refresh skipped. The connection is shared (invariant 17) and every existing
+    transaction frame holds only DB awaits, so a star/played write from another
+    request can legitimately trip it — a cache refresh must never 500 a
+    manifest. Pinned by
+    `test_file_meta_degrades_when_another_request_holds_the_write_lock`.
+  - F2 (major, fact) `sync/file_meta.py` — `except OSError` did not cover what
+    the syscalls raise: an embedded NUL gives `ValueError`, a lone surrogate
+    `UnicodeEncodeError`, and either escaped to 500 the WHOLE playlist.
+    Reproduced both from MA's own JSON. Fixed by widening the handler; pinned
+    unit-level, at the route (200 with one member demoted to `file_missing`,
+    the rest answered), and as a raise-level pin explaining WHY the widening
+    exists.
+  - F3 (major, fact) `sync/file_meta.py` — the confinement decision (`realpath`)
+    and the read (`os.stat` + `open`) were separate syscalls, so a component
+    swapped for a symlink in between got its OUT-OF-MAP target hashed and the
+    foreign digest pinned to the member. Reproduced exactly. Fixed by opening
+    one fd (`O_NOFOLLOW`, `O_NONBLOCK`) and measuring it (`fstat`), with the
+    regular-file check moved to an `lstat` BEFORE any open. Pinned by
+    `test_stat_and_hash_refuses_a_symlink_where_a_regular_file_was_confined`
+    (two-step replay, with a hash-count control) and
+    `test_stat_and_hash_survives_a_symlink_chain_without_blocking`. The two
+    guards are deliberately layered: removing either alone still answers
+    honestly (M2/M2b green), removing BOTH makes the reviewer's TOCTOU replay
+    red (M7) and, for the FIFO arm, makes the request HANG past 25 s (M8').
+    Consequence for the reviewer's alternative: a post-open `realpath` re-check
+    was rejected because it would also reject the legitimate dangling-symlink
+    arm (target missing, link inside the map) that
+    `test_resolve_disk_path_confines_a_dangling_symlink_inside_the_share`
+    requires to stay in-map; refusing a symlink outright does not.
+  - F4 (minor, fact) `sync/manifest.py` docstring — "no write path is imported"
+    was false as a total claim. Rewritten to say what is true (no
+    `tracks`/playlist write path; `file_sync_meta` is the one table the build
+    may write, and only on a miss/change), and it now names the grep-vs-delegation
+    limit of `test_manifest_reads_no_write_path` so the dump is understood as the
+    load-bearing pin.
+    FLAGGED FOR THE MAINTAINER, NOT EDITED (AGENTS.md: "when something looks
+    wrong in `invariants.md`, stop and say so"): `.agent/invariants.md`'s
+    invariant-34 WHY still says "the builder imports no write path at all",
+    which the same delegation makes untrue. It needs the same correction.
+  - F5 (minor, judgment) `sync/api.py` — `selected: bool | None` let the wire
+    model express a third state the builder never produces. Now `bool = False`:
+    absent-in-unmapped still works (pydantic's `exclude_unset` tracks what was
+    PASSED, verified directly), while `selected=None` on the way in is now a
+    ValidationError. Pinned by `test_wire_model_has_no_third_state_for_selected`.
+    NOT pinned: coercion of `"true"`/`1` — pydantic's default bool parser
+    accepts those, and changing it is not this unit's contract.
+
+  Gates after the round: `uv run pytest -q` → 1450 passed, 1 warning (1440 +
+  10 new pins, all in `test_sync_file_meta.py`: 57 → 67). `ruff check .` clean,
+  `ruff format --check .` clean (121 files). Red-run check: with `backend/app/`
+  reverted to head `7eefa22` and only the new tests kept, 7 of the 8 behaviour
+  pins fail (the 8th pins OS behaviour that was always true — it exists to
+  justify the widened `except`). Mutations M1/M3/M4/M5/M6 each turned their named
+  subset red and nothing else; M2/M2b/M8''/M9 confirm the layered guards are
+  individually redundant BY DESIGN (defence in depth at the disk boundary), and
+  M7/M8' show the layers are collectively load-bearing.

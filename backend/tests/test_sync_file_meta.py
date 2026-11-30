@@ -47,6 +47,7 @@ import re
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.db import add_items, create_playlist, get_or_insert_track, upsert_bootstrap
 from app.db import file_sync as file_sync_repo
@@ -54,6 +55,7 @@ from app.db.database import Database
 from app.main import create_app
 from app.subsonic import media_api
 from app.sync import file_meta as file_meta_module
+from app.sync.api import SyncManifestItem
 from app.sync.eligibility import FileMapping
 from app.sync.file_meta import (
     FileMetaResult,
@@ -454,6 +456,153 @@ def test_stat_and_hash_raises_for_the_arms_file_meta_turns_into_none(tmp_path):
         stat_and_hash(str(tmp_path / "nope.flac"), None)
     with pytest.raises(IsADirectoryError):
         stat_and_hash(str(tmp_path), None)
+
+
+def test_stat_and_hash_refuses_a_symlink_where_a_regular_file_was_confined(tmp_path, hashes):
+    """The confinement decision and the read must describe ONE object.
+
+    ``resolve_disk_path`` answers on ``realpath``; if the digest then came from
+    a path-walking ``os.stat``/``open`` pair, swapping the component for a
+    symlink in between would hash the TARGET — outside the share — and pin that
+    foreign digest to the member in ``file_sync_meta``. So the fd is opened
+    ``O_NOFOLLOW`` and a symlink is refused like any other non-regular file.
+    """
+    outside = tmp_path / "secret.flac"
+    outside.write_bytes(b"SECRET-BYTES")
+    member = tmp_path / "media" / "a.flac"
+    member.parent.mkdir()
+    member.write_bytes(b"in the share")
+
+    # Control: the regular file hashes as itself, so the refusal below is the
+    # check speaking and not a harness that never reaches the digest at all.
+    assert stat_and_hash(str(member), None)[2] == hashlib.sha256(b"in the share").hexdigest()
+    assert hashes.calls == 1
+
+    member.unlink()
+    member.symlink_to(outside)
+    with pytest.raises(IsADirectoryError):
+        stat_and_hash(str(member), None)
+    # The out-of-map bytes were never read into a digest: still one hash total.
+    assert hashes.calls == 1
+
+
+def test_stat_and_hash_survives_a_symlink_chain_without_blocking(tmp_path):
+    """ELOOP from the ``O_NOFOLLOW`` open arrives as the same refusal, and a
+    FIFO is refused by the ``lstat`` before any ``open`` could park the request
+    waiting for a writer (``O_NONBLOCK`` is the belt to that brace)."""
+    (tmp_path / "loop-a.flac").symlink_to(tmp_path / "loop-b.flac")
+    (tmp_path / "loop-b.flac").symlink_to(tmp_path / "loop-a.flac")
+    with pytest.raises(IsADirectoryError):
+        stat_and_hash(str(tmp_path / "loop-a.flac"), None)
+
+    fifo = tmp_path / "pipe.flac"
+    os.mkfifo(fifo)
+    with pytest.raises(IsADirectoryError):
+        stat_and_hash(str(fifo), None)  # would HANG without the pre-open refusal
+
+
+def test_stat_and_hash_raises_a_non_oserror_for_a_path_the_os_cannot_name(tmp_path):
+    """The reason ``file_meta`` catches more than ``OSError``: an embedded NUL
+    raises ``ValueError`` and a lone surrogate ``UnicodeEncodeError``, neither of
+    which is an ``OSError`` — so an ``except OSError`` alone would let them
+    escape and 500 the whole playlist."""
+    with pytest.raises(ValueError):
+        stat_and_hash(str(tmp_path / "ok.flac") + "\x00evil", None)
+    with pytest.raises(UnicodeEncodeError):
+        stat_and_hash(str(tmp_path / "\ud800.flac"), None)
+
+
+async def test_file_meta_answers_none_when_the_os_cannot_name_the_path(db, media, hashes):
+    """One unpublishable member is that member's ``file_missing``, not a 500 for
+    the playlist: the non-``OSError`` arms of the disk half take the same honest
+    ``None`` as a vanished file (``eligibility``'s rule for a malformed
+    ``item_id``, carried through to the disk)."""
+    nul = await _index(db, LOCAL, "fm-nul")
+    # Control: the gate itself does NOT refuse these (the None below must come
+    # from the disk arm, not from resolve_disk_path hiding the case).
+    assert resolve_disk_path(str(media.root), "/media/nul\x00.flac") is not None
+    assert await file_meta(db, nul, _mapping("/media/nul\x00.flac"), str(media.root)) is None
+
+    surrogate = await _index(db, LOCAL, "fm-surrogate")
+    assert resolve_disk_path(str(media.root), "/media/\ud800.flac") is not None
+    assert await file_meta(db, surrogate, _mapping("/media/\ud800.flac"), str(media.root)) is None
+
+    assert hashes.calls == 0
+    for track_id in (nul, surrogate):
+        assert await file_sync_repo.get_meta(db, track_id) is None, "no row for a refused member"
+    # Two-claim control: the same call on a file that IS in the map still works.
+    media.write("safe.flac", b"safe")
+    safe = await _index(db, LOCAL, "fm-safe")
+    assert await file_meta(db, safe, _mapping("/media/safe.flac"), str(media.root)) is not None
+    assert hashes.calls == 1
+
+
+async def test_file_meta_writes_only_on_a_miss_or_a_change(db, media, monkeypatch):
+    """The write is the CONTRACTED arm (``else hash (re)compute + put``), not a
+    per-request ritual: an unchanged re-stat must issue no UPSERT at all, and a
+    change must issue one. Counted at the repository seam so a claim about the
+    database is a test rather than a reading of the pins."""
+    writes: list[tuple] = []
+    real_put = file_sync_repo.put_meta
+
+    async def spy(database, track_id, path, size, mtime, sha256):
+        writes.append((track_id, path, size, mtime, sha256))
+        return await real_put(database, track_id, path, size, mtime, sha256)
+
+    monkeypatch.setattr(file_sync_repo, "put_meta", spy)
+    media.write("a/warm.flac", b"warm-bytes")
+    track_id = await _index(db, LOCAL, "fm-warm")
+    mapping = _mapping("/media/a/warm.flac")
+
+    await file_meta(db, track_id, mapping, str(media.root))
+    assert writes == [(track_id, str(media.path("a/warm.flac")), 10, writes[0][3], writes[0][4])]
+
+    await file_meta(db, track_id, mapping, str(media.root))  # warm: reads only
+    assert len(writes) == 1, f"a cached build must not write, got {writes}"
+
+    moved = media.write("a/warm.flac", b"warm-bytes-longer")  # the disk moved
+    await file_meta(db, track_id, mapping, str(media.root))
+    assert len(writes) == 2, "a changed file must be re-stored"
+    assert writes[1][2] == moved["size"]
+
+
+async def test_put_meta_refuses_to_join_an_open_transaction(db):
+    """invariant 17's write discipline: this table's only writer owns its
+    ``BEGIN IMMEDIATE``. The reentrant ``transaction()`` would silently absorb it
+    into a caller's frame (invariant 17's CAVEAT), so ``exclusive=True`` fails
+    loudly instead — the row it "wrote" would vanish when the outer frame
+    rolled back while this caller had already returned it as stored."""
+    await _index(db, LOCAL, "fm-exclusive")
+    async with db.transaction():
+        with pytest.raises(RuntimeError) as raised:
+            await file_sync_repo.put_meta(db, 1, "/media/x.flac", 1, 1, "a" * 64)
+    assert "exclusive" in str(raised.value)
+    assert await db.query("SELECT * FROM file_sync_meta") == []
+    # …and the ordinary path still works once the outer frame is gone.
+    row = await file_sync_repo.put_meta(db, 1, "/media/x.flac", 1, 1, "a" * 64)
+    assert row["sha256"] == "a" * 64
+
+
+async def test_file_meta_degrades_when_another_request_holds_the_write_lock(db, media, hashes):
+    """The refusal above must never reach a client. One shared connection
+    (invariant 17) means an UNRELATED request's short write frame — a star, a
+    played-count bump — can be open when a manifest polls, so the cache refresh
+    is best-effort: the member is still answered, the row just stays cold for
+    the next build. A manifest 500 over a cache write is the wrong trade."""
+    media.write("a/contended.flac", b"contended")
+    track_id = await _index(db, LOCAL, "fm-contended")
+
+    async with db.transaction():  # a foreign frame, as another request would hold
+        result = await file_meta(db, track_id, _mapping("/media/a/contended.flac"), str(media.root))
+    assert result is not None, "the member is still answered"
+    assert result.sha256 == hashlib.sha256(b"contended").hexdigest()
+    assert await file_sync_repo.get_meta(db, track_id) is None, "the refresh was skipped"
+
+    # The next build (frame gone) writes it — the cold row is not lost, only delayed.
+    again = await file_meta(db, track_id, _mapping("/media/a/contended.flac"), str(media.root))
+    assert again.sha256 == result.sha256
+    assert (await _meta_row(db, track_id))["sha256"] == result.sha256
+    assert hashes.calls == 2, "the skipped row was still cold, so it hashed again"
 
 
 async def test_file_meta_returns_the_result_and_writes_one_row(db, media, hashes):
@@ -957,6 +1106,73 @@ async def test_directory_member_reports_file_missing(mapped_app, media, hashes):
     assert hashes.calls == 0
 
 
+async def test_manifest_survives_a_member_whose_name_the_os_cannot_represent(
+    mapped_app, media, monkeypatch, hashes
+):
+    """The outage the reviewer reproduced, pinned from MA's own JSON: an item_id
+    carrying an embedded NUL composes into a ``path_token`` happily, reaches the
+    disk, and makes ``lstat`` raise ``ValueError`` — which is not an ``OSError``,
+    so the first version of this module let it escape and 500 the ENTIRE
+    playlist, permanently, for every user who has that track. The contract wants
+    one member demoted to ``file_missing`` and the rest answered."""
+    payload = b"the-rest-of-the-playlist"
+    media.write("local/Music/daft-punk/one.flac", payload, mtime=ELIGIBLE_MTIME)
+    bad_id = "local/Music/daft-punk/one.flac\x00evil"
+    _register(monkeypatch, _local_item(bad_id, str(ELIGIBLE_MTIME)))
+
+    client, _ = mapped_app(media.root)
+    await _seed_credentials(client.app.state.db)
+    playlist_id = await _seed_static(
+        client.app.state.db, USER_A, "Nul", [ELIGIBLE, (LOCAL, bad_id)]
+    )
+
+    response = _get(client, playlist_id)
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert [item["sync"] for item in items] == [True, False]
+    assert items[0]["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert items[1]["sync"] is False and items[1]["reason"] == "file_missing"
+    assert items[1]["size"] is None and "mtime_disk" not in items[1]
+    # The bad member hashed nothing and left no row; the good one did both.
+    assert hashes.calls == 1
+    assert await file_sync_repo.get_meta(client.app.state.db, items[1]["track_id"]) is None
+    assert (await file_sync_repo.get_meta(client.app.state.db, items[0]["track_id"]))["sha256"]
+
+
+async def test_warm_manifest_build_writes_nothing_at_all(mapped_app, media, monkeypatch, hashes):
+    """A claim the hash counter cannot make: the second build is READS-ONLY.
+
+    The unconditional UPSERT the first version had re-committed every member's
+    row per request just to move ``updated_at`` — on the sidecar's single writer
+    connection (invariant 17) that cost as much as the stats themselves
+    (measured: ~2x the build time at 200 members). Counted from ``put_meta``
+    down, which is the only thing that can open a write on this table.
+    """
+    media.write("local/Music/daft-punk/one.flac", b"warm-bytes", mtime=ELIGIBLE_MTIME)
+    client, _ = mapped_app(media.root)
+    db = client.app.state.db
+    await _seed_credentials(db)
+    playlist_id = await _seed_static(db, USER_A, "NoWrite", [ELIGIBLE])
+
+    calls: list[int] = []
+    real_put = file_sync_repo.put_meta
+
+    async def spy(database, *args, **kwargs):
+        calls.append(1)
+        return await real_put(database, *args, **kwargs)
+
+    monkeypatch.setattr(file_sync_repo, "put_meta", spy)
+    first = _get(client, playlist_id).json()
+    assert len(calls) == 1 and hashes.calls == 1, "the cold build writes its row"
+
+    second = _get(client, playlist_id).json()
+    assert second == first
+    assert hashes.calls == 1, "an unchanged file is not re-read"
+    assert len(calls) == 1, f"a warm build must issue no write, got {len(calls)}"
+    row = await _meta_row(db, first["items"][0]["track_id"])
+    assert row["sha256"] == hashlib.sha256(b"warm-bytes").hexdigest()
+
+
 async def test_non_syncable_members_keep_u1s_reasons_not_file_missing(mapped_app, media, hashes):
     """Invariants 12/32: the disk gets the last word only on members U1 says can
     sync. The streaming member is not a local file (U1's answer, not the disk's)
@@ -1111,6 +1327,47 @@ async def test_lazy_hash_second_playlist_shares_the_cache(mapped_app, media, mon
 
 
 # ------------------------------------------------------ unmapped mode is U3
+
+
+def test_wire_model_has_no_third_state_for_selected():
+    """``selected`` is the builder's, not a question the route can leave open.
+
+    The builder always initialises it in mapped mode, so an optional-``bool``
+    model could only ever ADD a state: a ``SyncManifestItem(**payload)`` built
+    from a dict that lacked the key would answer ``selected: null`` (or, with
+    ``exclude_unset``, silently omit a field the mode promises) instead of
+    failing. Typed ``bool`` with a default keeps the ABSENT-in-unmapped-mode
+    behaviour (``exclude_unset`` sees an unset field, not a ``None``) while
+    making ``null`` on the way in a validation error.
+    """
+    member = dict(
+        track_id=1,
+        sync=True,
+        reason=None,
+        provider=LOCAL,
+        provider_item_id="f-1",
+        title="T",
+        artist=None,
+        album=None,
+        duration=100,
+        path_token="/media/a.flac",
+        mtime="1730000000",
+    )
+    unset = SyncManifestItem(**member)
+    assert "selected" not in unset.model_dump(exclude_unset=True)  # the U3/absent arm
+    assert unset.selected is False  # …and a read of it is a bool, never None
+
+    assert (
+        SyncManifestItem(**member, selected=False).model_dump(exclude_unset=True)["selected"]
+        is False
+    )
+    assert (
+        SyncManifestItem(**member, selected=True).model_dump(exclude_unset=True)["selected"] is True
+    )
+    # The three states the old annotation allowed are now two: a null is an
+    # error, and "absent" stays a distinct answer from "false".
+    with pytest.raises(ValidationError):
+        SyncManifestItem(**member, selected=None)
 
 
 async def test_unmapped_mode_carries_no_disk_fields_and_refuses_a_budget(sync_app, monkeypatch):

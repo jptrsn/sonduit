@@ -94,7 +94,7 @@ class SyncManifestItem(BaseModel):
     size: int | None = None
     sha256: str | None = None
     mtime_disk: int | None = None
-    selected: bool | None = None
+    selected: bool = False
 
 
 class SyncManifestResponse(BaseModel):

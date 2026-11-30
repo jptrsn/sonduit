@@ -44,8 +44,14 @@ false`` — gets no invented token: U1's ``available`` gate makes ``sync``
 false while neither named arm applies, so ``reason`` stays ``null`` there.
 That gap is raised in the unit report rather than resolved locally.
 
-Invariant 2 by construction: no write path is imported, so a manifest request
-cannot mint a ``tracks`` row; the byte-identity pins live in the tests. MA is
+Invariant 2 by construction: no ``tracks``/playlist write path is imported, so
+a manifest request cannot mint a library row. The one table the build may write
+is ``file_sync_meta`` — reached only through the delegation below, and only on a
+cache miss or a changed file, so a warm build performs no write at all. The
+byte-identity pins live in the tests: ``test_sync_file_meta.py`` dumps every
+OTHER table across every arm (``test_sync_manifest.py``'s
+``test_manifest_reads_no_write_path`` greps this file, which cannot see a
+delegation — that is why the dump, not the grep, is the load-bearing pin). MA is
 reached only through the injected client (invariant 8), one
 ``music/item_by_uri`` per distinct member URI, served from the redirect
 surface's OWN item cache (``app.subsonic.media_api._ITEM_CACHE`` — see
