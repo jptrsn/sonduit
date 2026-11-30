@@ -153,11 +153,29 @@ the code without saying so.
   `frontend/package-lock.json` are committed — use `uv sync --frozen` and
   `npm ci`, never `npm install`.
 
-## Three traps that are worth paying for up front
+## Traps that are worth paying for up front
 
 **A negative test result is a claim about two things: the feature and the
 test.** Before concluding absence, confirm the harness can see a
 known-present thing.
+
+**A thread reply you post with GraphQL shows up as a review with an empty
+body.** Answering review comments one thread at a time
+(`addPullRequestReviewThreadReply`, the flow the `github` skill prescribes)
+creates one `COMMENTED` review *object* per reply whose top-level `body` is
+`""` — the substance lives in the child comment. Four answered findings
+therefore look like four junk reviews. Read `/pulls/N/comments` before calling
+any review empty, and check `comments ÷ reviews` to tell a batched review (one
+object, many inline comments) from per-thread replies. These objects cannot
+affect the merge gate: `factory-gate.yaml` filters on `REVIEWER_LOGIN` *and*
+`commit_id == head`.
+
+**Never cite a test in a spec or invariant without checking the ref you are
+committing to.** `git grep -l "def test_x" origin/develop` — a test that exists
+only on an open PR's head is a forward reference, and `develop` then documents
+coverage it does not have. That is the same drift class
+`scripts/check_contract_consistency.py` exists to catch. Prefer naming no test
+at all in a frozen WHY: a rename silently orphans the sentence.
 
 **Running more than one agent at once? Give each its own git worktree.** Two
 sessions sharing a working copy will clobber each other.
