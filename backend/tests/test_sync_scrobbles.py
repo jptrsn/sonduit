@@ -49,7 +49,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.db import add_items, create_playlist, get_or_insert_track, upsert_bootstrap
-from app.db.database import Database
+from app.db.database import Database, now_utc
 from app.db.schema import MIGRATIONS, SCHEMA_VERSION, STATEMENTS
 from app.main import create_app
 from app.subsonic.ids import MAX_SQLITE_INT
@@ -72,7 +72,10 @@ UNAUTHORIZED = {
 }
 
 # Byte-compare scope (invariants 2/6): everything the batch could conceivably
-# touch, plus the tables that must never move.
+# touch, plus the tables that must never move. ``playback_history`` joined the
+# set with multi-user-ui-stats U2 (intent 9 D2's sync writer): the applied arm
+# writes a row there, so the duplicated/rejected arms' byte-compare only means
+# "wrote nothing" once the new table is actually being compared.
 _TABLES = (
     "tracks",
     "playlists",
@@ -83,6 +86,7 @@ _TABLES = (
     "subsonic_credentials",
     "file_sync_meta",
     "sync_scrobble_events",
+    "playback_history",
 )
 
 _NOW_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
@@ -832,6 +836,241 @@ async def test_one_out_of_range_id_refuses_the_whole_batch(app_pair):
     )
     assert response.status_code == 422, response.text
     assert await _dump(db) == before  # nothing ran — no half-applied siblings
+
+
+# ------------------------------------------- sync history (multi-user-ui-stats U2)
+#
+# Intent 9 D2's third writer: the APPLIED arm records the per-user sibling of
+# the global counter move — one ``playback_history`` row per applied item,
+# ``source='sync'``, attributed to the credential row's ``user_id`` (invariant
+# 33 — never a header), inside the SAME per-item transaction (invariant 36's
+# sync arm: no swallowing, counter + ledger row + history row commit together
+# or not at all). The duplicated/rejected arms write nothing — the byte-compare
+# above now covers ``playback_history`` for exactly that claim.
+
+
+async def _history_rows(db):
+    return await db.query(
+        "SELECT user_id, track_id, kind, source, occurred_at FROM playback_history ORDER BY rowid"
+    )
+
+
+async def test_applied_items_land_one_history_row_each(app_pair):
+    """AC 1: a batch of one ``played`` and one ``skipped`` item leaves exactly
+    two rows — the credential's user, kinds ``play``/``skip`` mapped from the
+    event keyword, ``source='sync'``, ``occurred_at`` an invariant-16
+    ``now_utc()`` stamp taken at apply time (bracketed, not just shaped)."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u9-a")
+    before = await db.query("SELECT * FROM playback_history")
+    stamp_start = now_utc()
+
+    response = _post(
+        client,
+        [_item("h-play", track_id, "played"), _item("h-skip", track_id, "skipped")],
+    )
+    assert response.status_code == 200
+    assert response.json() == {"applied": 2, "duplicated": 0, "rejected": []}
+
+    rows = await _history_rows(db)
+    assert [(r["user_id"], r["track_id"], r["kind"], r["source"]) for r in rows] == [
+        (USER_A, track_id, "play", "sync"),
+        (USER_A, track_id, "skip", "sync"),
+    ]  # one row per applied item, request order, credential-row attribution
+    assert before == []
+    for row in rows:
+        assert _NOW_UTC.match(row["occurred_at"]), row["occurred_at"]
+        assert stamp_start <= row["occurred_at"] <= now_utc(), row["occurred_at"]
+
+
+async def test_replay_and_rejection_write_no_history_rows(app_pair):
+    """AC 2 (byte-compare): the replay that reports ``duplicated`` leaves the
+    history table byte-identical (now part of ``_TABLES``), and a
+    ``track_not_found`` refusal adds no row — the duplicated/rejected arms of
+    intent 8 stay write-free with the new table inside the compared set."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u9-b")
+    items = [
+        _item("hb-play", track_id, "played"),
+        _item("hb-skip", track_id, "skipped"),
+        _item("hb-ghost", 999_999),  # rejected both times, identically
+    ]
+    first = _post(client, items)
+    assert first.json() == {
+        "applied": 2,
+        "duplicated": 0,
+        "rejected": [{"event_id": "hb-ghost", "error": "track_not_found"}],
+    }
+    assert len(await _history_rows(db)) == 2
+    stable = await _dump(db)
+
+    replay = _post(client, items)
+    assert replay.json() == {
+        "applied": 0,
+        "duplicated": 2,
+        "rejected": [{"event_id": "hb-ghost", "error": "track_not_found"}],
+    }
+    assert await _dump(db) == stable  # playback_history included: zero new rows
+
+    # A fresh rejection is a refusal, not a burn: no row for a never-applied key.
+    refused = _post(client, [_item("hb-late-ghost", 888_888, "skipped")])
+    assert refused.json()["rejected"] == [{"event_id": "hb-late-ghost", "error": "track_not_found"}]
+    assert await _dump(db) == stable
+
+
+async def test_history_row_rolls_back_with_its_item(app_pair, monkeypatch):
+    """AC 3 (crash probe): forcing ``history.record`` to raise on item #2 means
+    item #2 moved NO counter and minted NO ledger row — its three writes are
+    one all-or-nothing unit — while item #1 stays fully applied (per-item, not
+    per-batch, atomicity). Driven at the wire: this surface does not swallow
+    (invariant 36's sync arm), so the batch dies as a 500.
+    """
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u9-c")
+    calls: list[str] = []
+    real_record = scrobbles_module.history.record
+
+    async def boom(database, user_id, track_id_, kind, source):
+        calls.append(kind)
+        if len(calls) == 2:
+            raise RuntimeError("history crash point")
+        return await real_record(database, user_id, track_id_, kind, source)
+
+    monkeypatch.setattr(scrobbles_module.history, "record", boom)
+    client._transport.raise_server_exceptions = False
+    response = _post(
+        client,
+        [
+            _item("c-1", track_id, "played"),
+            _item("c-2", track_id, "skipped"),
+            _item("c-3", track_id, "played"),
+        ],
+    )
+    assert response.status_code == 500, (response.status_code, response.text)
+    assert calls == ["play", "skip"]  # the fault really fired at item #2
+
+    # Item #1: fully applied — counter, ledger row AND history row all present.
+    row = (await db.query("SELECT play_count, skip_count FROM tracks WHERE id = ?", (track_id,)))[0]
+    assert (row["play_count"], row["skip_count"]) == (1, 0), row
+    ledger = await db.query(
+        "SELECT event_id FROM sync_scrobble_events WHERE user_id = ? ORDER BY event_id", (USER_A,)
+    )
+    assert [entry["event_id"] for entry in ledger] == ["c-1"]
+    assert [(r["kind"], r["source"]) for r in await _history_rows(db)] == [("play", "sync")]
+    # Item #3 never ran — the batch died at #2 (no whole-batch atomicity claim:
+    # #1's writes survived the sibling's failure).
+
+
+async def test_history_statement_sits_inside_the_item_frame(app_pair, monkeypatch):
+    """The structural complement to the crash probe (invariant 36 (d)): a
+    read-only ledger on the shared connection shows the applied item's
+    ``BEGIN``, ledger INSERT, counter UPDATE, history INSERT and ``COMMIT`` as
+    ONE frame in that order. Hoisting the ``history.record`` call out of the
+    ``async with db.transaction():`` — which the crash probe alone cannot see,
+    because the hoisted writer still runs inside a transaction of its own —
+    reads ``BEGIN LEDGER COUNTER COMMIT ROW`` and fails here."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u9-d")
+
+    def classify(sql: object) -> str | None:
+        if not isinstance(sql, str):
+            return None
+        text = " ".join(sql.split()).upper()
+        head = text.split(" ", 1)[0]
+        if head in ("BEGIN", "COMMIT", "ROLLBACK"):
+            return head
+        if text.startswith("INSERT INTO SYNC_SCROBBLE_EVENTS"):
+            return "LEDGER"
+        if text.startswith("UPDATE TRACKS"):
+            return "COUNTER"
+        if text.startswith("INSERT INTO PLAYBACK_HISTORY"):
+            return "ROW"
+        return None
+
+    ledger: list[str] = []
+    real_execute = db.conn.execute
+
+    async def spy(sql, params=()):
+        label = classify(sql)
+        if label is not None:
+            ledger.append(label)
+        return await real_execute(sql, params)
+
+    monkeypatch.setattr(db.conn, "execute", spy)
+    response = _post(client, [_item("d-1", track_id, "played")])
+    assert response.json() == {"applied": 1, "duplicated": 0, "rejected": []}
+    assert ledger == ["BEGIN", "LEDGER", "COUNTER", "ROW", "COMMIT"], (
+        "the sync history INSERT did not sit inside its item's frame: " + " ".join(ledger)
+    )
+    rows = await _history_rows(db)
+    assert [(r["user_id"], r["kind"], r["source"]) for r in rows] == [(USER_A, "play", "sync")], (
+        "the ledger would be vacuous if nothing had been written"
+    )
+
+
+async def test_history_attribution_follows_the_credential(app_pair):
+    """AC 4: intent 8's per-user-uniqueness pin extended to history — the same
+    ``event_id`` under a second credential applies independently and each row
+    names its OWN credential's user (invariants 33/36: attribution is the
+    credential row, never a header)."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    shared = await _member(db, USER_A, "local", "u9-e")
+
+    assert _post(client, [_item("same-key", shared, "played")]).json()["applied"] == 1
+    assert _post(client, [_item("same-key", shared, "skipped")], key=KEY_B).json()["applied"] == 1
+    rows = await _history_rows(db)
+    assert [(r["user_id"], r["kind"], r["source"]) for r in rows] == [
+        (USER_A, "play", "sync"),
+        (USER_B, "skip", "sync"),
+    ]
+    # Each user's own replay stays a duplicate and writes nothing new.
+    _post(client, [_item("same-key", shared)])
+    _post(client, [_item("same-key", shared)], key=KEY_B)
+    assert await _history_rows(db) == rows
+
+
+async def test_history_is_the_counters_sibling_not_a_second_counter(app_pair, monkeypatch):
+    """AC 5 (the (c)-trigger boundary): with the sanctioned writer swapped for
+    a no-op, the history row STILL lands but NO counter moves — history is the
+    per-user sibling of ``update_playback_stats``, never a second counter path
+    (invariants 6/36)."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u9-f")
+    observed: list[tuple] = []
+
+    async def no_op_writer(database, tid, event):
+        observed.append((tid, event))
+
+    monkeypatch.setattr(scrobbles_module, "update_playback_stats", no_op_writer)
+    response = _post(client, [_item("f-1", track_id, "played")])
+    assert response.json() == {"applied": 1, "duplicated": 0, "rejected": []}
+    assert observed == [(track_id, "played")]  # the batch still called the wrapper
+
+    row = (
+        await db.query(
+            "SELECT play_count, skip_count, last_played, last_skipped FROM tracks WHERE id = ?",
+            (track_id,),
+        )
+    )[0]
+    assert (row["play_count"], row["skip_count"]) == (0, 0), row
+    assert row["last_played"] is None and row["last_skipped"] is None
+    # ...while the per-user row landed anyway: the two writes are independent
+    # paths that merely share the commit, not one driving the other.
+    assert [(r["user_id"], r["kind"], r["source"]) for r in await _history_rows(db)] == [
+        (USER_A, "play", "sync")
+    ]
 
 
 # ------------------------------------------------------------- schema v7 (R7)

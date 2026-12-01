@@ -32,12 +32,17 @@ probe in the tests proves the batch writes nothing of its own:
   exactly what D6 forbids.
 
 ``applied_at`` is ``now_utc()`` (invariant 16). Counter attribution stays
-GLOBAL on ``tracks`` (invariant 6) — per-user history is intent 9, and the
-``user_id`` here is the idempotency scope, not an attribution.
+GLOBAL on ``tracks`` (invariant 6); the per-user half is
+``app.db.history.record``, called on the APPLIED arm only, inside the same
+per-item transaction (intent 9 D2 — ``source='sync'``, attributed to the
+credential row's ``user_id``, never a header). So the ``user_id`` here is
+both the idempotency scope and the history attribution, and history is the
+counter's sibling, never a second counter path (invariant 36).
 """
 
 from dataclasses import dataclass
 
+from app.db import history
 from app.db.database import Database, now_utc
 from app.db.repositories import update_playback_stats
 
@@ -103,9 +108,13 @@ async def apply_scrobble_batch(
     ``duplicated += 1`` with zero writes; no ``tracks`` row → a
     ``track_not_found`` rejection with zero writes (D6: no insert, ever);
     otherwise ONE transaction takes the ``sync_scrobble_events`` insert first
-    and, only if it wins, runs the imported ``update_playback_stats``. Nothing
-    else in this path touches a counter, and nothing in it inserts into
-    ``tracks``.
+    and, only if it wins, runs the imported ``update_playback_stats`` and then
+    ``history.record`` (intent 9 D2: the per-user row, ``source='sync'``,
+    attributed to the credential row's ``user_id``). Nothing else in this path
+    touches a counter, and nothing in it inserts into ``tracks`` — the history
+    INSERT is the counter write's sibling inside the same frame, so an applied
+    item is counter + ledger row + history row or nothing (invariant 36's sync
+    arm: this writer does NOT swallow the failure, unlike telemetry's).
 
     The ``track_id`` reaching here is already bounded to ``[0, MAX_SQLITE_INT]``
     by ``api.ScrobbleItemIn``, so it always binds (no OverflowError 500); an id
@@ -146,5 +155,16 @@ async def apply_scrobble_batch(
                 duplicated += 1  # a concurrent request applied this key first
                 continue
             await update_playback_stats(db, item.track_id, item.event)
+            # Intent 9 D2: the per-user sibling of the global counter move, in
+            # the SAME frame — an applied item is counter + ledger row + history
+            # row or nothing. ``record`` owns no transaction and swallows no
+            # error (invariant 36); the kind is the event keyword's mapping.
+            await history.record(
+                db,
+                user_id,
+                item.track_id,
+                "play" if item.event == "played" else "skip",
+                "sync",
+            )
         applied += 1
     return ScrobbleOutcome(applied=applied, duplicated=duplicated, rejected=rejected)
