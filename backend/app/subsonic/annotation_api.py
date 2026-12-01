@@ -74,6 +74,7 @@ from typing import Any
 from fastapi import Request
 from starlette.responses import Response
 
+from app.db import history
 from app.db.repositories import (
     _like_escape,
     get_track_by_id,
@@ -395,12 +396,21 @@ async def scrobble(request, p: Params) -> Response:
         # One transaction for the whole batch (review R1-4): reentrant, so
         # update_playback_stats's inner transaction joins this frame — a
         # mid-batch failure rolls every earlier (c)-trigger increment back.
+        # The history row (multi-user-ui-stats unit 01, D2) rides the SAME
+        # frame and is NOT failure-swallowed, unlike the telemetry writer:
+        # here a row without its counter move (or a counter without its row)
+        # must be impossible, so a raise rolls the batch — pinned by the
+        # crash-point probe.
         async with db.transaction():
             for track_id in track_ids:
                 try:
                     await update_playback_stats(db, track_id, "played")
                 except LookupError as exc:  # deleted between the check and the write
                     raise SubsonicError(70, WRONG_ID) from exc
+                # The credential's user id is the attribution (invariant 25's
+                # generalisation: the credential row is the identity here),
+                # stored as-is — no header is consulted on this surface.
+                await history.record(db, cred["user_id"], track_id, "play", "subsonic")
     else:  # "false"/"0" and every unrecognized spelling: ring, counters frozen
         ratings = await _user_ratings(request, cred)
         starred = await _starred(request, cred)  # one map per request for the whole id list (R3)

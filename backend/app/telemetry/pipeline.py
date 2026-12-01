@@ -17,6 +17,17 @@ looks the row up read-only (``get_track``) and counts ``skipped`` — a
 missing row on the skip path is an ``errors`` case with a log line, never
 an insert.
 
+Playback history (multi-user-ui-stats unit 01, D2): a feed-origin ``play``/
+``skip`` appends one ``playback_history`` row after the counter write, inside
+the same ``db.transaction()`` frame, attributed to the transition's
+``user_id`` (the state dict's ``context.user_id`` — facts 1-2) with
+``source='telemetry'``. A seed transition — the restart/reconnect
+re-announce — moves counters exactly as before and writes NO history (a
+re-announce is not a play; pin). The INSERT rides the
+``_fire_event_sink`` failure shape: any failure is logged (WARNING) and
+swallowed, so history can never move a counter or stop the worker
+(invariants 6/13's sibling pin).
+
 Failure handling (D6, completion criteria 6-7): any exception in handling
 one delivery is caught in the worker, logged, counted (``errors``), and the
 worker continues; a full queue drops the **oldest** queued event (counted
@@ -34,6 +45,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
 
+from app.db import history
 from app.db.database import Database
 from app.db.repositories import get_or_insert_track, get_track, update_playback_stats
 
@@ -190,14 +202,16 @@ class TelemetryPipeline:
                 self._tracker.reset()
                 self._bootstrapped = True
             transitions = self._tracker.seed(entity_id, new_state)
+            seed = True
         else:
             transitions = self._tracker.feed(entity_id, old_state, new_state)
+            seed = False
         self._count_unresolvable(old_state, new_state)
         for transition in transitions:
             if transition.kind == "play":
-                await self._apply_play(transition, entity_id)
+                await self._apply_play(transition, entity_id, seed=seed)
             else:
-                await self._apply_skip(transition, entity_id)
+                await self._apply_skip(transition, entity_id, seed=seed)
 
     def _count_unresolvable(
         self,
@@ -220,7 +234,7 @@ class TelemetryPipeline:
         if ref is None or ref.media_type != "track":
             self.unresolvable += 1
 
-    async def _apply_play(self, transition: Transition, entity_id: str) -> None:
+    async def _apply_play(self, transition: Transition, entity_id: str, *, seed: bool) -> None:
         if transition.fields is None:
             # D5: a play with no usable media_title is dropped with a log
             # line — title is NOT NULL and no other metadata source can
@@ -231,14 +245,20 @@ class TelemetryPipeline:
                 transition.item_id,
             )
             return
-        row, _created = await get_or_insert_track(
-            self._db, transition.provider, transition.item_id, transition.fields
-        )
-        await update_playback_stats(self._db, row["id"], "played")
+        async with self._db.transaction():
+            row, _created = await get_or_insert_track(
+                self._db, transition.provider, transition.item_id, transition.fields
+            )
+            await update_playback_stats(self._db, row["id"], "played")
+            # D2's post-write position, inside the same frame as the counter
+            # (the primitives' own transaction() calls join this one): the
+            # counter move and the history row commit together, and a failure
+            # here can never move a counter (the try/except below).
+            await self._record_history(transition, row["id"], seed=seed)
         self.plays += 1
         await self._fire_event_sink(transition, entity_id, row)
 
-    async def _apply_skip(self, transition: Transition, entity_id: str) -> None:
+    async def _apply_skip(self, transition: Transition, entity_id: str, *, seed: bool) -> None:
         # The play is counted before the skip can exist, so the row is
         # expected to exist; a missing one (e.g. the play was title-less and
         # dropped) is an errors case with a log line — never an insert, and
@@ -252,9 +272,41 @@ class TelemetryPipeline:
                 transition.item_id,
             )
             return
-        await update_playback_stats(self._db, row["id"], "skipped")
+        async with self._db.transaction():
+            await update_playback_stats(self._db, row["id"], "skipped")
+            await self._record_history(transition, row["id"], seed=seed)
         self.skips += 1
         await self._fire_event_sink(transition, entity_id, row)
+
+    async def _record_history(self, transition: Transition, track_id: int, *, seed: bool) -> None:
+        # D2's telemetry writer, called from INSIDE the caller's
+        # ``db.transaction()`` frame so the counter move and the history row
+        # commit together.
+        if seed:
+            # Seed pin: a restart/reconnect re-announce (the ``old_state is
+            # None`` branch) moves counters exactly as today and writes ZERO
+            # history — a re-announce is not a play.
+            return
+        # The _fire_event_sink failure shape, deliberately copied: swallow any
+        # failure with one log line so a history write can never move a
+        # counter, stop the worker, or fail the delivery (invariants 6/13's
+        # sibling pin — pinned by the counter-integrity test). WARNING, not
+        # exception(): a dropped history row is a degradation, not a bug in
+        # the delivery, and the worker's own isolation already logs real
+        # per-event errors at ERROR.
+        try:
+            await history.record(
+                self._db, transition.user_id, track_id, transition.kind, "telemetry"
+            )
+        except Exception:
+            logger.warning(
+                "playback history write failed for %s %s/%s (user_id=%r); counters unaffected",
+                transition.kind,
+                transition.provider,
+                transition.item_id,
+                transition.user_id,
+                exc_info=True,
+            )
 
     async def _fire_event_sink(
         self, transition: Transition, entity_id: str, row: dict[str, Any] | None

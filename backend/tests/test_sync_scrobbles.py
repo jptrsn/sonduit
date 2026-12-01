@@ -838,10 +838,11 @@ async def test_one_out_of_range_id_refuses_the_whole_batch(app_pair):
 
 
 def test_migrations_ship_the_v7_tuple():
-    """v7 arrives through MIGRATIONS (R7): the version list is exactly the four
-    tuples and SCHEMA_VERSION tracks it."""
-    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7]
-    assert SCHEMA_VERSION == 7
+    """v7 arrives through MIGRATIONS (R7): the version list is exactly the five
+    tuples (v8 — playback_history — added by multi-user-ui-stats unit 01) and
+    SCHEMA_VERSION tracks it."""
+    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7, 8]
+    assert SCHEMA_VERSION == 8
 
 
 async def test_base_statements_alone_never_create_sync_scrobble_events(tmp_path):
@@ -871,7 +872,7 @@ async def test_base_statements_alone_never_create_sync_scrobble_events(tmp_path)
             rows = await database.query("SELECT version FROM schema_version ORDER BY version")
             return [row["version"] for row in rows]
 
-        assert await versions() == [3, 4, 5, 6, 7]
+        assert await versions() == [3, 4, 5, 6, 7, 8]
         before = await database.query(
             "SELECT type, name, sql FROM sqlite_master WHERE name = 'sync_scrobble_events'"
         )
@@ -884,7 +885,7 @@ async def test_base_statements_alone_never_create_sync_scrobble_events(tmp_path)
             )
             == before
         ), "a second migrate() must not change the v7 table"
-        assert await versions() == [3, 4, 5, 6, 7]
+        assert await versions() == [3, 4, 5, 6, 7, 8]
     finally:
         await database.close()
 
