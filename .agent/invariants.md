@@ -639,7 +639,15 @@ re-pinned by the honest-NULL arm matrix. (c) "Consistency" that makes the
 telemetry writer raise, or makes the Subsonic writer swallow, breaks whichever
 pin the change did not consider: the counter-integrity byte-compare and the
 batch-atomicity crash-point probe are pinned against each other precisely
-because the two arms must differ. `app/db/history.py` is the table's only
+because the two arms must differ. (d) Hoisting the telemetry INSERT out of the
+counter's `db.transaction()` frame — for symmetry with a helper, or to "simplify"
+the frame — commits the counter in one `BEGIN IMMEDIATE` and the row in a second,
+so a failure between them leaves a moved counter with no row. It is invisible to
+a byte-compare between two independently built DBs (control and faulty runs both
+get the hoisted shape) and to any harness that never separates the two COMMITs,
+which is why the clause is pinned structurally (`BEGIN COUNTER ROW COMMIT`, both
+arms) AND behaviourally by an outside connection that must still see the
+pre-delivery counter at the instant the row is written. `app/db/history.py` is the table's only
 writer (the `db/file_sync.py` precedent, unexported from `app/db/__init__.py`)
 and ships `record` plus `KINDS`/`SOURCES` only — the read helpers are U3's, and
 an early read helper is an untested surface U3 would inherit.

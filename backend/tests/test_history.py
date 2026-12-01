@@ -665,6 +665,200 @@ async def test_history_failure_leaves_counters_and_every_table_identical(
 
 
 # --------------------------------------------------------------------------
+# Build step 3b: the telemetry frame pin (review R1-1). The frozen clause
+# "after the counter write inside the same db.transaction() frame" was pinned
+# for the Subsonic writer only — hoisting _record_history out of the frame in
+# _apply_play/_apply_skip left all 81 telemetry/history tests green (the
+# byte-compare uses two independently built DBs, so control and faulty runs
+# both get the hoisted behaviour). Two probes close that gap, one structural
+# and one behavioural, mirroring the scrobble crash-point pair below.
+# --------------------------------------------------------------------------
+
+
+def _classify(sql: object) -> str | None:
+    """Label the statements that decide the pin, nothing else. Frame words are
+    matched first so ``BEGIN IMMEDIATE``/``COMMIT``/``ROLLBACK`` are visible
+    even though the primitives issue them, not the caller."""
+    if not isinstance(sql, str):
+        return None
+    text = " ".join(sql.split()).upper()
+    head = text.split(" ", 1)[0]
+    if head in ("BEGIN", "COMMIT", "ROLLBACK"):
+        return head
+    if text.startswith("UPDATE tracks".upper()):
+        return "COUNTER"
+    if text.startswith("INSERT INTO playback_history".upper()):
+        return "ROW"
+    return None
+
+
+def _record_statements(db: Database, monkeypatch) -> list[str]:
+    """Ledger of the statements the shared connection was asked to run, in
+    order. Pure observation: every call still reaches the driver, so the
+    ledger cannot be an artifact of something the spy withheld."""
+    ledger: list[str] = []
+    real_execute = db.conn.execute
+
+    async def spy(sql, params=()):
+        label = _classify(sql)
+        if label is not None:
+            ledger.append(label)
+        return await real_execute(sql, params)
+
+    monkeypatch.setattr(db.conn, "execute", spy)
+    return ledger
+
+
+async def _one_fed_write(
+    db: Database, pipeline: TelemetryPipeline, ledger: list[str], kind: str
+) -> None:
+    """Drive exactly ONE history-writing delivery and leave its ledger segment
+    behind. ``play``: seed a play (no history — the seed pin covers that), end
+    the session with idle (a stop is not a skip), feed a fresh track.
+    ``skip``: seed a play, then an early content change to unresolvable
+    content, which emits the skip alone — so the segment is the one counter
+    write and the one row, with nothing else competing for the frame."""
+    first = with_context(playing(TRACK_A), {"user_id": "ha-user-1"})
+    await pipeline.ingest(ENTITY, None, first)
+    await wait_for(lambda: pipeline.plays == 1, "seed play")
+    if kind == "play":
+        idle = make_state(ENTITY, "idle")
+        await pipeline.ingest(ENTITY, first, idle)
+        await wait_for(lambda: pipeline.media_player_events == 2, "idle applied")
+        ledger.clear()  # the seed/idle frames are not this pin's subject
+        await pipeline.ingest(
+            ENTITY, idle, with_context(playing(TRACK_B), {"user_id": "ha-user-1"})
+        )
+        await wait_for(lambda: pipeline.media_player_events == 3, "fed play applied")
+    else:
+        # The skipped track's own state carries no acting user; the acting user
+        # rides the delivery that left it (the frozen contract's new_state).
+        left = make_state(ENTITY, "playing", **track_attrs(TRACK_A, media_position=10))
+        radio = with_context(
+            make_state(ENTITY, "playing", media_title="Live"), {"user_id": "ha-user-1"}
+        )
+        radio["attributes"]["media_content_id"] = "radio://stream/live"
+        ledger.clear()
+        await pipeline.ingest(ENTITY, left, radio)
+        await wait_for(lambda: pipeline.media_player_events == 2, "fed skip applied")
+
+
+@pytest.mark.parametrize("kind", ["play", "skip"])
+async def test_history_statement_sits_inside_the_counter_frame(db, monkeypatch, kind):
+    """The structural half of the frozen clause, pinned for BOTH telemetry arms
+    (pipeline.py:257 and its skip twin at :277): the delivery's ``BEGIN``,
+    counter UPDATE, history INSERT and ``COMMIT`` are ONE frame — no ``COMMIT``
+    between the two writes. The hoisted form the review demonstrated (each
+    primitive opening its own frame) reads
+    ``BEGIN COUNTER COMMIT ROW`` and fails here."""
+    pipeline = TelemetryPipeline(db)
+    ledger = _record_statements(db, monkeypatch)
+    await pipeline.start()
+    try:
+        await _one_fed_write(db, pipeline, ledger, kind)
+    finally:
+        await pipeline.stop()
+
+    assert ledger == ["BEGIN", "COUNTER", "ROW", "COMMIT"], (
+        f"the {kind} history INSERT did not sit inside its counter's frame: " + " ".join(ledger)
+    )
+    rows = await history_rows(db)
+    assert [(r["user_id"], r["kind"], r["source"]) for r in rows] == [
+        ("ha-user-1", kind, "telemetry")
+    ], "the ledger would be vacuous if nothing had been written"
+
+
+async def _counters(outside: Database, where: str, args: tuple) -> tuple[int, int]:
+    """(play_count, skip_count) as an OUTSIDE connection can see them — ``scalar``
+    would return only the first column, and the skip arm changes the second."""
+    rows = await outside.query(f"SELECT play_count, skip_count FROM tracks WHERE {where}", args)
+    if not rows:
+        return None  # the row does not exist yet for this observer
+    return (rows[0]["play_count"], rows[0]["skip_count"])
+
+
+@pytest.mark.parametrize("kind", ["play", "skip"])
+async def test_history_row_is_written_before_the_counter_is_durable(db, monkeypatch, kind):
+    """The behavioural half, and the crash-point probe the review asked for, on
+    BOTH arms: at the instant the history row is written, an outside connection
+    must still see the counter as it was BEFORE this delivery — the two become
+    durable together, at the frame's COMMIT. Hoisting the call out of the frame
+    commits the counter in its own ``BEGIN IMMEDIATE`` first, so the outside
+    connection already sees the increment while the row is still being written
+    (the exact state the invariant-36 WHY calls failure mode (c)) and this
+    fails. The same second-connection idiom
+    ``test_record_opens_no_transaction_of_its_own`` uses for the primitive, now
+    covering the writer."""
+    outside = Database(db.path)
+    await outside.open()
+    try:
+        seen: dict[str, object] = {}
+        real_record = history_module.record
+
+        async def probe_record(database, user_id, track_id, transition_kind, source):
+            await real_record(database, user_id, track_id, transition_kind, source)
+            # Outside the owning frame: what has the rest of the world been able
+            # to see at the moment the row was written?
+            seen["counter"] = await _counters(outside, "id = ?", (track_id,))
+            seen["rows"] = await outside.scalar("SELECT COUNT(*) FROM playback_history")
+
+        async def snapshot(item: str) -> object:
+            return await _counters(outside, "provider_item_id = ?", (item,))
+
+        monkeypatch.setattr(history_module, "record", probe_record)
+        pipeline = TelemetryPipeline(db)
+        await pipeline.start()
+        try:
+            first = with_context(playing(TRACK_A), {"user_id": "ha-user-1"})
+            await pipeline.ingest(ENTITY, None, first)
+            await wait_for(lambda: pipeline.plays == 1, "seed play")
+            seen.clear()  # a seed writes no history (the seed pin); ignore its frame
+            if kind == "play":
+                idle = make_state(ENTITY, "idle")
+                await pipeline.ingest(ENTITY, first, idle)
+                await wait_for(lambda: pipeline.media_player_events == 2, "idle applied")
+                seen.clear()
+                before = await snapshot("def456")  # not yet a row: the play creates it
+                await pipeline.ingest(
+                    ENTITY, idle, with_context(playing(TRACK_B), {"user_id": "ha-user-1"})
+                )
+                await wait_for(lambda: pipeline.media_player_events == 3, "fed play applied")
+                committed, expected = (1, 0), [("play", "telemetry")]
+            else:
+                left = make_state(ENTITY, "playing", **track_attrs(TRACK_A, media_position=10))
+                radio = with_context(
+                    make_state(ENTITY, "playing", media_title="Live"), {"user_id": "ha-user-1"}
+                )
+                radio["attributes"]["media_content_id"] = "radio://stream/live"
+                seen.clear()
+                before = await snapshot("abc123")  # the seed's play_count is already durable
+                await pipeline.ingest(ENTITY, left, radio)
+                await wait_for(lambda: pipeline.media_player_events == 2, "fed skip applied")
+                committed, expected = (1, 1), [("skip", "telemetry")]
+        finally:
+            await pipeline.stop()
+
+        assert seen, "the probe never reached the row write"
+        assert seen["counter"] == before and seen["rows"] == 0, (
+            "the counter move was already durable while the history row was still being "
+            f"written (saw {seen}, expected the pre-delivery state {before}) — the two "
+            "writes are no longer one commit"
+        )
+        # And the pair does land together afterwards: no counter-without-row and
+        # no row-without-counter survived the frame.
+        assert pipeline.errors == 0
+        assert (
+            await _counters(
+                outside, "provider_item_id = ?", ("def456" if kind == "play" else "abc123",)
+            )
+            == committed
+        ), f"the {kind} counter did not commit with its row"
+        assert [(r["kind"], r["source"]) for r in await history_rows(db)] == expected
+    finally:
+        await outside.close()
+
+
+# --------------------------------------------------------------------------
 # Build step 4: the Subsonic scrobble writer (the (c)-true-set fence)
 # --------------------------------------------------------------------------
 

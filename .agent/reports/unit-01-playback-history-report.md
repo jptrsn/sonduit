@@ -204,3 +204,78 @@ ASSUMPTIONS — ambiguities resolved by minimal interpretation
 
 BLOCKERS — anything raised in .agent/blockers.md or escalated
   - None raised by this unit. B1–B3 unchanged.
+
+## Review round 1
+- FINDING R1-1 (major, fact — missing pin): **fixed** (this commit). The
+  reviewer demonstrated that deleting the enclosing `async with
+  self._db.transaction():` from `_apply_play`/`_apply_skip` left all 81
+  telemetry/history tests green, so the frozen clause "after the counter write
+  inside the same `db.transaction()` frame" — and invariant 36's restatement of
+  it — was unpinned for the telemetry writer while its Subsonic twin was pinned
+  in both directions. I reproduced the survival independently before acting.
+  Response: **the pin, not a code change** — the shipped form is correct, and
+  the reviewer asked for exactly that. Two probes added to
+  `backend/tests/test_history.py`, both parametrized over the play and skip
+  arms (`:257` and its twin `:277`):
+  - `test_history_statement_sits_inside_the_counter_frame` — structural. A
+    read-only ledger on the shared connection records the ordered statements of
+    the fed delivery: `BEGIN COUNTER ROW COMMIT`. The hoisted form reads
+    `BEGIN COUNTER COMMIT ROW` and fails (observed verbatim: `AssertionError:
+    the play history INSERT did not sit inside its counter's frame: BEGIN
+    COUNTER COMMIT ROW`).
+  - `test_history_row_is_written_before_the_counter_is_durable` — behavioural,
+    the crash-point probe. At the instant the row is written, an OUTSIDE
+    connection must still see the pre-delivery counter and zero rows; hoisted,
+    the counter has already committed alone (observed verbatim: `the counter
+    move was already durable while the history row was still being written
+    (saw {'counter': (1, 1)}, expected the pre-delivery state (1, 0)) — the two
+    writes are no longer one commit`). Reuses the second-connection idiom
+    `test_record_opens_no_transaction_of_its_own` already relies on.
+  Verified against the reviewer's mutant: with both arms hoisted, all **four**
+  new tests fail and no other test changes result (81 others stay green); with
+  the code restored, all four pass.
+- Shape chosen vs the reviewer's two suggestions, and why. Both were tried:
+  - *Patch `Database.transaction`*: rejected — it pins the writer's position
+    relative to a method the frozen contract does not name, so a legitimate
+    future frame refactor inside `database.py` would break the pin while the
+    frozen clause stayed satisfied.
+  - *Have `record` capture the caller's frame identity*: kept only as the
+    behavioural probe's mechanism (observed from the test, not stored in
+    `history.py`, which ships `record` + `KINDS`/`SOURCES` and nothing else —
+    the frozen "no premature surface" rule).
+  - The shapes I first attempted and discarded, with the reason, because a
+    future reader may try them: a deferred-FK/tripwire COMMIT failure
+    (`PRAGMA defer_foreign_keys`) fires identically in the shared and hoisted
+    forms, and `ON DELETE CASCADE` satisfies the deferred check on a parent
+    delete; aborting the `COMMIT` outright leaves the frame open (no ROLLBACK
+    path), so it can show the fault fired but not demonstrate atomicity. A
+    reader connection opened *inside* the owning frame deadlocks the aiosqlite
+    driver thread — the reviewer's own deadlocking experience, reproduced here;
+    reading from outside at the moment of the write does not.
+- OBSERVED additions (behaviour newly exercised):
+  - Ran the reviewer's mutation on this head and read its four failure messages;
+    restored the file from a byte copy and confirmed `git diff` empty afterwards.
+  - Ledger for a real fed play delivery observed as `BEGIN COUNTER ROW COMMIT`
+    on the shipped code — one `BEGIN IMMEDIATE`, one `COMMIT`, the two writes
+    between them.
+  - Full suite re-run after the additions: **1601 passed** (was 1597 + the 4
+    new arms), ruff check and format clean, `check_contract_consistency.py`
+    PASS (same single pre-existing WARN).
+- Invariant 36 amended (**with this report, not silently**): its WHY enumerated
+  three failure modes invisible to the obvious test; this finding is a fourth of
+  exactly that kind, so (d) now records the hoisting failure mode and the two
+  probe shapes that pin it. The invariant's own text says a change that
+  conflicts with it is a fact-check — this is the invariant being completed, not
+  contradicted.
+- GATES re-run tails:
+  - `uv run pytest -q` → `1601 passed, 1 warning in 186.26s (0:03:06)`
+  - `uv run pytest -q tests/test_history.py` → `56 passed, 1 warning in 2.26s`
+  - `uv run ruff check .` → `All checks passed!`
+  - `uv run ruff format --check .` → `128 files already formatted`
+  - `scripts/check_contract_consistency.py` → `PASS: 1 contract-consistency
+    finding(s) across 57 spec documents` (the pre-existing `bridge_disabled` WARN)
+- Notes not acted on, and why: the reviewer's three Notes are explicitly
+  "not blocking"/"not a request" — the two-statements-per-row observation is the
+  contract's own missing-track arm (recorded for U2), the `sync` arm stays
+  declared in NOT VERIFIED until #46, and the invariant-36 human-scrutiny flag
+  is a hand-off, not a change. No change made in response to them.
