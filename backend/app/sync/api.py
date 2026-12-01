@@ -1,6 +1,6 @@
 """The ``/api/sync`` surface: the credential gate's routes + its 401 handler.
 
-Three routes so far. ``GET /api/sync/ping`` (unit-02) is the gate's observable
+Four routes so far. ``GET /api/sync/ping`` (unit-02) is the gate's observable
 half: it answers the authenticated row's ``user_id``, so a passing request
 proves identity came from the credential (the two-claim control that makes the
 401s real gate behaviour rather than a 404 shadow). ``GET /api/sync/manifest``
@@ -10,7 +10,10 @@ frozen rule (``app/sync/manifest.py``), never re-derived here.
 ``GET /api/sync/file/{track_id}`` (unit-05) is the download half: a 302 to HA's
 signed URL, verbatim — it reuses the manifest's classifier for its reasons and
 the redirect surface's caches for its MA/HA budgets, so it adds no second
-source of truth and composes nothing itself.
+source of truth and composes nothing itself. ``POST /api/sync/scrobbles``
+(unit-06, D6) is the reconnect telemetry half: a per-item idempotent batch
+whose ONLY counter writer is the imported ``update_playback_stats`` (see
+``app/sync/scrobbles.py`` — the counter rule lives with the counter).
 
 Every route calls ``authenticate_sync`` itself — no endpoint is exempt — and
 reads the owner off ``request.state.sync_user_id``, so ownership cannot be
@@ -38,7 +41,7 @@ from typing import Literal
 
 from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictInt
+from pydantic import BaseModel, Field, StrictInt, StrictStr
 from starlette.responses import Response
 
 from app.api.tracks import TrackNotFound
@@ -51,6 +54,7 @@ from app.subsonic.ids import MAX_SQLITE_INT
 from app.sync.auth import SyncUnauthorized, authenticate_sync
 from app.sync.eligibility import eligible, file_mapping, ma_local_scan_root
 from app.sync.manifest import ERROR_BUDGET_UNSUPPORTED, build_manifest, member_reason
+from app.sync.scrobbles import ScrobbleItem, apply_scrobble_batch
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
@@ -341,6 +345,97 @@ async def sync_file(request: Request, track_id: str) -> Response:
         # fourth value would be a lie about which gate refused.
         content["error"]["detail"] = reason
     return JSONResponse(status_code=404, content=content)
+
+
+# ---------------------------------------------------------------- scrobble batch
+
+# D6's batch ceiling. Enforced by the body model (an over-long list is the
+# client's shape error, 422) rather than a runtime check, so the refusal is
+# FastAPI's own structured validation error and precedes any DB work.
+MAX_SCROBBLE_ITEMS = 500
+
+
+class ScrobbleItemIn(BaseModel):
+    """One request item: ``{event_id, track_id, event}``, strictly typed.
+
+    ``StrictStr``/``StrictInt`` are the frozen contract: a bool, float or
+    quoted number is a 422, never a coerced value — ``True`` silently
+    becoming ``track_id == 1`` would scrobble the wrong row. ``event`` is a
+    ``Literal`` of the two values ``update_playback_stats`` accepts; the
+    1..64 bound on ``event_id`` is the idempotency key's stored width.
+    """
+
+    event_id: StrictStr = Field(min_length=1, max_length=64)
+    track_id: StrictInt
+    event: Literal["played", "skipped"]
+
+
+class ScrobbleBatchIn(BaseModel):
+    """The whole body: ``{"items": [...]}`` — empty is legal, >500 is a 422.
+
+    ``items`` is REQUIRED (the frozen body names it): a body without the key
+    is the client's shape error, 422 — a silent empty default would turn a
+    broken client into a successful no-op it cannot detect.
+    """
+
+    items: list[ScrobbleItemIn] = Field(max_length=MAX_SCROBBLE_ITEMS)
+
+
+class ScrobbleRejection(BaseModel):
+    """One per-item rejection (request order preserved by the builder)."""
+
+    event_id: str
+    error: str
+
+
+class ScrobbleBatchResponse(BaseModel):
+    """The frozen result: two counters and the per-item rejections.
+
+    An empty batch answers the identity result ``{applied: 0, duplicated: 0,
+    rejected: []}`` with a 200 — the batch ran, there was simply nothing to
+    apply. That is a different answer from a 422 (a malformed body), and the
+    distinction is what lets a client tell "caught up" from "sending garbage".
+    """
+
+    applied: int
+    duplicated: int
+    rejected: list[ScrobbleRejection]
+
+
+@router.post("/scrobbles", response_model=ScrobbleBatchResponse)
+async def sync_scrobbles(request: Request, body: ScrobbleBatchIn) -> ScrobbleBatchResponse:
+    """Replay an offline client's queued events (D6): per-item idempotent, counters
+    through the imported ``update_playback_stats`` and nothing else.
+
+    The order is the manifest route's: FastAPI validates the body shape (a
+    strictness 422 costs no DB work), then ``authenticate_sync`` (invariants
+    25/33 — no endpoint on this surface is exempt, identity is the credential
+    row, so the idempotency scope ``user_id`` cannot be claimed through a
+    header), then the batch. A malformed-AND-unauthenticated body is therefore
+    the shape 422, exactly as an unauthenticated request with a non-int
+    ``playlist_id`` answers the manifest's query-422 — the strictness pins
+    below pin the response, not the ordering between these two refusals.
+
+    The batch itself lives in ``app/sync/scrobbles.py`` — imported, not
+    re-implemented, per the frozen contract and invariant 32's philosophy:
+    the counter rule must live with the one function allowed to write the
+    counter. This route adds no SQL and imports no write path of its own
+    beyond that module (invariant 2's zero-insert claim is pinned there).
+    """
+    await authenticate_sync(request, _db(request))
+    outcome = await apply_scrobble_batch(
+        _db(request),
+        request.state.sync_user_id,
+        [
+            ScrobbleItem(event_id=item.event_id, track_id=item.track_id, event=item.event)
+            for item in body.items
+        ],
+    )
+    return ScrobbleBatchResponse(
+        applied=outcome.applied,
+        duplicated=outcome.duplicated,
+        rejected=[ScrobbleRejection(**entry) for entry in outcome.rejected],
+    )
 
 
 def register_sync_error_handlers(application: FastAPI) -> None:

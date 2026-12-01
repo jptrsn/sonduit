@@ -30,7 +30,7 @@ from app.ha.bridge import HaBridge
 from app.ha.config import HAConfig
 from app.ha.events import COMMAND_EVENT, PLAYBACK_EVENT
 from app.ha.listener import HAEventListener
-from app.ingress_guard import peer_allowed, resolve_allow_ip
+from app.ingress_guard import peer_allowed, resolve_allow_ips
 from app.ma.client import MAError, MusicAssistantClient
 from app.ma.config import MAConfig
 from app.media_source.mirror import MirrorCoordinator
@@ -187,7 +187,8 @@ def create_app(
     ingress_allow_ip overrides the B1 ingress source-IP allowlist
     (app/ingress_guard.py); production reads SONDUIT_INGRESS_ALLOWLIST
     (empty = gate off — the dev/compose default; the Supervisor install
-    sets the HA host IP).
+    sets the HA host IP, and D7's widening lets a comma-separated list name
+    LAN sync clients beside it).
     """
     database = Database(resolve_db_path() if db_path is None else Path(db_path))
     ma = ma_client if ma_client is not None else MusicAssistantClient(MAConfig.from_env())
@@ -351,22 +352,23 @@ def create_app(
             request.scope["path"] = path[len(prefix) :] or "/"
         return await call_next(request)
 
-    allow_ip = resolve_allow_ip(ingress_allow_ip)
+    allow_ips = resolve_allow_ips(ingress_allow_ip)
 
     @application.middleware("http")
     async def restrict_ingress_source(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        """B1 (HA app security docs): with the gate enabled, only the HA
-        host IP — plus in-container loopback for the image healthcheck —
-        reaches the app at all; everything else is a 403 before any
-        routing, auth, or protocol handling (plain 403: a network-layer
+        """B1 (HA app security docs): with the gate enabled, only the
+        allowlisted peers — plus in-container loopback for the image
+        healthcheck — reach the app at all; everything else is a 403 before
+        any routing, auth, or protocol handling (plain 403: a network-layer
         denial is not a Subsonic-protocol failure, so no envelope).
-        Registered last, so it runs OUTERMOST — before the ingress-path
-        rewrite too."""
-        if allow_ip is not None and not peer_allowed(
-            request.client.host if request.client else None, allow_ip
+        D7 widened the option to a comma-separated list, so a LAN sync
+        client can be named beside the HA host. Registered last, so it runs
+        OUTERMOST — before the ingress-path rewrite too."""
+        if allow_ips is not None and not peer_allowed(
+            request.client.host if request.client else None, allow_ips
         ):
             return Response(status_code=403)
         return await call_next(request)

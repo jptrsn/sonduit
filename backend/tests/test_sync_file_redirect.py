@@ -1025,12 +1025,17 @@ async def test_gate_runs_before_the_param_and_row_checks(plain_app):
 
 
 async def test_route_table_carries_the_three_sync_routes():
-    """The extend-only route pin: the probe, the manifest and now the file route,
-    under the frozen prefix (which is what gives Ingress duality by
-    construction), GET only."""
+    """The extend-only route pin: the probe, the manifest, the file route and
+    (since unit-06) the scrobble batch, under the frozen prefix (which is what
+    gives Ingress duality by construction); the file route stays GET only."""
     assert sync_api.router.prefix == "/api/sync"
     paths = {route.path for route in sync_api.router.routes}
-    assert paths == {"/api/sync/ping", "/api/sync/manifest", "/api/sync/file/{track_id}"}
+    assert paths == {
+        "/api/sync/ping",
+        "/api/sync/manifest",
+        "/api/sync/file/{track_id}",
+        "/api/sync/scrobbles",
+    }
     methods = {
         method
         for route in sync_api.router.routes
