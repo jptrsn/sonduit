@@ -7,6 +7,7 @@ at creation (invariant 3), one row per (provider, provider_item_id)
 (invariant 6).
 """
 
+import json
 from typing import Any
 
 from .database import Database, now_utc
@@ -102,6 +103,66 @@ async def get_track_by_id(db: Database, track_id: int) -> dict | None:
     """
     rows = await db.query(f"SELECT {_TRACK_COLUMNS} FROM tracks WHERE id = ?", (track_id,))
     return rows[0] if rows else None
+
+
+# The static membership probe (local-file-sync unit-05): one row of the user's
+# own playlists carrying the track. Both sides are already indexed —
+# ``playlist_items`` PRIMARY KEY (playlist_id, track_id) covers the
+# ``track_id`` seek through the covering-index scan this join performs, and
+# ``idx_playlists_user`` on playlists(user_id, ...) is what makes the owner
+# filter the driving side. No new index, no schema edit: the unit's scope
+# admits this function and nothing else in app/db.
+_MEMBERSHIP_PROBE = (
+    "SELECT 1 FROM playlist_items AS pi"
+    " JOIN playlists AS p ON p.id = pi.playlist_id"
+    " WHERE p.user_id = ? AND pi.track_id = ? LIMIT 1"
+)
+
+
+async def track_in_user_playlists(db: Database, user_id: str, track_id: int) -> bool:
+    """Does this user hold ``track_id`` in ANY of their playlists?
+
+    The sync file route's membership gate (sync is playlist-scoped: without
+    it, a sync credential could enumerate the whole catalog). Two phases, in
+    the unit's frozen order — the cheap indexed static probe first,
+    SHORT-CIRCUITED on hit, and only on a miss the user's smart playlists,
+    whose membership is a computed view. The smart leg runs each rule through
+    the unit-01 compiler and filters its own result by id, so it asks the
+    frozen compiler (``compile_items``) rather than re-deriving a rule: the
+    answer is byte-for-byte the membership ``get_items`` would return, LIMIT
+    and sort included — a rule's ``limit`` genuinely bounds membership, so a
+    track outside the top-N is not a member.
+
+    The return is one bit, and it must stay that way: the caller's 403 folds
+    "nobody owns it" and "only others own it" into one answer, so any richer
+    return value (an owner id, a playlist id, a count) would leak another
+    user's membership through the transport. Read-only (invariant 2).
+    """
+    if await db.scalar(_MEMBERSHIP_PROBE, (user_id, track_id)) is not None:
+        return True
+    # Deferred: app/playlists/rules.py imports this module for _like_escape, so
+    # a top-level import here is a genuine cycle (it fails at import time, not
+    # only in this direction of first import).
+    from app.playlists.rules import compile_items, validate_rules
+
+    smart = await db.query(
+        "SELECT rules_json FROM playlists WHERE user_id = ? AND is_smart = 1",
+        (user_id,),
+    )
+    for row in smart:
+        if row["rules_json"] is None:
+            continue
+        try:
+            rules = validate_rules(json.loads(row["rules_json"]))
+        except (ValueError, TypeError):
+            # A stored rule set that no longer validates is not a source of
+            # membership: treat it as empty rather than 500-ing a download.
+            continue
+        sql, params = compile_items(rules, user_id)
+        probe = f"SELECT 1 FROM ({sql}) AS member WHERE member.id = :member_id LIMIT 1"
+        if await db.scalar(probe, {**params, "member_id": track_id}) is not None:
+            return True
+    return False
 
 
 async def _require_track(db: Database, track_id: int) -> None:
