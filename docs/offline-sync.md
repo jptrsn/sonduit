@@ -155,8 +155,9 @@ the fixture track.)
 - The client stores the last `version` and re-asks with
   `?since_version=<it>`. On a hit the answer is `"changed": null` with
   `"items": null` — keep your copy, nothing to do. Otherwise `changed` is
-  `true` and `items` is the full list (the design has no per-item delta;
-  it is full-or-nothing).
+  `null` and `items` is the full list — the hit is the arm where `items` is
+  also `null` (the design has no per-item delta; it is full-or-nothing, so
+  `changed` is `null` on both arms and clients should branch on `items`).
 - A member is `sync: true` only when its MA mapping is `filesystem_local`,
   `available`, and composes inside the media share, AND (mapped mode) the
   file exists on the share. `path_token` is the `/media`-relative

@@ -40,9 +40,11 @@ Invariant / requirement each group guards:
   ``test_db_migrate`` pattern).
 """
 
+import asyncio
 import re
 from contextlib import contextmanager
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -50,6 +52,7 @@ from app.db import add_items, create_playlist, get_or_insert_track, upsert_boots
 from app.db.database import Database
 from app.db.schema import MIGRATIONS, SCHEMA_VERSION, STATEMENTS
 from app.main import create_app
+from app.subsonic.ids import MAX_SQLITE_INT
 from app.sync import scrobbles as scrobbles_module
 from tests.ma_fixtures import MockMA
 
@@ -457,6 +460,15 @@ async def test_empty_batch_is_the_identity_200(app_pair):
         (lambda tid: {"event_id": "t", "track_id": True, "event": "played"}, "bool track_id"),
         (lambda tid: {"event_id": "t", "track_id": 1.0, "event": "played"}, "float track_id"),
         (lambda tid: {"event_id": "t", "track_id": str(tid), "event": "played"}, "str track_id"),
+        (
+            lambda tid: {"event_id": "t", "track_id": 2**63, "event": "played"},
+            "over-ceiling track_id (2**63)",
+        ),
+        (
+            lambda tid: {"event_id": "t", "track_id": 2**70, "event": "played"},
+            "over-ceiling track_id (2**70)",
+        ),
+        (lambda tid: {"event_id": "t", "track_id": -1, "event": "played"}, "negative track_id"),
         (lambda tid: {"event_id": "t", "track_id": tid, "event": True}, "bool event"),
         (lambda tid: {"event_id": "t", "track_id": tid, "event": "PLAYED"}, "wrong-case event"),
         (lambda tid: {"event_id": "t", "track_id": tid, "event": "finished"}, "unknown event"),
@@ -571,6 +583,255 @@ async def test_mixed_batch_reports_per_item(app_pair):
     }
     row = (await db.query("SELECT play_count, skip_count FROM tracks WHERE id = ?", (track_id,)))[0]
     assert (row["play_count"], row["skip_count"]) == (2, 1)
+
+
+# ----------------------------------------------- cross-request overlap (F1)
+#
+# Invariant 17's CAVEAT: ``transaction()`` is a connection-state reentrancy,
+# so a per-item frame that straddles awaits absorbs another in-flight
+# request's writes, and a rollback there erases writes whose caller already
+# saw a 200. The batch's own ``(user_id, event_id)`` PRIMARY KEY is exactly
+# such a mid-batch failure source: two overlapping copies of one event_id (a
+# crash-before-ack resend, which docs/offline-sync.md explicitly allows) mean
+# one insert necessarily loses. The pre-review code raised IntegrityError and
+# its ROLLBACK ate the winner's committed-so-far counter + ledger row, so the
+# loser's caller saw applied:1 while NOTHING was written. The fix makes
+# rollback unreachable (every refusal decided before the frame; the ledger
+# insert is conflict-safe and FIRST), so the end state is deterministic no
+# matter which request wins.
+#
+# The adversarial schedule is forced, not waited for: the loser's seen-check
+# is monkeypatched to MISS — that IS the overlap window (the winner had not
+# committed when the loser checked), which a timing-based test would hit only
+# intermittently. Then the ledger insert meets the winner's committed row
+# head-on, and the ONLY thing that decides the outcome is whether that insert
+# is conflict-safe.
+
+
+async def _overlap_loses_via_conflict_safe_insert(app_pair, monkeypatch):
+    """Shared driver for the two overlap pins: seed one member, then run the
+    batch TWICE for the same event_id with the second run's seen-check forced
+    to MISS (the overlap window). Return the second run's outcome."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u6-overlap")
+    event_id = "ov-1"
+
+    first = _post(client, [_item(event_id, track_id)])
+    assert first.json() == {"applied": 1, "duplicated": 0, "rejected": []}
+
+    # Force the loser's seen-check to miss: this is precisely the interleaving
+    # where it started before the winner committed.
+    monkeypatch.setattr(
+        scrobbles_module,
+        "_SEEN_EVENT",
+        "SELECT 1 FROM sync_scrobble_events WHERE user_id = ? AND event_id = ? AND 0",
+    )
+    outcome = await scrobbles_module.apply_scrobble_batch(
+        db, USER_A, [scrobbles_module.ScrobbleItem(event_id, track_id, "played")]
+    )
+    return client, db, track_id, event_id, outcome
+
+
+async def test_forced_overlap_reports_duplicated_and_keeps_the_write(app_pair, monkeypatch):
+    """F1: under the adversarial schedule the loser reports ``duplicated`` and
+    the winner's ledger row + counter survive — applied exactly once overall.
+    (The counter is NOT re-moved for the loser: ``rowcount == 0`` short-circuits
+    before ``update_playback_stats``.)"""
+    _client, db, track_id, event_id, outcome = await _overlap_loses_via_conflict_safe_insert(
+        app_pair, monkeypatch
+    )
+    assert outcome.applied == 0, outcome
+    assert outcome.duplicated == 1, outcome  # the honest answer, not a 500, not applied:1
+    assert outcome.rejected == [], outcome
+    ledger = await db.query(
+        "SELECT applied_at FROM sync_scrobble_events WHERE user_id = ? AND event_id = ?",
+        (USER_A, event_id),
+    )
+    assert len(ledger) == 1, ledger  # the winner's acked write is NOT rolled back
+    row = (await db.query("SELECT play_count FROM tracks WHERE id = ?", (track_id,)))[0]
+    assert row["play_count"] == 1, row  # applied EXACTLY once across winner + loser
+
+
+async def test_overlap_reproduces_the_bug_without_the_fix(app_pair, monkeypatch):
+    """Claim pin for the test above (AGENTS.md's negative-test rule): swap the
+    conflict-safe insert for the RAW one the pre-review code used and the same
+    forced overlap must fail — ``IntegrityError`` instead of a clean
+    ``duplicated``. Green here means the pin really sees the collision."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u6-overlap-pin")
+    event_id = "ov-pin"
+    assert _post(client, [_item(event_id, track_id)]).json()["applied"] == 1
+
+    monkeypatch.setattr(
+        scrobbles_module,
+        "_SEEN_EVENT",
+        "SELECT 1 FROM sync_scrobble_events WHERE user_id = ? AND event_id = ? AND 0",
+    )
+    monkeypatch.setattr(
+        scrobbles_module,
+        "_INSERT_EVENT_IF_ABSENT",
+        "INSERT INTO sync_scrobble_events (event_id, user_id, track_id, applied_at)"
+        " VALUES (?, ?, ?, ?)",
+    )
+    with pytest.raises(Exception) as raised:  # sqlite3.IntegrityError escapes
+        await scrobbles_module.apply_scrobble_batch(
+            db, USER_A, [scrobbles_module.ScrobbleItem(event_id, track_id, "played")]
+        )
+    assert "UNIQUE" in str(raised.value).upper(), raised.value
+
+
+async def test_concurrent_identical_posts_converge(app_pair):
+    """F1 at the wire: two REAL concurrent copies of one batch (the shape the
+    single-request suite structurally cannot reach) — no 500, applied exactly
+    once across both callers, ledger row and counter intact. Repeated several
+    times because the interleaving is scheduling-dependent; the fix's whole
+    point is that every interleaving lands in the same place. ``test_ha_listener``
+    is the precedent for ``asyncio.gather`` + ``httpx.ASGITransport``."""
+    client, _ = app_pair
+    app = client.app
+    db = app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u6-concurrent")
+    items = [_item("ov-c", track_id)]
+    headers = _bearer(KEY_A)
+
+    for attempt in range(8):
+        await db.execute("DELETE FROM sync_scrobble_events")
+        await db.execute(
+            "UPDATE tracks SET play_count = 0, last_played = NULL WHERE id = ?", (track_id,)
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://t"
+        ) as ac:
+            pair = await asyncio.gather(
+                ac.post(SCROBBLES, json={"items": items}, headers=headers),
+                ac.post(SCROBBLES, json={"items": items}, headers=headers),
+                return_exceptions=True,
+            )
+        for response in pair:
+            assert not isinstance(response, BaseException), (attempt, response)
+            assert response.status_code == 200, (attempt, response.status_code, response.text)
+        bodies = [pair[0].json(), pair[1].json()]
+        assert sum(b["applied"] for b in bodies) == 1, (attempt, bodies)
+        assert sum(b["duplicated"] for b in bodies) == 1, (attempt, bodies)
+        assert all(b["rejected"] == [] for b in bodies), (attempt, bodies)
+        assert await db.scalar("SELECT COUNT(*) FROM sync_scrobble_events") == 1, attempt
+        row = (await db.query("SELECT play_count FROM tracks WHERE id = ?", (track_id,)))[0]
+        assert row["play_count"] == 1, (attempt, row)
+
+
+# ----------------------------------------------- track_id SQLite-INTEGER bound (F2)
+#
+# The carried-(d) rule, spelled out for the sibling route at
+# ``api._parse_track_id``: an id outside the SQLite INTEGER domain
+# ``[0, MAX_SQLITE_INT]`` cannot be a ``tracks.id`` AND cannot bind — an
+# unbound ``StrictInt`` let ``2**63`` reach ``_track_exists`` → ``Database
+# .scalar`` and raise ``OverflowError`` INSIDE the handler, surfacing as a 500
+# that killed the whole batch (its applied siblings already committed, so the
+# per-item report the client needed was gone). The fix is at the request model
+# (``api.ScrobbleItemIn``), beside the existing strictness arms: a malformed id
+# is a whole-batch 422 with NOTHING run, exactly like bool/float/str track_id
+# and the >500-items ceiling. A 422 — never a 500 — is this route's posture for
+# a malformed field.
+
+
+@pytest.mark.parametrize(
+    ("track_id", "label"),
+    [
+        (2**63, "one past the INTEGER ceiling"),
+        (2**64, "far past the ceiling"),
+        (2**70, "2**70"),
+        (10**30, "10**30"),
+        (10**300, "10**300"),
+        (-(2**63) - 1, "one below the INTEGER floor"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+async def test_out_of_range_track_id_is_a_422_never_a_500(app_pair, track_id, label):
+    """F2: an id outside ``[0, MAX_SQLITE_INT]`` is a shape error — FastAPI's
+    own 422 (the ``ge``/``le`` bound), and a 422 that costs no DB work (the
+    whole dump stays byte-identical, the applied siblings are NOT half-written).
+    The pre-review code answered these three with a bare 500."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    before = await _dump(db)
+    response = _post(client, [_item("f2-ceiling", track_id)])
+    assert response.status_code == 422, (label, response.status_code, response.text)
+    assert await _dump(db) == before
+
+
+async def test_huge_digit_track_id_is_422_before_it_can_be_a_500(app_pair):
+    """F2's far edge, sent as a RAW digit literal (not a Python int, which
+    3.11+ caps at 4300 digits). 4300 nines parses as JSON, then hits the
+    ``le=MAX_SQLITE_INT`` bound → 422. Past 4300 digits the JSON body itself
+    does not parse → FastAPI's 400. Both are structured refusals at the
+    boundary; neither is the OverflowError 500, and neither runs any SQL."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    before = await _dump(db)
+    within_parse = client.post(
+        SCROBBLES,
+        content='{"items":[{"event_id":"g","track_id":' + "9" * 4300 + ',"event":"played"}]}',
+        headers={**_bearer(KEY_A), "Content-Type": "application/json"},
+    )
+    assert within_parse.status_code == 422, (within_parse.status_code, within_parse.text[:80])
+    past_parse = client.post(
+        SCROBBLES,
+        content='{"items":[{"event_id":"g","track_id":' + "9" * 4301 + ',"event":"played"}]}',
+        headers={**_bearer(KEY_A), "Content-Type": "application/json"},
+    )
+    assert past_parse.status_code == 400, (past_parse.status_code, past_parse.text[:80])
+    assert await _dump(db) == before  # neither arm ran any SQL
+
+
+async def test_in_range_edge_track_ids_reach_the_no_row_answer(app_pair):
+    """The inside edges of the bound: the ceiling value itself and ``0`` are
+    in range, so they are NOT shape errors — they bind, reach ``_track_exists``,
+    and get the per-item ``track_not_found`` D6 gives a track with no row. The
+    bound is a bindability bound, not a positive-id policy: ``0`` is a legal id
+    that simply has no ``tracks`` row."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    for track_id in (0, MAX_SQLITE_INT):
+        response = _post(client, [_item(f"edge-{track_id}", track_id)])
+        assert response.status_code == 200, (track_id, response.status_code, response.text)
+        assert response.json() == {
+            "applied": 0,
+            "duplicated": 0,
+            "rejected": [{"event_id": f"edge-{track_id}", "error": "track_not_found"}],
+        }
+
+
+async def test_one_out_of_range_id_refuses_the_whole_batch(app_pair):
+    """F2's blast radius — and the improvement over the pre-review 500. The
+    bound lives on the request model, so ONE over-ceiling id is a whole-batch
+    422 with NOTHING run: unlike the old 500, whose applied siblings had
+    already committed (losing the report the client needed), the good siblings
+    here do NOT half-apply — the dump is byte-identical and the client gets a
+    single clean shape error to fix before retrying. This is the same shape-level
+    posture as ``test_501_items_is_422_500_is_not``."""
+    client, _ = app_pair
+    db = client.app.state.db
+    await _seed(db)
+    track_id = await _member(db, USER_A, "local", "u6-abort")
+    before = await _dump(db)
+    response = _post(
+        client,
+        [
+            _item("ok-1", track_id),
+            _item("bad", 2**63),
+            _item("ok-2", track_id, "skipped"),
+        ],
+    )
+    assert response.status_code == 422, response.text
+    assert await _dump(db) == before  # nothing ran — no half-applied siblings
 
 
 # ------------------------------------------------------------- schema v7 (R7)

@@ -363,10 +363,19 @@ class ScrobbleItemIn(BaseModel):
     becoming ``track_id == 1`` would scrobble the wrong row. ``event`` is a
     ``Literal`` of the two values ``update_playback_stats`` accepts; the
     1..64 bound on ``event_id`` is the idempotency key's stored width.
+
+    ``track_id`` carries the repo's carried-(d) SQLite-INTEGER bound
+    (``api._parse_track_id``, the sibling route's rule): an id outside
+    ``[0, MAX_SQLITE_INT]`` cannot be a ``tracks.id`` and cannot bind — an
+    unbound ``StrictInt`` let ``2**63`` reach the SQL layer and 500 the WHOLE
+    batch with ``OverflowError``. A whole-batch 422 (nothing runs, like every
+    other strictness arm) is the right answer for a malformed id; the separate
+    question "in range but no row" stays the per-item ``track_not_found`` in
+    ``apply_scrobble_batch``.
     """
 
     event_id: StrictStr = Field(min_length=1, max_length=64)
-    track_id: StrictInt
+    track_id: StrictInt = Field(ge=0, le=MAX_SQLITE_INT)
     event: Literal["played", "skipped"]
 
 
