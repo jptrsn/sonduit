@@ -493,6 +493,74 @@ async def test_absent_row_and_unparsable_param_are_one_byte_identical_404(ha_app
     assert mock.requests == []  # not one MA command across all eight probes
 
 
+async def test_an_oversized_digit_string_is_the_same_404_not_a_500(ha_app):
+    """Review round 1, finding 1 (PR #64): the digit gate accepts ANY run of
+    ASCII digits, but ``int()`` raises past its ~4300-digit cap — so a path param
+    the regex accepts escaped the handler as a 500, the one arm this unit's
+    completion criterion forbids ("every failure branch structured-body, never a
+    500"). ``app/subsonic/ids.py`` carries this guard three times (carried (d));
+    this parser reused its ceiling half and not its ``int()``-cap half.
+
+    The 404 must be byte-identical to the other absent arms, so the pin is
+    cardinality over the raw bytes, not a status code: that is what makes an
+    uncaught-exception arm impossible rather than merely unlikely.
+    """
+    client, mock, _ = ha_app
+    await _seed(client.app.state.db)
+    await _static_playlist(client.app.state.db, USER_A, "PL", [ELIGIBLE])
+    client._transport.raise_server_exceptions = False
+
+    # Every param here is ABSENT from ``tracks`` by construction (no row 0/7/
+    # 999999 is seeded, and the ceiling/cap arms never reach a bind), so each is
+    # one of the two absent arms and all must answer the SAME bytes.
+    bodies = set()
+    for digits in ("0", "07", "999999", "9" * 19, "9" * 4300, "9" * 4301, "9" * 20000):
+        response = _get(client, digits)
+        assert response.status_code == 404, (len(digits), response.status_code, response.text[:120])
+        assert response.json()["error"]["type"] == "track_not_found"
+        bodies.add(response.content)
+    assert len(bodies) == 1, "every absent arm must be the SAME bytes"
+    assert mock.requests == []
+
+
+async def test_mapped_mode_diverges_from_the_manifest_and_the_docstring_says_so(
+    tmp_path, monkeypatch
+):
+    """Review round 1, finding 2 (PR #64): the route docstring claimed the file
+    route "serves exactly what the manifest marks ``sync: true``". It does not, in
+    D4 mapped mode — ``build_manifest`` gives the disk the last word
+    (``app/sync/manifest.py``'s ``if sync and mapped`` arm) and demotes a member
+    whose file is absent from the share, while this route's frozen arm stops at U1
+    ``eligible()`` and never calls ``file_meta``.
+
+    Pinned as it BEHAVES rather than fixed, because the contract forbids the
+    "obvious" repair: the route's frozen arm is ``ma.get_item_by_uri`` →
+    ``eligible(item)``, the disk gate is U4's, and the unit's Scope says
+    ``app/sync/file_meta.py`` gains nothing. So the divergence is a documented
+    asymmetry (report FINDINGS), not a bug to close here — and this test is what
+    stops a future session from shipping the docstring's stronger claim.
+    """
+    monkeypatch.setenv("SONDUIT_MA_LOCAL_PATH", MEDIA_ROOT)
+    share = tmp_path / "share"
+    share.mkdir()  # real, empty: the member's file is NOT on the share
+    monkeypatch.setenv("SONDUIT_SYNC_MEDIA_PATH", str(share))
+    with _built_app(tmp_path, ha_kwargs={}) as (client, _, _):
+        db = client.app.state.db
+        assert client.app.state.sync_media_path == str(share), "mapped mode is on"
+        await _seed(db)
+        playlist_id = await _static_playlist(db, USER_A, "Mapped", [ELIGIBLE])
+        track_id = await _index(db, *ELIGIBLE)
+
+        member = await _manifest_member(client, playlist_id, track_id)
+        assert (member["sync"], member["reason"]) == (False, "file_missing"), member
+
+        response = _get(client, track_id)
+        assert response.status_code == 302, (response.status_code, response.text)
+        assert response.headers["location"] == HA_SIGNED_URL
+        # The file route is gated by membership + U1 eligibility ONLY; the disk
+        # never enters this decision. That is the asymmetry under review.
+
+
 async def test_no_membership_answers_bare_403_before_any_ma_call(ha_app, monkeypatch):
     """The anti-enumeration gate: row present, requester holds it in NO playlist
     of their own → bare 403 ``sync_unreachable``, answered BEFORE any MA call (so

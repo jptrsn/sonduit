@@ -231,7 +231,10 @@ _TRACK_NOT_FOUND = "track not found"
 # ``track_id`` is the same 404 as an absent row. Digits-only, non-negative and
 # inside the SQLite INTEGER ceiling — the bound ``app.subsonic.ids`` documents
 # (carried (d), 2026-11-04): an over-ceiling id cannot bind, so the bind would
-# raise OverflowError inside the handler and surface as a 500.
+# raise OverflowError inside the handler and surface as a 500. The regex alone
+# is not the bound: past ~4300 digits ``int()`` itself raises ValueError, which
+# is why the conversion is guarded below (the same carried-(d) rule
+# ``parse_song_id`` and ``_parse_playlist_id`` each carry).
 _TRACK_ID_DIGITS = re.compile(r"[0-9]+")
 
 
@@ -240,11 +243,17 @@ def _parse_track_id(raw: str) -> int | None:
 
     Leading zeros are accepted (``07`` → 7, the ``parse_song_id`` tolerance);
     a sign, a space, a decimal point, an empty string, an over-ceiling value
-    and anything else are ``None`` — one answer, the 404.
+    and anything else are ``None`` — one answer, the 404. Oversized digit
+    strings are that same 404 too: past ``int()``'s ~4300-digit cap the
+    conversion raises, and an escaping exception here would be a 500 on the one
+    arm whose criterion says structured body, never a 500.
     """
     if not _TRACK_ID_DIGITS.fullmatch(raw):
         return None
-    parsed = int(raw)
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return None  # >4300 ASCII digits pass the digit gate; int() caps there
     if parsed > MAX_SQLITE_INT:
         return None
     return parsed
@@ -264,13 +273,27 @@ async def sync_file(request: Request, track_id: str) -> Response:
 
     Membership is the gate that keeps sync download from enumerating the whole
     catalog: the row must exist AND the requesting user must hold it in at
-    least one of their playlists, smart included (the file route serves exactly
-    what the manifest marks ``sync: true``). The two 404 arms — absent from
-    ``tracks`` and un-parsable param — are byte-identical, and the 403 answers
-    BEFORE any MA call, its nobody-owns and only-others-own sub-arms equally
-    byte-identical. What the 404-vs-403 bit discloses is presence in the shared
-    ``tracks`` catalog, which every authenticated Subsonic user can already
-    enumerate; what is gated is the FILE.
+    least one of their playlists, smart included — so what this route serves is
+    exactly what membership plus U1 ``eligible()`` allow. Note the asymmetry that
+    follows: in D4 mapped mode the manifest gives the DISK the last word
+    (``app/sync/manifest.py``'s ``if sync and mapped`` arm demotes a member whose
+    file has left the share to ``sync: false`` / ``file_missing``) and this route
+    does not, because its frozen arm stops at ``eligible()`` and this unit's Scope
+    gives ``app/sync/file_meta.py`` nothing. A member the manifest reports
+    ``sync: false / file_missing`` therefore still redirects here while MA lists
+    its item. That is deliberate, not an oversight: adding the disk gate would put
+    U4's write-through cache on a frozen surface, and the client contract is the
+    place the gate belongs — a client that filters on ``sync: true`` before
+    fetching never sees the divergence. It is recorded as a FINDINGS item in the
+    unit's phase report for the maintainer who owns the spec to settle, and
+    pinned as it behaves by
+    ``test_mapped_mode_diverges_from_the_manifest_and_the_docstring_says_so``.
+
+    The two 404 arms — absent from ``tracks`` and un-parsable param — are
+    byte-identical, and the 403 answers BEFORE any MA call, its nobody-owns and
+    only-others-own sub-arms equally byte-identical. What the 404-vs-403 bit
+    discloses is presence in the shared ``tracks`` catalog, which every
+    authenticated Subsonic user can already enumerate; what is gated is the FILE.
 
     A member the classifier will not serve answers the 404 carrying the
     manifest's own reason (``member_reason`` — ONE source, so a reason cannot

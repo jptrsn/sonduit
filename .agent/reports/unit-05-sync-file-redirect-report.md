@@ -45,11 +45,11 @@ GO/NO-GO CHECK
     ROUTE's own `reason` for the same member, not a copied literal. Twenty-seven
     valid source mutations each turned a named subset red and nothing else
     (verbatim under OBSERVED); one of them — accepting an empty signed `url` —
-    survived the first pass, so a test was added and it was re-killed. `cd backend && uv run pytest -q` → **1486 passed** (36 of them new, in
+    survived the first pass, so a test was added and it was re-killed. `cd backend && uv run pytest -q` → **1488 passed** (38 of them new, in
     `tests/test_sync_file_redirect.py`), ruff check and format clean. The base at `origin/develop` (`ff12154`) carries exactly ONE red
     test — the TTL-0 pin `b09cbff` retargeted onto the module this unit creates —
-    and this branch turns it green: `1 failed, 1449 passed` → `1486 passed`, which
-    reconciles as 1449 + 1 + 36 new. Nothing the unit owns is unobservable from the
+    and this branch turns it green: `1 failed, 1449 passed` → `1488 passed`, which
+    reconciles as 1449 + 1 + 38 new. Nothing the unit owns is unobservable from the
     test environment, so COMPLETE; container/live HA-MA smoke is under NOT VERIFIED
     per the tests-only device policy.
 
@@ -203,7 +203,9 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/
     `[item["uri"]]` — the same key `media_api` writes, which is why the two
     surfaces' entries are one. Malformed inputs (`None`, a `str`, `provider_mappings`
     as a string) → `None`, never a raise → malformed MA JSON cannot become a 500.
-  - MUTATION EVIDENCE (27 valid mutations; every one killed, none survived). Against
+  - MUTATION EVIDENCE (28 valid mutations; every one killed, none survived — 27 at the
+    original head, plus the round-1 `int()`-cap guard recorded under
+    REVIEW ROUND 1 below). Against
     `tests/test_sync_file_redirect.py`: adapter cache key → content id (breaks the
     sharing with `media_api`); membership gate deleted; the `None` item cached (MA
     recovery could never heal); 403 gained a cause-leaking `detail`; signed TTL → 0;
@@ -294,12 +296,14 @@ DEVIATIONS — anything not done as the unit specified
 
 GATES
   `cd backend && uv run pytest -q` (final, after every edit in this unit):
-    1486 passed in 174.73s (0:02:54)
+    1488 passed in 173.99s (0:02:53)   # review round 1 head; was 1486 before the two
+    # round-1 pins (test_an_oversized_digit_string_is_the_same_404_not_a_500 and
+    # test_mapped_mode_diverges_from_the_manifest_and_the_docstring_says_so)
     (run here as `.venv/bin/python -m pytest -q -p no:warnings`; the suppressed
     warning is the pre-existing `StarletteDeprecationWarning: Using httpx with
     starlette.testclient is deprecated` from `fastapi/testclient.py`, present on the
     untouched baseline too — with it enabled the tail reads
-    "1486 passed, 1 warning")
+    "1488 passed, 1 warning")
     Baseline measured in a separate `git worktree` at `origin/develop`
     (`ff12154`, the head this branch started from), working tree untouched by this
     unit's edits:
@@ -309,11 +313,11 @@ GATES
     — `ModuleNotFoundError: No module named 'app.ha.media_signing'`, because
     `b09cbff` retargeted that pin's monkeypatch onto the module THIS unit creates.
     It is green here, so the inherited count reconciles exactly rather than by
-    assumption: 1449 inherited green + 1 inherited red-now-green + 36 new = 1486,
+    assumption: 1449 inherited green + 1 inherited red-now-green + 38 new = 1488,
     with zero inherited tests modified except the two extend-only route-set pins
     declared under DEVIATIONS.
   `cd backend && uv run pytest -q tests/test_sync_file_redirect.py`:
-    36 passed in 2.43s
+    38 passed in 3.01s
   `cd backend && uv run pytest -q tests/test_subsonic_media.py` (the FROZEN file,
     unmodified — the extraction pin):
     39 passed in 2.33s
@@ -407,6 +411,43 @@ ASSUMPTIONS — ambiguities resolved by minimal interpretation
     the probe rides the existing `playlist_items` PRIMARY KEY and
     `idx_playlists_user`.
 
+FINDINGS (not fixed)
+  - **Mapped mode: the file route can 302 a member the manifest reports
+    `sync: false / file_missing`.** In D4 mode `build_manifest` gives the disk the
+    last word (`app/sync/manifest.py`'s `if sync and mapped` arm): a member MA still
+    lists whose file has left the share is demoted to `sync: false, reason:
+    file_missing`. This route's frozen arm stops at `ma.get_item_by_uri` → U1
+    `eligible(item)` and never calls `file_meta`, so the same member redirects to
+    HA's signed URL. Observed on this head with `SONDUIT_MA_LOCAL_PATH=/media` and
+    `SONDUIT_SYNC_MEDIA_PATH=<real empty dir>`: the manifest answers
+    `{track_id: 1, sync: false, reason: file_missing}` while `GET /api/sync/file/1`
+    answers 302 with the signed `location`. Filed as finding 2 of review round 1.
+
+    Deliberately NOT fixed here, for three reasons. (1) The frozen route arm names
+    only `eligible()`; the disk gate is U4's, and this unit's Scope says
+    `app/sync/file_meta.py` gains nothing — importing it would be scope creep onto a
+    frozen surface and would put U4's write-through cache (`file_sync_meta`, the
+    table invariant 17 owns) on a route whose completion criterion is zero rows
+    written per request. (2) The divergence is invisible to the intended client: a
+    sync client that filters on `sync: true` before fetching never requests such a
+    member. (3) It has an observable cost either way, so it is a product decision,
+    not a bug fix — the reviewer's own judgment finding asked for the claim to be
+    corrected rather than the behaviour gated.
+
+    Resolved as the reviewer's option (a): the route docstring no longer claims
+    cross-surface equivalence, and the asymmetry is pinned AS IT BEHAVES by
+    `test_mapped_mode_diverges_from_the_manifest_and_the_docstring_says_so`, which
+    asserts the manifest's `file_missing` demotion and the route's 302 in one test so
+    a future session cannot quietly ship the stronger claim. For the maintainer who
+    owns `invariants.md`/the spec, in the same queue as U3's two carried items:
+    either the spec grows a disk gate for U5 (and `file_meta` becomes a declared
+    dependency of this route, with its write path re-examined) or the sync client
+    contract documents that `sync: true` from the manifest is the only gate.
+  - Carried from U3, unchanged by this unit: the `available: false` member that IS
+    `/media`-served has no reason token, so its 404 is token-less `file_not_syncable`
+    and the manifest reports `reason: null` for the same member. No fourth value
+    invented here; both arms are asserted against each other.
+
 INVARIANTS — `.agent/invariants.md` appended, per AGENTS.md's "anything a future
 session must not undo"
   - New **35** (+ its index row): the signed-URL leg has ONE implementation and ONE
@@ -432,3 +473,41 @@ BLOCKERS — anything raised in .agent/blockers.md or escalated
   - One human stop remains, as it has for every unit in this intent: the live
     HA/MA smoke (NOT VERIFIED above) is host-tool work the tests-only device policy
     assigns to a maintainer. Nothing here is BLOCKED on it.
+
+REVIEW ROUND 1 (PR #64, head b0ba21f → this head) — findings and dispositions
+  One independent review (COMMENTED) raised 2 major, filed as inline comments on
+  `app/sync/api.py`. Both were reproduced on this head before acting; neither was
+  declined.
+
+  - F1 (major, fact) `sync/api.py:247` — `_parse_track_id` escaped as a **500** for a
+    digits-only `track_id` past `int()`'s ~4300-digit cap: `_TRACK_ID_DIGITS` accepts
+    any run of ASCII digits and the over-ceiling comparison ran AFTER the conversion,
+    so `int(raw)` raised `ValueError` first. That violates this unit's own completion
+    criterion ("every failure branch structured-body, never a 500") and the
+    parser's own docstring. Reproduced exactly as reported (4300 digits → 404, 4301 →
+    500, 9000 → 500; traceback ends at `parsed = int(raw)`), and reproduced again as
+    a red test before the fix. Fixed with the guard this repo already carries three
+    times for this exact hazard — `parse_song_id`, `_parse_playlist_id` and
+    `_resolve_removals`, the carried-(d) rule in `app/subsonic/ids.py`: the parser
+    reused that discipline's `MAX_SQLITE_INT` half and not its `int()`-cap half.
+    Pinned by `test_an_oversized_digit_string_is_the_same_404_not_a_500`, which probes
+    0/7/999999/19-digit/4300/4301/20000-digit params and asserts `len(set(bodies)) == 1`
+    over the RAW BYTES — the cardinality pin the reviewer correctly identified as the
+    thing that makes an escaping-exception arm impossible rather than merely unlikely.
+    Mutation-checked: deleting the `except ValueError` arm turns that one test red
+    (4301 digits → 500) and nothing else. Blast radius is credential-gated, so this is
+    a frozen-criterion violation, not a security finding — as filed.
+  - F2 (major, judgment) `sync/api.py:268` — the route docstring asserted the file
+    route "serves exactly what the manifest marks `sync: true`". In D4 mapped mode
+    that equivalence does not hold: the manifest's disk arm demotes a member to
+    `sync: false / file_missing` while this route, whose frozen arm stops at
+    `eligible()`, still 302s it. Reproduced (see FINDINGS above). Fixed as the
+    reviewer's option (a) — narrow the claim, record the divergence — because option
+    (b) would have been a spec question the reviewer's own analysis already answers:
+    adding a disk gate here is scope creep onto a frozen surface. The docstring now
+    states what the code guarantees (row + membership + U1 `eligible()`), names the
+    mapped-mode asymmetry and why it is deliberate, and points at the pinning test.
+  - Items the reviewer explicitly checked and did NOT file (the seven re-imports,
+    the item-URI signed-cache key and its fallback, `track_in_user_playlists`'s
+    owner-scoped static probe) are recorded here so the next reader knows they were
+    examined independently and not merely asserted by the PR.
