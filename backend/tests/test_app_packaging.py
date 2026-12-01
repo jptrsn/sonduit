@@ -221,3 +221,65 @@ def test_ha_bridge_options_carry_why_comments():
         assert key in entries, f"{key} missing from the options block"
         _, key_line = entries[key]
         assert _why_comment_above(lines, key_line), f"{key} has no WHY comment above it"
+
+
+# ------------------------------------------------- local-file-sync U6 additions
+
+
+def _map_entries(text: str) -> list[dict[str, str]]:
+    """The `map:` list as dicts of its scalar keys (list items are
+    `- key: value` plus `  key: value` continuation lines; comments and the
+    blank-line style of this file are tolerated). Dependency-free like the
+    other parsers in this module."""
+    entries: list[dict[str, str]] = []
+    in_block = False
+    for line in text.splitlines():
+        if re.match(r"^map:\s*(#.*)?$", line):
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        if line.strip() and not line.startswith((" ", "#")):
+            break
+        item = re.match(r"^\s*- ([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", line)
+        if item:
+            entries.append({item.group(1): item.group(2)})
+            continue
+        member = re.match(r"^\s+([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", line)
+        if member and entries:
+            entries[-1][member.group(1)] = member.group(2)
+    return entries
+
+
+def test_map_carries_the_data_and_media_entries():
+    # U6's frozen addition: the media map entry (U4's D4 mount target) —
+    # {type: media, path: /media}, read-only per intent-8 fact 5's DEFAULT,
+    # hence NO read_only key anywhere in the block (an explicit key would be
+    # a second source of truth about the mount's direction). The pre-existing
+    # data entry keeps its position.
+    entries = _map_entries(CONFIG.read_text())
+    assert entries == [
+        {"type": "data", "path": "/data"},
+        {"type": "media", "path": "/media"},
+    ], entries
+
+
+def test_sync_options_have_exact_defaults_and_str_schema():
+    # The two sync options U6's config.yaml owns: U4's media path (the
+    # mount dir) and the B3-amendment scan root (D-A1, human-approved
+    # 2026-11-25 — "the entry rides U6"). Empty defaults are the honest-off
+    # shape both code readers demand (file_meta budget_unsupported /
+    # eligibility nothing-eligible), quoted so Supervisor sees strings, and
+    # both schema'd str (the option->schema class pin above).
+    text = CONFIG.read_text()
+    options = {key: raw for key, raw, _ in _block_entries(text, "options")}
+    schema = {key: raw for key, raw, _ in _block_entries(text, "schema")}
+    for key in ("SONDUIT_SYNC_MEDIA_PATH", "SONDUIT_MA_LOCAL_PATH"):
+        assert key in options, f"{key} missing from the options block"
+        assert options[key] == '""', f"{key} default must be the quoted empty string"
+        assert schema.get(key) == "str", f"{key} schema entry must be str"
+    lines = text.splitlines()
+    entries = {key: (raw, index) for key, raw, index in _block_entries(text, "options")}
+    for key in ("SONDUIT_SYNC_MEDIA_PATH", "SONDUIT_MA_LOCAL_PATH"):
+        _, key_line = entries[key]
+        assert _why_comment_above(lines, key_line), f"{key} has no WHY comment above it"

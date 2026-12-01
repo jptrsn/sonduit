@@ -58,7 +58,7 @@ async def test_migrate_rerun_on_rewound_file_records_current_version_once(tmp_pa
     await database.migrate()
     await database.migrate()
     after = await database.query("SELECT version, applied_at FROM schema_version ORDER BY version")
-    assert [row["version"] for row in after] == [4, 5, SCHEMA_VERSION], (
+    assert [row["version"] for row in after] == [4, 5, 6, SCHEMA_VERSION], (
         "migrate() over a rewound file must record each applied version exactly once"
     )
     assert after == before, "re-migrating a rewound file must not re-stamp version rows"

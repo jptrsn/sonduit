@@ -19,6 +19,14 @@ watchdog: http://[HOST]:[PORT:8099]/api/health
 map:
   - type: data
     path: /data
+  # Media map (local-file-sync unit 04's D4 mount target, landed with U6):
+  # the Supervisor mounts the share's media folder here, read-only per
+  # intent-8 fact 5's default — no `read_only` key present (HA's default is
+  # already the direction we want; U6's frozen contract says no key).
+  # app/sync/file_meta.py stats/hashes under SONDUIT_SYNC_MEDIA_PATH, which
+  # the operator points at this mount (or a subdir of it).
+  - type: media
+    path: /media
 # App options (HA app docs, "App script"): the Supervisor writes the
 # configured options to /data/options.json; the image entrypoint
 # (app/ha_options.py) applies every non-empty option as the environment
@@ -39,10 +47,15 @@ options:
   SUBSONIC_PASSWORD: ""
   SUBSONIC_API_KEYS: ""
   # Ingress source-IP gate (blocker B1, HA app security docs): when set,
-  # only this peer IP — plus in-container loopback for the image
-  # HEALTHCHECK — reaches port 8099; everything else is a 403 before any
+  # only these peer IPs — plus in-container loopback for the image
+  # HEALTHCHECK — reach port 8099; everything else is a 403 before any
   # routing. Empty (the default) keeps the gate off for the dev/compose
-  # loop; a Supervisor install sets the HA host IP (172.30.32.2).
+  # loop; a Supervisor install sets the HA host IP (172.30.32.2). COMMA-
+  # SEPARATED (local-file-sync unit 06, D7): a sync client on the LAN is a
+  # foreign peer under the single-IP gate, so the operator lists its exact
+  # address beside the HA host. Each entry is one exact IP — no CIDR or
+  # subnet matching (D7 rejects it); any unparseable entry leaves the gate
+  # OFF with a logged error rather than half-active.
   SONDUIT_INGRESS_ALLOWLIST: ""
   # Playback-events gate (ha-media-player-bridge, D4): the pipeline emits
   # `sonduit_playback` HA events carrying title/artist/album metadata —
@@ -66,6 +79,15 @@ options:
   # create_app reads it once. The add-on's own map: {type: media, path:
   # /media} entry lands with U6; dev/tests point this option at a temp dir.
   SONDUIT_SYNC_MEDIA_PATH: ""
+  # MA local scan root (local-file-sync B3 fork-A amendment, D-A1, approved
+  # 2026-11-25; the entry rides U6 per the amendment's own note): the
+  # container path Music Assistant's filesystem_local provider was scanned
+  # from. MA's own file path is this root joined with the mapping's
+  # provider-relative item_id (E5), and app/sync/eligibility.py composes
+  # exactly that — this option is the operator's single declared input.
+  # Empty (the default) => nothing eligible anywhere: the honest off shape,
+  # never a guessed root.
+  SONDUIT_MA_LOCAL_PATH: ""
 schema:
   MA_BASE_URL: str
   MA_ACCESS_TOKEN: password
@@ -77,3 +99,4 @@ schema:
   SONDUIT_HA_PLAYBACK_EVENTS: str
   SONDUIT_MA_PLAYLIST_MIRROR: str
   SONDUIT_SYNC_MEDIA_PATH: str
+  SONDUIT_MA_LOCAL_PATH: str

@@ -19,6 +19,10 @@
   MIGRATIONS (version 6), never in the base STATEMENTS: the manifest's
   disk stat/hash cache, keyed by track with a tracks(id) FK that cascades
   so a cached digest can never outlive the row it describes.
+- sync_scrobble_events (local-file-sync unit 06, D6) likewise arrives through
+  MIGRATIONS (version 7), never in the base STATEMENTS: the reconnect
+  scrobble batch's applied-once record, keyed (user_id, event_id) so the
+  client-generated event_id is the idempotency key PER USER.
 - schema_version records which schema version a file has been migrated to.
 
 Every statement is idempotent (IF NOT EXISTS, or PRAGMA-guarded for the
@@ -27,7 +31,7 @@ ALTER); migrate() may run on every startup.
 
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -202,6 +206,27 @@ MIGRATIONS: tuple[tuple[int, tuple[str | _GuardedColumn, ...]], ...] = (
                 mtime INTEGER NOT NULL,
                 sha256 TEXT,
                 updated_at DATETIME NOT NULL
+            )
+            """,
+        ),
+    ),
+    # Reconnect scrobble batch (local-file-sync unit 06, D6): the applied-once
+    # record for POST /api/sync/scrobbles. The client-generated ``event_id`` is
+    # the idempotency key, and the PRIMARY KEY is (user_id, event_id) —
+    # PER USER, so the same event_id under a second credential applies
+    # independently. No FK onto tracks: a rejected item leaves no row here and
+    # a track delete must not resurrect an applied event for a replay.
+    # applied_at is stamped by app.db.now_utc() (invariant 16).
+    (
+        7,
+        (
+            """
+            CREATE TABLE IF NOT EXISTS sync_scrobble_events (
+                event_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                track_id INTEGER NOT NULL,
+                applied_at DATETIME NOT NULL,
+                PRIMARY KEY (user_id, event_id)
             )
             """,
         ),

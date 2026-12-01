@@ -224,11 +224,16 @@ async def test_router_carries_the_frozen_prefix_and_tag():
     assert sync_router.prefix == "/api/sync"
     assert sync_router.tags == ["sync"]
     paths = {route.path for route in sync_router.routes}
-    # Unit-03's manifest route and unit-05's file route attach to this router,
-    # exactly as this unit's docstring anticipated ("the U3-U6 route modules
-    # attach to this router later"). The pin's meaning is unchanged — the router
-    # carries NOTHING else.
-    assert paths == {"/api/sync/ping", "/api/sync/manifest", "/api/sync/file/{track_id}"}
+    # Unit-03's manifest route, unit-05's file route and unit-06's scrobbles
+    # route attach to this router, exactly as this unit's docstring anticipated
+    # ("the U3-U6 route modules attach to this router later"). The pin's meaning
+    # is unchanged — the router carries NOTHING else.
+    assert paths == {
+        "/api/sync/ping",
+        "/api/sync/manifest",
+        "/api/sync/file/{track_id}",
+        "/api/sync/scrobbles",
+    }
 
 
 # ------------------------------------------------------------- failure arms

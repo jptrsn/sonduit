@@ -17,7 +17,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.ingress_guard import ALLOWLIST_ENV, peer_allowed, resolve_allow_ip
+from app.ingress_guard import (
+    ALLOWLIST_ENV,
+    peer_allowed,
+    resolve_allow_ip,
+    resolve_allow_ips,
+)
 from app.main import create_app
 from tests.ma_fixtures import MockMA
 
@@ -168,3 +173,99 @@ def test_resolve_folds_ipv4_mapped_values() -> None:
     # rather than silently deny the host it meant to allow.
     assert resolve_allow_ip("::ffff:172.30.32.2") == "172.30.32.2"
     assert peer_allowed("172.30.32.2", "172.30.32.2") is True
+
+
+# --- D7 comma-separated widening (local-file-sync unit-06) --------------------
+# ADDITIVE pins only: every test above stays green UNMODIFIED (the frozen
+# criterion). The widening exists because a LAN sync client is a foreign peer
+# under the single-IP gate (blockers.md B1 / intent-8 D7); a single value
+# remains byte-identical to the pre-widening behaviour, so the class above IS
+# the single-value regression pin.
+
+LAN_CLIENT = "192.168.1.50"
+LAN_PHONE = "192.168.1.51"
+
+
+def test_resolve_splits_comma_separated_entries() -> None:
+    assert resolve_allow_ips(f"{HA_HOST},{LAN_CLIENT}") == [HA_HOST, LAN_CLIENT]
+    # Whitespace-trimmed, empty entries dropped (a trailing comma is a
+    # formatting accident, not a misconfiguration).
+    assert resolve_allow_ips(f" {HA_HOST} , ,{LAN_CLIENT} , ") == [HA_HOST, LAN_CLIENT]
+    assert resolve_allow_ips(f"{HA_HOST},") == [HA_HOST]
+    # Canonicalization runs per entry, and folds v4-mapped values the same
+    # way the single-value path always did.
+    assert resolve_allow_ips("2001:DB8::1,::ffff:10.0.0.9") == ["2001:db8::1", "10.0.0.9"]
+    # Off states are still off.
+    assert resolve_allow_ips("") is None
+    assert resolve_allow_ips("  ,, ") is None
+    assert resolve_allow_ips(None) is None  # env scrubbed (conftest)
+
+
+def test_resolve_any_bad_entry_denies_the_whole_gate(caplog: pytest.LogCaptureFixture) -> None:
+    # Half-active is the dangerous state: an operator who typos one peer must
+    # not get a gate that silently dropped it while allowing the rest. Gate
+    # OFF with a loud log, exactly the single-value policy.
+    assert resolve_allow_ips(f"{HA_HOST},not-an-ip") is None
+    assert "not an IP address" in caplog.text
+    caplog.clear()
+    assert resolve_allow_ips(f"{HA_HOST},fe80::1%eth0") is None
+    assert "scope id" in caplog.text
+
+
+def test_single_value_view_declines_multi_values() -> None:
+    # resolve_allow_ip is the pre-widening contract: a single value answers
+    # byte-identically (the class above pins that); a list has no single
+    # answer, so it returns None rather than pretending one entry is "the"
+    # allowlist.
+    assert resolve_allow_ip(HA_HOST) == HA_HOST
+    assert resolve_allow_ip(f"{HA_HOST},{LAN_CLIENT}") is None
+
+
+def test_predicate_accepts_a_list_and_loopback_still_passes() -> None:
+    allow = [HA_HOST, LAN_CLIENT]
+    assert peer_allowed(HA_HOST, allow) is True
+    assert peer_allowed(LAN_CLIENT, allow) is True
+    assert peer_allowed(LAN_PHONE, allow) is False  # foreign among the allowlisted
+    assert peer_allowed("127.0.0.1", allow) is True
+    assert peer_allowed("::1", allow) is True
+    assert peer_allowed(None, allow) is False
+    assert peer_allowed("not-an-ip", allow) is False
+    # A bare string still works (the single-value callers/pins above).
+    assert peer_allowed(LAN_CLIENT, LAN_CLIENT) is True
+    # Post-canonicalization equality per entry, like the single-value rule.
+    assert peer_allowed("2001:DB8::1", ["2001:db8::1"]) is True
+
+
+async def test_multi_value_gate_allows_each_listed_peer_and_denies_foreign(tmp_path: Path) -> None:
+    """The acceptance arm: a foreign peer 403s, EACH allowlisted peer passes,
+    through the real middleware (connection peers via ASGITransport)."""
+    for peer in (HA_HOST, LAN_CLIENT, "127.0.0.1"):
+        app = _app(tmp_path, ingress_allow_ip=f"{HA_HOST}, {LAN_CLIENT} ,")
+        async with _client(app, peer) as c:
+            r = await c.get("/api/health")
+        assert r.status_code == 200, peer
+    app = _app(tmp_path, ingress_allow_ip=f"{HA_HOST},{LAN_CLIENT}")
+    async with _client(app, LAN_PHONE) as c:
+        r = await c.get("/api/health")
+    assert r.status_code == 403
+    assert r.content == b""
+
+
+async def test_multi_value_gate_covers_the_sync_surface(tmp_path: Path) -> None:
+    """The reason D7 exists: the sync route a LAN client dials is behind the
+    same gate — foreign peer 403s even with a valid credential, allowlisted
+    peer reaches the credential gate (401, not 403)."""
+    app = _app(tmp_path, ingress_allow_ip=f"{HA_HOST},{LAN_CLIENT}")
+    async with _client(app, LAN_PHONE) as c:
+        r = await c.post("/api/sync/scrobbles", json={"items": []})
+    assert r.status_code == 403  # denied before routing, before auth
+    # A second app: the shared MockMA client closes with the first lifespan.
+    app = _app(tmp_path, ingress_allow_ip=f"{HA_HOST},{LAN_CLIENT}")
+    async with _client(app, LAN_CLIENT) as c:
+        r = await c.post("/api/sync/scrobbles", json={"items": []})
+    assert r.status_code == 401  # reached the app: the credential gate speaks
+
+
+def test_env_enables_multi_value_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ALLOWLIST_ENV, f"{HA_HOST},{LAN_CLIENT}")
+    assert resolve_allow_ips() == [HA_HOST, LAN_CLIENT]
