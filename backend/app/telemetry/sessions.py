@@ -8,6 +8,15 @@ D3/D4). Fully deterministic given the event stream.
 Resolution boundary (step 1): ``parse_ma_uri`` is shape-only; "only
 ``media_type == 'track'`` is indexable" (intent D2) is applied here, so
 "unresolvable" in the skip rule means "not a track row".
+
+Attribution (multi-user-ui-stats unit 01, D2): a ``Transition`` carries the
+HA user id of the state change that produced it, read from the delivered
+state dicts' ``context.user_id`` (facts 1-2 — the raw dicts invariant 21
+already delivers carry it; user-initiated changes stamp the acting user,
+originless ones carry None). Attribution is best-effort truth: a malformed or
+missing context yields ``None``, never an invented user, and ``seed``
+transitions carry ``None`` because a bootstrap re-announce is not a play
+(anyway the pipeline writes no history for a seed).
 """
 
 from dataclasses import dataclass
@@ -26,12 +35,18 @@ class Transition:
     ``play`` carries the track fields for lazy insertion (``None`` when
     the state lacks a usable title — dropping that play is the pipeline's
     job, intent D5); ``skip`` is identity-only, so ``fields`` is ``None``.
+
+    ``user_id`` is the acting HA user of the state change that drove the
+    transition (facts 1-2), ``None`` for an originless change and for every
+    seed transition. Last field with a default so every existing
+    construction stays green.
     """
 
     kind: str  # "play" | "skip"
     provider: str
     item_id: str
     fields: dict[str, Any] | None = None
+    user_id: str | None = None
 
 
 @dataclass
@@ -60,6 +75,25 @@ def _attributes(state: dict[str, Any] | None) -> dict[str, Any]:
 def _content_id(state: dict[str, Any] | None) -> str | None:
     value = _attributes(state).get("media_content_id")
     return value if isinstance(value, str) and value else None
+
+
+def _user_id(state: dict[str, Any] | None) -> str | None:
+    """The acting HA user of a delivered state dict (facts 1-2).
+
+    ``context.user_id`` rides the serialized state dicts the listener already
+    delivers (fact 1); user-initiated changes carry the acting user and
+    originless ones carry None (fact 2). Attribution is best-effort truth, so
+    anything malformed — a missing context, a non-dict context, a non-string
+    ``user_id`` — is the honest ``None``, and this never raises: a malformed
+    state must not be able to break the telemetry loop.
+    """
+    if not isinstance(state, dict):
+        return None
+    context = state.get("context")
+    if not isinstance(context, dict):
+        return None
+    user_id = context.get("user_id")
+    return user_id if isinstance(user_id, str) else None
 
 
 def _number(value: Any) -> float | None:
@@ -121,7 +155,10 @@ class SessionTracker:
     def seed(self, entity_id: str, state: dict[str, Any] | None) -> list[Transition]:
         """Bootstrap from ``get_states``: at most one play, never a skip.
 
-        Re-seeding the same (entity, content) emits nothing.
+        Re-seeding the same (entity, content) emits nothing. Seed
+        transitions carry ``user_id=None`` (frozen contract): a re-announce is
+        not an observed user action, and the pipeline writes no history for
+        them anyway.
         """
         content_id = _content_id(state)
         if content_id is None:
@@ -170,8 +207,16 @@ class SessionTracker:
             # stream still counts as "left the track").
             if session.play_counted and session.ref is not None and _early_exit(old_state):
                 ref = session.ref
+                # The skip is observed on THIS delivery, so its attribution is
+                # this delivery's acting user (old_state carries the skipped
+                # track's identity, new_state carries the change that left it).
                 transitions.append(
-                    Transition(kind="skip", provider=ref.provider, item_id=ref.item_id)
+                    Transition(
+                        kind="skip",
+                        provider=ref.provider,
+                        item_id=ref.item_id,
+                        user_id=_user_id(new_state),
+                    )
                 )
             session = None
         if session is None:
@@ -179,18 +224,22 @@ class SessionTracker:
             played = ref is not None and name in ACTIVE_STATES
             self._sessions[entity_id] = _Session(content_id, ref, played)
             if played:
-                transitions.append(self._play(ref, new_state))
+                transitions.append(self._play(ref, new_state, _user_id(new_state)))
         elif name in ACTIVE_STATES and not session.play_counted and session.ref is not None:
             # First active moment for a resolvable track in this session.
             session.play_counted = True
-            transitions.append(self._play(session.ref, new_state))
+            transitions.append(self._play(session.ref, new_state, _user_id(new_state)))
         return transitions
 
     @staticmethod
-    def _play(ref: MARef, state: dict[str, Any] | None) -> Transition:
+    def _play(ref: MARef, state: dict[str, Any] | None, user_id: str | None = None) -> Transition:
+        # ``user_id`` is passed by feed from the driving state dict; seed
+        # leaves it None (frozen contract — a bootstrap re-announce is not an
+        # observed user action and the pipeline writes no history for it).
         return Transition(
             kind="play",
             provider=ref.provider,
             item_id=ref.item_id,
             fields=track_fields_from_state(state),
+            user_id=user_id,
         )

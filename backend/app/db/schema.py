@@ -23,6 +23,10 @@
   MIGRATIONS (version 7), never in the base STATEMENTS: the reconnect
   scrobble batch's applied-once record, keyed (user_id, event_id) so the
   client-generated event_id is the idempotency key PER USER.
+- playback_history (multi-user-ui-stats unit 01, D1) likewise arrives through
+  MIGRATIONS (version 8), never in the base STATEMENTS: the spec §6.1 per-user
+  event history — the deferred half of the multi-user model, and user-scoped
+  state, so it is a table of its own and NOT columns on tracks (invariant 6).
 - schema_version records which schema version a file has been migrated to.
 
 Every statement is idempotent (IF NOT EXISTS, or PRAGMA-guarded for the
@@ -31,7 +35,7 @@ ALTER); migrate() may run on every startup.
 
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 @dataclass(frozen=True)
@@ -229,6 +233,37 @@ MIGRATIONS: tuple[tuple[int, tuple[str | _GuardedColumn, ...]], ...] = (
                 PRIMARY KEY (user_id, event_id)
             )
             """,
+        ),
+    ),
+    # Per-user playback history (multi-user-ui-stats unit 01, D1 — intent 9's
+    # verbatim DDL): the spec §6.1 event history the multi-user model deferred.
+    # ``user_id`` stores the HA user id AS-IS with honest NULL when HA names no
+    # user (fact 2 — folding NULL into DEFAULT_USER_ID would silently credit one
+    # person's stats with the cat's automations, and inventing a user is the
+    # failure mode fact 2 forbids). ``kind``/``source`` are CHECK-ed to the two
+    # and three writers, so a bad writer fails loudly at the DB rather than
+    # writing a row no consumer can read. The FK cascades so a history row can
+    # never outlive (or be inherited by a future owner of) its track, the way
+    # file_sync_meta's does. occurred_at is stamped by app.db.now_utc()
+    # (invariant 16). idx_playback_history_user_time is what makes U3's per-user
+    # window reads a range scan; idx_playback_history_track serves the
+    # per-track reads (D5's recently-played exclusion).
+    (
+        8,
+        (
+            """
+            CREATE TABLE IF NOT EXISTS playback_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT,               -- HA user id as-is; NULL when HA has no user
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN ('play','skip')),
+                source TEXT NOT NULL CHECK (source IN ('telemetry','subsonic','sync')),
+                occurred_at DATETIME NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_playback_history_user_time"
+            " ON playback_history(user_id, occurred_at)",
+            "CREATE INDEX IF NOT EXISTS idx_playback_history_track ON playback_history(track_id)",
         ),
     ),
 )

@@ -45,6 +45,7 @@ surface it, do not silently pick a side.
 | 33 | The `/api/sync` surface is gated by `authenticate_sync`: identity is the credential row (never an `X-Remote-User-*` header), its 401 handler is registered for `SyncUnauthorized` alone, and the credential matrix may never be forked to read query params or a second secret store | architecture |
 | 34 | The sync manifest is STATELESS: its `version` is the frozen sha1 over sorted `track_id\|path_token\|mtime\|size\|sha256` of all members, recomputed per request, with reasons read only from U1's rule — no server sync-state table, no widening beyond the five U4 terms, and **no dependence on a request parameter** (the version is identical under any `max_bytes`) | architecture |
 | 35 | The signed-URL leg has ONE implementation and ONE pair of caches (`app/ha/media_signing.py`), shared by IDENTITY (re-import, never copy) by the Subsonic redirect and `GET /api/sync/file/{track_id}`; every HA failure arm folds to one observable per surface and no surface composes a URL or a query | architecture |
+| 36 | `playback_history` has ONE writer module (`app/db/history.py`) and two deliberate failure disciplines — telemetry swallows and never moves a counter, Subsonic/Sync ride their writer's frame and do not; seed writes zero rows; `user_id` is stored as-is with honest NULL and never resolved from a header | data layer |
 
 ## Data layer
 
@@ -606,3 +607,47 @@ logic (invariant 23 permits no new handler here). Nothing in the module composes
 URL: HA's `url` is carried verbatim and no sonduit query, token or header is ever
 appended (invariant 9 — the bytes path stays HA's Range-capable `FileResponse`, so
 sonduit must not become a proxy or re-resolve mid-download).
+
+**36. `playback_history` (schema v8) has ONE writer module (`app/db/history.py`),
+three callers, and TWO different failure disciplines.** `record` owns no
+transaction and no error handling; each writer decides both:
+- *telemetry* — the pipeline's `_apply_play`/`_apply_skip` insert after the
+  counter write inside the same `db.transaction()` frame, **feed-origin only**
+  (the `old_state is None` seed branch writes ZERO rows and still moves
+  counters), wrapped `try/except Exception` + one WARNING, mirroring
+  `_fire_event_sink`: a history failure can never move a counter, another
+  table, or the worker's `errors`.
+- *subsonic* — `scrobble`'s true-set arm inserts inside the existing batch
+  frame and deliberately does **not** swallow: the row and its `(c)`-trigger
+  counter move must commit or roll back together.
+- *sync* — intent 8's batch, per applied item inside its own frame
+  (`source='sync'`, already admissible in the CHECK so U2 needs no schema change).
+`user_id` is stored AS-IS with honest NULL (facts 1-2): telemetry reads
+`context.user_id` off the delivered state dict (malformed ⇒ NULL, never raises),
+the Subsonic/sync writers use the **credential row's** `user_id` —
+invariant 7's `X-Remote-User-Id` resolution is NEVER consulted for attribution.
+WHY: the three failure modes this records are each invisible to the obvious
+test, so each needs its own pin. (a) Making `seed()` attribute, or hoisting the
+INSERT out of the seed fence, silently turns every HA restart/reconnect
+re-announce into a play in someone's stats — invisible to any test that only
+feeds live events, which is why `test_seed_moves_counters_and_writes_no_history`
+asserts the counters moved as well as the empty table. (b) Folding NULL-user
+into `DEFAULT_USER_ID` (or reading a header, which the supervisor injects for the
+*viewing* user, not the acting one) misattributes the cat's automations to a
+person and cannot be undone retroactively — D1's rejected alternative (b),
+re-pinned by the honest-NULL arm matrix. (c) "Consistency" that makes the
+telemetry writer raise, or makes the Subsonic writer swallow, breaks whichever
+pin the change did not consider: the counter-integrity byte-compare and the
+batch-atomicity crash-point probe are pinned against each other precisely
+because the two arms must differ. (d) Hoisting the telemetry INSERT out of the
+counter's `db.transaction()` frame — for symmetry with a helper, or to "simplify"
+the frame — commits the counter in one `BEGIN IMMEDIATE` and the row in a second,
+so a failure between them leaves a moved counter with no row. It is invisible to
+a byte-compare between two independently built DBs (control and faulty runs both
+get the hoisted shape) and to any harness that never separates the two COMMITs,
+which is why the clause is pinned structurally (`BEGIN COUNTER ROW COMMIT`, both
+arms) AND behaviourally by an outside connection that must still see the
+pre-delivery counter at the instant the row is written. `app/db/history.py` is the table's only
+writer (the `db/file_sync.py` precedent, unexported from `app/db/__init__.py`)
+and ships `record` plus `KINDS`/`SOURCES` only — the read helpers are U3's, and
+an early read helper is an untested surface U3 would inherit.
