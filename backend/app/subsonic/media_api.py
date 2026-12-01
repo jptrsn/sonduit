@@ -51,13 +51,34 @@ accepted-and-ignored: it is never read, so it cannot affect resolution.
 """
 
 import os
-import time
 from collections.abc import Awaitable, Callable
 
 from fastapi import Request
 from starlette.responses import Response
 
+# The signed leg moved verbatim to app/ha/media_signing.py (local-file-sync
+# unit-05) so the sync file route and this surface share ONE signed cache and
+# ONE item cache. The lines below are the whole of this file's diff: the bodies
+# are unchanged, so the frozen SubsonicError(0, ...) envelope on the signed leg
+# still pins. `_signed_url`, `_cache_put`, `_ITEM_CACHE` and `_SIGNED_CACHE` are
+# the four raising names the unit names (importing them, not copying the
+# helpers, is what keeps the two surfaces off two caches);
+# `_CACHE_MAX_ENTRIES`, `_media_content_id` and `_REPO_URL` come along because
+# the unchanged bodies — and the frozen tests' cache-bound pins — read them and
+# must keep reading the same values. The two noqa marks name the imports that
+# have no call site here any more only because their call site moved: the
+# frozen tests reach both through THIS module (`media_api._SIGNED_CACHE.clear()`
+# works because a re-import preserves the dict's identity).
 from app.db.repositories import get_track_by_id
+from app.ha.media_signing import (
+    _CACHE_MAX_ENTRIES,  # noqa: F401  # read by the frozen eviction pins
+    _ITEM_CACHE,
+    _REPO_URL,
+    _SIGNED_CACHE,  # noqa: F401  # the shared dict, cleared via this module
+    _cache_put,
+    _media_content_id,
+    _signed_url,
+)
 from app.ma.client import MAError
 from app.subsonic.auth import authenticate
 from app.subsonic.catalog import AlbumGroup, fetch_albums, fetch_artists
@@ -173,84 +194,11 @@ async def get_cover_art(request, p: Params) -> Response:
     raise SubsonicError(70, WRONG_ID)
 
 
-_REPO_URL = "https://github.com/jptrsn/sonduit"
 _NOT_SERVED = (
     "this file is not served by Home Assistant — playback of this item is "
     "delegated to Music Assistant"
 )
-_NOT_CONNECTED = "Home Assistant is not connected — file playback requires it"
 _MA_UNAVAILABLE = "Music Assistant is not available"
-
-_MEDIA_URL_PREFIX = "/media/"
-_MEDIA_SOURCE_PREFIX = "media-source://media_source/"
-_RESOLVE_MEDIA_TYPE = "media_source/resolve_media"
-
-# Module caches (U5-C3): plain dicts are insertion-ordered, so eviction is
-# always the FIRST-inserted entry. Success-only — a None item (MA 404) is
-# never cached: an MA recovery must re-query (documented judgment). The
-# signed TTL sits well under HA's CONTENT_AUTH_EXPIRY_TIME of 24h (fact 11);
-# tests read/patch the module-level names.
-_ITEM_CACHE: dict[str, dict] = {}
-_SIGNED_CACHE: dict[str, tuple[str, float]] = {}
-_CACHE_MAX_ENTRIES = 256
-_SIGNED_URL_TTL_SECONDS = 3600.0
-
-
-def _cache_put(cache: dict, key: str, value: object) -> None:
-    """Bounded insertion-ordered put: over capacity, evict the FIRST-
-    inserted entry (``pop(next(iter(cache)))`` — plain dicts are
-    insertion-ordered; ``OrderedDict.popitem(last=False)`` is NOT the
-    plain-dict API and raises TypeError). Re-putting an EXISTING key
-    keeps its original position (plain-dict semantics) — fine for a
-    count bound, which is all the cache promises."""
-    cache[key] = value
-    while len(cache) > _CACHE_MAX_ENTRIES:
-        cache.pop(next(iter(cache)))
-
-
-def _media_content_id(url: str) -> str:
-    """The exact derivation (the path is the ``eligible()`` COMPOSED url —
-    declared scan root + ``provider_mappings[*].item_id``, intent-8 facts
-    2/4/7; a mapping's serialized path field is never read):
-    ``/media/<rest>`` → ``media-source://media_source/<rest>`` (MockHA's
-    recorded frame asserts this byte-equal)."""
-    return f"{_MEDIA_SOURCE_PREFIX}{url[len(_MEDIA_URL_PREFIX) :]}"
-
-
-async def _signed_url(request: Request, uri: str, media_content_id: str) -> str:
-    """The signed leg: no listener (U5-C9) or any listener failure —
-    HACommandError AND the raw ws send-window exceptions (U5-C10) — is the
-    not-connected 0 (nothing from HA surfaces as 500); a malformed SUCCESS
-    result is an HA-side contract break, so the same 0 (documented). A fresh
-    signed-cache entry answers without touching the listener."""
-    listener = request.app.state.ha_listener
-    if listener is None:
-        raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL)
-    cached = _SIGNED_CACHE.get(uri)
-    if cached is not None:
-        signed_url, expires_at = cached
-        if time.monotonic() < expires_at:
-            return signed_url
-    try:
-        result = await listener.call(
-            {"type": _RESOLVE_MEDIA_TYPE, "media_content_id": media_content_id}
-        )
-    except Exception as exc:
-        raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL) from exc
-    signed_url = result.get("url") if isinstance(result, dict) else None
-    if (
-        not isinstance(signed_url, str)
-        or not signed_url
-        or "\r" in signed_url
-        or "\n" in signed_url
-    ):
-        # Malformed SUCCESS is an HA-side contract break — same 0 as a
-        # failure (documented); control chars included: they would abort
-        # the transport mid-send (no header split possible, but a bare
-        # abort is not an envelope).
-        raise SubsonicError(0, _NOT_CONNECTED, help_url=_REPO_URL)
-    _cache_put(_SIGNED_CACHE, uri, (signed_url, time.monotonic() + _SIGNED_URL_TTL_SECONDS))
-    return signed_url
 
 
 async def _stream_or_download(request: Request, p: Params) -> Response:
