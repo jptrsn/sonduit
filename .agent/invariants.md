@@ -44,6 +44,7 @@ surface it, do not silently pick a side.
 | 32 | No top-level `url` on a MA item; eligibility is `app/sync/eligibility.py` only, and only `LOCAL_TRACK_FLAT_URL` may carry a flat `url` — **OPEN: the track-mapping half of the path source is unforked (PR #53 / B3)** | architecture |
 | 33 | The `/api/sync` surface is gated by `authenticate_sync`: identity is the credential row (never an `X-Remote-User-*` header), its 401 handler is registered for `SyncUnauthorized` alone, and the credential matrix may never be forked to read query params or a second secret store | architecture |
 | 34 | The sync manifest is STATELESS: its `version` is the frozen sha1 over sorted `track_id\|path_token\|mtime\|size\|sha256` of all members, recomputed per request, with reasons read only from U1's rule — no server sync-state table, no widening beyond the five U4 terms, and **no dependence on a request parameter** (the version is identical under any `max_bytes`) | architecture |
+| 35 | The signed-URL leg has ONE implementation and ONE pair of caches (`app/ha/media_signing.py`), shared by IDENTITY (re-import, never copy) by the Subsonic redirect and `GET /api/sync/file/{track_id}`; every HA failure arm folds to one observable per surface and no surface composes a URL or a query | architecture |
 
 ## Data layer
 
@@ -574,3 +575,34 @@ churn; it is recorded here so a later session does not read the jump as the
 regression this WHY warns against. (Amendment approved 2026-11-30 on #42,
 together with the U4 file-meta decisions; the formula previously named three
 terms, which predated D4's fork and was never updated.)
+
+**35. The signed-URL leg has ONE implementation and ONE pair of caches**
+(local-file-sync unit-05, intent-8 §6.4): `_ITEM_CACHE`, `_SIGNED_CACHE`,
+`_cache_put` and `_signed_url` live in `app/ha/media_signing.py` and nowhere else,
+with the semantics they were given before the move (bounded 256, first-inserted
+eviction, success-only, signed TTL 3600 s — under HA's `CONTENT_AUTH_EXPIRY_TIME`
+of 24 h). `app/subsonic/media_api.py` **re-imports** them (its diff was import
+lines only, its body and its frozen `SubsonicError(0, ...)` envelope unchanged) and
+`app/sync/api.py`'s file route reads and writes the same two dicts through those
+names; `media_api` must NOT import `signed_media_url`, the sync route's
+None-returning adapter, because its frozen tests pin the raising shape. The
+`_SIGNED_CACHE` key is the item URI the row composes
+(`{provider}://track/{provider_item_id}`) on BOTH surfaces.
+WHY: a second copy of `_signed_url`, or a second `_SIGNED_CACHE`, compiles clean and
+passes every gate that does not compare object identity — and its failure is not a
+wrong answer, it is a doubled `media_source/resolve_media` and `music/item_by_uri`
+budget per track per window, i.e. silent HA/MA load that only shows up as load on the
+operator's Home Assistant. Keying the signed cache differently on the two surfaces
+breaks the sharing just as quietly while each surface still looks correctly cached in
+isolation; `test_signed_entry_is_shared_with_the_subsonic_redirect` (one resolve frame
+serving both) and the `is`-identity assertions are the pins that make the sharing
+observable. The failure-folding is the other half of the rule: three distinct HA
+failures (no listener / the listener raising inside the send window / a malformed
+SUCCESS) answer ONE observable per surface — error 0 for Subsonic, `None` rendered as
+the bare `503 {"error": {"type": "ha_unreachable"}}` for sync, with no `detail` —
+because naming the distinction on the wire would disclose which internal part is
+broken, and a 500 for a backend that is merely down would fail a sync client's retry
+logic (invariant 23 permits no new handler here). Nothing in the module composes a
+URL: HA's `url` is carried verbatim and no sonduit query, token or header is ever
+appended (invariant 9 — the bytes path stays HA's Range-capable `FileResponse`, so
+sonduit must not become a proxy or re-resolve mid-download).
