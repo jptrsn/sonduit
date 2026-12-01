@@ -221,8 +221,8 @@ user's `play` rows joined `tracks`; `GET /api/stats/history?limit`
 (default 50, clamp 1–200): most-recent-first the user's rows with the
 track projection (+ `kind`, `source`, `occurred_at`); `GET
 /api/stats/affinity?limit&offset` (limit default 50 clamp 1–200):
-`[{track_id, title, artist?, album?, score, components:
-{rating, plays, recency, recency_added, skip_ratio}}]` ordered
+ `[{track_id, title, artist?, album?, score, components:
+ {rating, play, recency, recency_added, skip_ratio}}]` ordered
 score DESC, `tracks.id` ASC tie-break. Standard `{"error": {...}}`
 model, specific-class handlers (invariant 23), Ingress-dual (10/14),
 zero MA calls asserted (command log empty). NULL-user rows: visible to
