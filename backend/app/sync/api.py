@@ -1,12 +1,16 @@
 """The ``/api/sync`` surface: the credential gate's routes + its 401 handler.
 
-Two routes so far. ``GET /api/sync/ping`` (unit-02) is the gate's observable
+Three routes so far. ``GET /api/sync/ping`` (unit-02) is the gate's observable
 half: it answers the authenticated row's ``user_id``, so a passing request
 proves identity came from the credential (the two-claim control that makes the
 401s real gate behaviour rather than a 404 shadow). ``GET /api/sync/manifest``
 (unit-03, D3) is the sync contract: a stateless, versioned playlist manifest
 whose per-member ``sync``/``reason``/``path_token``/``mtime`` come from U1's
 frozen rule (``app/sync/manifest.py``), never re-derived here.
+``GET /api/sync/file/{track_id}`` (unit-05) is the download half: a 302 to HA's
+signed URL, verbatim — it reuses the manifest's classifier for its reasons and
+the redirect surface's caches for its MA/HA budgets, so it adds no second
+source of truth and composes nothing itself.
 
 Every route calls ``authenticate_sync`` itself — no endpoint is exempt — and
 reads the owner off ``request.state.sync_user_id``, so ownership cannot be
@@ -28,17 +32,25 @@ adds NO handler: its 404 rides ``PlaylistNotFound``'s registered handler and
 its 422s are FastAPI's own.
 """
 
+import os
+import re
 from typing import Literal
 
 from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictInt
+from starlette.responses import Response
 
+from app.api.tracks import TrackNotFound
 from app.db import PlaylistNotFound, get_playlist
 from app.db.database import Database
+from app.db.repositories import get_track_by_id, track_in_user_playlists
+from app.ha.media_signing import _ITEM_CACHE, _cache_put, signed_media_url
 from app.ma.client import MusicAssistantClient
+from app.subsonic.ids import MAX_SQLITE_INT
 from app.sync.auth import SyncUnauthorized, authenticate_sync
-from app.sync.manifest import ERROR_BUDGET_UNSUPPORTED, build_manifest
+from app.sync.eligibility import eligible, file_mapping, ma_local_scan_root
+from app.sync.manifest import ERROR_BUDGET_UNSUPPORTED, build_manifest, member_reason
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
@@ -196,6 +208,116 @@ async def sync_manifest(
         # against is recomputed rather than remembered (invariant 30's lesson).
         manifest = {**manifest, "changed": None, "items": None}
     return SyncManifestResponse(**manifest)
+
+
+# ---------------------------------------------------------------- file redirect
+
+
+# The two bare error bodies (no ``detail``, matching the merged
+# ``budget_unsupported`` precedent): there is nothing to explain beyond the
+# type. ``ha_unreachable`` in particular folds three distinct causes — no
+# listener, a listener raising in the send window, a malformed SUCCESS — into
+# one arm, so any ``detail`` would either lie (a fixed string claiming one
+# cause) or leak the internal distinction.
+SYNC_UNREACHABLE = {"error": {"type": "sync_unreachable"}}
+HA_UNREACHABLE = {"error": {"type": "ha_unreachable"}}
+FILE_NOT_SYNCABLE = "file_not_syncable"
+
+# The 404 both absent arms answer, one constant so they cannot drift: the
+# non-int path param and the absent ``tracks`` row are byte-identical.
+_TRACK_NOT_FOUND = "track not found"
+
+# The path param carries no 422 story (the frozen contract), so a non-numeric
+# ``track_id`` is the same 404 as an absent row. Digits-only, non-negative and
+# inside the SQLite INTEGER ceiling — the bound ``app.subsonic.ids`` documents
+# (carried (d), 2026-11-04): an over-ceiling id cannot bind, so the bind would
+# raise OverflowError inside the handler and surface as a 500.
+_TRACK_ID_DIGITS = re.compile(r"[0-9]+")
+
+
+def _parse_track_id(raw: str) -> int | None:
+    """The path param as a bindable ``tracks.id``, or ``None``.
+
+    Leading zeros are accepted (``07`` → 7, the ``parse_song_id`` tolerance);
+    a sign, a space, a decimal point, an empty string, an over-ceiling value
+    and anything else are ``None`` — one answer, the 404.
+    """
+    if not _TRACK_ID_DIGITS.fullmatch(raw):
+        return None
+    parsed = int(raw)
+    if parsed > MAX_SQLITE_INT:
+        return None
+    return parsed
+
+
+@router.get("/file/{track_id}")
+async def sync_file(request: Request, track_id: str) -> Response:
+    """Download one synced file: a 302 to HA's signed URL, verbatim.
+
+    Frozen order, and the order is the contract: ``authenticate_sync`` FIRST
+    (invariant 25/33 — no endpoint on this surface is exempt), then the path
+    param (a non-int is the 404, not a 422), then the row, then membership,
+    then MA, then HA. Every branch writes ZERO rows (invariant 2, the
+    intent-6 fact-7 rule re-pinned for redirects): this route imports no write
+    path, and the signed leg composes nothing (invariant 9 — HA's URL is
+    carried, never built).
+
+    Membership is the gate that keeps sync download from enumerating the whole
+    catalog: the row must exist AND the requesting user must hold it in at
+    least one of their playlists, smart included (the file route serves exactly
+    what the manifest marks ``sync: true``). The two 404 arms — absent from
+    ``tracks`` and un-parsable param — are byte-identical, and the 403 answers
+    BEFORE any MA call, its nobody-owns and only-others-own sub-arms equally
+    byte-identical. What the 404-vs-403 bit discloses is presence in the shared
+    ``tracks`` catalog, which every authenticated Subsonic user can already
+    enumerate; what is gated is the FILE.
+
+    A member the classifier will not serve answers the 404 carrying the
+    manifest's own reason (``member_reason`` — ONE source, so a reason cannot
+    drift between the two routes); a member HA will not sign answers the bare
+    503. MA being unreachable is NOT mapped here: ``MAError`` rides the
+    app-wide handler (invariant 23), which renders the structured off-envelope
+    502/503 — a sync client gets a body, never a 500.
+    """
+    await authenticate_sync(request, _db(request))
+    track_id_int = _parse_track_id(track_id)
+    if track_id_int is None:
+        raise TrackNotFound(_TRACK_NOT_FOUND)
+    row = await get_track_by_id(_db(request), track_id_int)
+    if row is None:
+        raise TrackNotFound(_TRACK_NOT_FOUND)
+    if not await track_in_user_playlists(_db(request), request.state.sync_user_id, track_id_int):
+        return JSONResponse(status_code=403, content=SYNC_UNREACHABLE)
+    uri = f"{row['provider']}://track/{row['provider_item_id']}"
+    # The redirect surface's OWN item cache (``app/ha/media_signing.py``) — the
+    # same dict object ``media_api`` re-imports and ``manifest._fetch_item``
+    # writes, so one URI costs one ``music/item_by_uri`` across all three
+    # surfaces. The route holds no second cache; success-only, so an MA
+    # recovery re-queries.
+    item = _ITEM_CACHE.get(uri)
+    if item is None:
+        item = await _ma(request).get_item_by_uri(uri)
+        if item is not None:
+            _cache_put(_ITEM_CACHE, uri, item)
+    # ONE scan-root read per request, feeding both the classifier below and the
+    # adapter's own ``eligible()`` call (the frozen adapter signature is
+    # ``(request, item_dict)``, so it resolves the root itself).
+    scan_root = ma_local_scan_root(os.environ)
+    if item is not None and eligible(item, scan_root=scan_root) is not None:
+        signed = await signed_media_url(request, item)
+        if signed is None:
+            return JSONResponse(status_code=503, content=HA_UNREACHABLE)
+        return Response(status_code=302, headers={"Location": signed})
+    content: dict = {"error": {"type": FILE_NOT_SYNCABLE}}
+    reason = member_reason(item, file_mapping(item, scan_root) if item is not None else None)
+    if reason is not None:
+        # Only the three named reasons reach the wire. The arm the classifier
+        # names no token for — a ``filesystem_local`` mapping that IS
+        # ``/media``-served but ``available: false`` — stays token-less here
+        # exactly as U3 left it ``reason: null`` in the manifest: inventing a
+        # fourth value would be a lie about which gate refused.
+        content["error"]["detail"] = reason
+    return JSONResponse(status_code=404, content=content)
 
 
 def register_sync_error_handlers(application: FastAPI) -> None:

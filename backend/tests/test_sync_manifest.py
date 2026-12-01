@@ -255,14 +255,15 @@ async def test_spoofed_remote_user_header_grants_nothing(sync_app):
 
 
 async def test_router_exposes_both_sync_routes(sync_app):
-    """The route table, pinned: the probe plus the manifest, under the frozen
-    prefix (which is what gives Ingress duality by construction). Unit-02's
-    counterpart asserts the same table as `{"/api/sync/ping"}` — this is the
-    extend-only update (the probe stays, the manifest joins it)."""
+    """The route table, pinned: the probe, the manifest, and (since unit-05) the
+    file redirect — all under the frozen prefix, which is what gives Ingress
+    duality by construction. Unit-02's counterpart asserts the same table as
+    `{"/api/sync/ping"}` and unit-05's extends it again — the extend-only update
+    (the probe and the manifest stay, the file route joins them)."""
     client, _ = sync_app
     assert sync_router.prefix == "/api/sync"
     paths = {route.path for route in sync_router.routes}
-    assert paths == {"/api/sync/ping", "/api/sync/manifest"}
+    assert paths == {"/api/sync/ping", "/api/sync/manifest", "/api/sync/file/{track_id}"}
     methods = {
         method
         for route in sync_router.routes
