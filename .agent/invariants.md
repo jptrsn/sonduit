@@ -47,6 +47,7 @@ surface it, do not silently pick a side.
 | 35 | The signed-URL leg has ONE implementation and ONE pair of caches (`app/ha/media_signing.py`), shared by IDENTITY (re-import, never copy) by the Subsonic redirect and `GET /api/sync/file/{track_id}`; every HA failure arm folds to one observable per surface and no surface composes a URL or a query | architecture |
 | 36 | `playback_history` has ONE writer module (`app/db/history.py`) and two deliberate failure disciplines — telemetry swallows and never moves a counter, Subsonic/Sync ride their writer's frame and do not; seed writes zero rows; `user_id` is stored as-is with honest NULL and never resolved from a header | data layer |
 | 37 | `/api/stats` registers no handler, writes nothing, and takes identity only from the header; D4's affinity math and its constants live only in `app/db/history.py` and `AFFINITY_W` keys name the weights | architecture |
+| 38 | `/api/library/surprise` is the same read-only surface as 37 and draws with Efraimidis–Spirakis keys `u ** (1/w)` in DRAW ORDER over the RAW affinity, flooring only the weight; it imports D4's math (never restates it) and reads candidates unpaged | architecture |
 
 ## Data layer
 
@@ -688,3 +689,45 @@ comparison stays lexicographic TEXT (invariant 16's whole purpose) and the
 transcendentals stay in Python, beside the constants they use. (f) A `days` window whose near edge used `>` instead of `>=`
 is invisible except at the exactly-at-edge row, which is why that row exists in
 the fixture and why the inclusive rule is stated in the helper's docstring.
+
+**38. `/api/library/surprise` is invariant 37's surface applied to a draw.** It
+registers no exception handler, performs no write, is MA-silent, and resolves
+identity solely through `resolve_user_id(request.headers.get(REMOTE_USER_HEADER))`
+— never a query parameter. Beyond 37 it carries four clauses of its own, each closing
+a failure mode the obvious test cannot see:
+
+(a) **It imports the affinity computation.** `app/api/surprise.py` reads candidate
+scores from `history.affinity_rows` and must never restate D4's expression
+(37(c) applies to U4 explicitly). `test_surprise.py` pins the wire `score` against
+`GET /api/stats/affinity` for the same tracks — a local copy of the formula would be
+the very defect it exists to catch.
+
+(b) **The floor belongs to the weight, never to the wire `score`, and is applied
+after the raw score is known.** `items[].score` is the RAW affinity (it can be
+negative — the corpus contains one); `max(score, SURPRISE_MIN_WEIGHT)` is only the
+sampling weight. Flooring *before* the draw is the tempting simplification and it is
+invisible to any "the top of the list looks right" assertion, because it leaves the
+heavy rows on top while flattening `date_added` — the term D5's fresh-user promise
+rests on. `test_the_weights_are_the_raw_scores_with_one_floor` separates it on three
+tiers over 48 seeds; the flat-floor mutant reaches ~157 of 432 heavy-tier slots
+against ~266 correct.
+
+(c) **The output is in DRAW ORDER (key DESC), not score order.** Efraimidis–Spirakis
+keys `u ** (1/w)` on `random.Random(seed)`, top `limit` keys, emitted in key order. A
+sort by score DESC returns a plausible, high-affinity, seed-stable list and is wrong:
+it makes the sampler deterministic in the wrong way and `seed` a no-op. The pin is
+behavioural (Efraimidis–Spirakis' own result — P(lead) ∝ weight — over fixed seeds),
+never an assertion that recomputes `u ** (1/w)` from the implementation's own loop;
+such an assertion fails only when the code disagrees with itself, so a key-DESC→ASC
+flip, a `u ** w` slip, and a dropped weight all sail through it. The unseeded arm is
+pinned the same way: as an EQUIVALENCE (`SystemRandom` monkeypatched to hand out a
+known value ⇒ the body equals `?seed=<that value>`), which keeps the two arms one
+sampler without restating the math.
+
+(d) **The candidate read is unpaged** (`LIMIT` at `MAX_SQLITE_INT`, the repo's
+bindable ceiling) and the exclusion is `user_id = :user_id AND kind = 'play'` with a
+closed near edge (`occurred_at >= cutoff`). Sampling a page and returning ten of them
+makes `limit=50` and `limit=10` the same product; a `kind`-blind or `user`-blind
+exclusion lets a skip, or another person's listen, ghost a track; and an open near
+edge is invisible except at the exactly-at-edge row, which is why `t4 EDGE7` exists.
+NULL-user plays exclude nobody — 36's honest NULL, matched by no `user_id = :user_id`.
