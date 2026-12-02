@@ -20,6 +20,7 @@ from app.api.playlists import register_playlist_error_handlers
 from app.api.playlists import router as playlists_router
 from app.api.providers import register_scope_error_handlers
 from app.api.providers import router as providers_router
+from app.api.stats import router as stats_router
 from app.api.telemetry import router as telemetry_router
 from app.api.tracks import register_track_error_handlers
 from app.api.tracks import router as tracks_router
@@ -378,6 +379,9 @@ def create_app(
     application.include_router(playback_router, prefix="/api")
     application.include_router(playlists_router, prefix="/api")
     application.include_router(providers_router, prefix="/api")
+    # The stats router carries its own /api/stats prefix (frozen contract), so no
+    # prefix argument here — a second one would double it.
+    application.include_router(stats_router)
     application.include_router(telemetry_router, prefix="/api")
     application.include_router(tracks_router, prefix="/api")
     # The sync router carries its own /api/sync prefix (frozen contract), so no

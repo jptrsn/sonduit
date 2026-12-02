@@ -46,6 +46,7 @@ surface it, do not silently pick a side.
 | 34 | The sync manifest is STATELESS: its `version` is the frozen sha1 over sorted `track_id\|path_token\|mtime\|size\|sha256` of all members, recomputed per request, with reasons read only from U1's rule — no server sync-state table, no widening beyond the five U4 terms, and **no dependence on a request parameter** (the version is identical under any `max_bytes`) | architecture |
 | 35 | The signed-URL leg has ONE implementation and ONE pair of caches (`app/ha/media_signing.py`), shared by IDENTITY (re-import, never copy) by the Subsonic redirect and `GET /api/sync/file/{track_id}`; every HA failure arm folds to one observable per surface and no surface composes a URL or a query | architecture |
 | 36 | `playback_history` has ONE writer module (`app/db/history.py`) and two deliberate failure disciplines — telemetry swallows and never moves a counter, Subsonic/Sync ride their writer's frame and do not; seed writes zero rows; `user_id` is stored as-is with honest NULL and never resolved from a header | data layer |
+| 37 | `/api/stats` registers no handler, writes nothing, and takes identity only from the header; D4's affinity math and its constants live only in `app/db/history.py` and `AFFINITY_W` keys name the weights | architecture |
 
 ## Data layer
 
@@ -651,3 +652,39 @@ pre-delivery counter at the instant the row is written. `app/db/history.py` is t
 writer (the `db/file_sync.py` precedent, unexported from `app/db/__init__.py`)
 and ships `record` plus `KINDS`/`SOURCES` only — the read helpers are U3's, and
 an early read helper is an untested surface U3 would inherit.
+
+**37. `/api/stats` is a READ-ONLY, self-only, MA-silent surface with one
+implementation of D4.** `app/api/stats.py` registers NO exception handler and
+performs no write; every route resolves identity solely through
+`resolve_user_id(request.headers.get(REMOTE_USER_HEADER))` — never a query
+parameter, never `request.state.sync_user_id`. The affinity expression lives
+ONLY in `app/db/history.py::_affinity_terms` beside its frozen constants
+(`AFFINITY_W`, `AFFINITY_WINDOW_DAYS`, `AFFINITY_RECENT_DECAY_DAYS`,
+`AFFINITY_ADDED_DECAY_DAYS`), and `AFFINITY_W` keys name the WEIGHTS
+(`"play"`/`"skip"`), not intent D4's term names, while the response's
+`components` keys are `"rating"`/`"play"`/`"recency"`/`"recency_added"`/
+`"skip_ratio"`. `tracks.rating` is never consulted (invariant 16's dead
+column). The window comparison is lexicographic TEXT against `now_utc()`
+(invariant 16), and `log1p`/`exp` are computed in Python, not SQL.
+WHY: each clause closes a failure mode that the obvious test cannot see.
+(a) An app-level `ValueError`/`ValidationError` handler added "for convenience"
+would rewrite error semantics for EVERY route in the app — the invariant-23
+lesson — so the absence of handlers is pinned positively by
+`test_stats_api.py::test_unhandled_fault_in_a_route_still_500s` (a fault inside
+each route still answers 500). (b) Reading identity from a query parameter
+survives every isolation test (both users' data is present in the fixture; only
+a parameter-injection probe fails), and it would let any link credit another
+person's listens — the shape invariant 33 already forbids on `/api/sync`.
+(c) Restating the affinity math in a second place (U4's surprise sampler MUST
+import it) silently forks the human-approved formula; `history.AFFINITY_W` is
+the single retuning point and a test asserts the literal dict. (d) Renaming the
+weight keys to the term names reads as a clarification and breaks the frozen
+`components` keys the SPA renders, so dict equality — not key presence — is
+pinned. (e) SQLite's math functions are a compile-time option
+(`SQLITE_ENABLE_MATH_FUNCTIONS`): the dev host's driver has them, the
+`python:3.12-slim` app image's driver is unverified, and a stats surface that
+500s only in production is the worst place to discover that — so the window
+comparison stays lexicographic TEXT (invariant 16's whole purpose) and the
+transcendentals stay in Python, beside the constants they use. (f) A `days` window whose near edge used `>` instead of `>=`
+is invisible except at the exactly-at-edge row, which is why that row exists in
+the fixture and why the inclusive rule is stated in the helper's docstring.
