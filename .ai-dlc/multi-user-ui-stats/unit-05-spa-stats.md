@@ -20,9 +20,12 @@ trio as untouched-code regressions).
   `stats-window-selector` (7/30/90/365 → the `days` param),
   `stats-top-artists|albums|tracks` (rows: name + count +
   `LinearProgress` width normalized to the list max — the longest bar is
-  exactly 100%), `stats-history` (rows: Artwork + title/artist +
-  relative-time formatter — a local `formatRelative(iso)` util, no new
-  dependency).
+  exactly 100%), `stats-history` (rows: title/artist + relative-time
+  formatter — a local `formatRelative(iso)` util, no new dependency;
+  NO Artwork cell — human decision 2026-12-02 on issue #49: the shipped
+  D3 history projection (`HistoryItemOut`, U3) carries no `artwork_url`
+  and the cell is dropped rather than amended in; `StatsView` does not
+  import `Artwork` and no backend file changes).
 - `frontend/src/lib/api.ts` (extend): `getStatsSummary(days)`,
   `getStatsHistory(limit)` — additive `apiFetch` calls (the invariant-25
   pin stays green: still no identity headers; the request-shape test
@@ -48,10 +51,27 @@ formatter util + unit test.
    convention): renders the three lists + history against fixture JSON;
    bar normalization (max = 100%); window selector issues the refetch
    with the chosen `days`; empty-state copy on an empty window.
-3. `stats.spec.ts` (e2e on the harness): seed a user's history through
-   the backend (stable identities per invariant 28's seed rule), open
-   `#/stats` via the drawer, assert top-list content + history ordering +
-   window switch.
+3. `stats.spec.ts` (e2e on the harness): the harness is seeded through
+   the frozen paths only — `frontend/scripts/start-e2e.mjs` gains
+   `SUBSONIC_USERNAME` / `SUBSONIC_PASSWORD` / `SUBSONIC_API_KEYS` so the
+   production bootstrapper (`app/main.py::_bootstrap_subsonic_credentials`)
+   writes the sync credential row for `default` (no backend code change);
+   the spec seeds stable tracks through the frozen one-POST static
+   journey, then seeds the user's history through the backend with
+   `POST /api/sync/scrobbles` (Basic auth) carrying stable `event_id`s —
+   the `(user_id, event_id)` PK dedup IS invariant 28's stable-identity
+   idempotency, so a reuse-server re-seed is a zero-write `duplicated`
+   (assert `applied + duplicated == N`, never `applied == N` alone; no
+   per-run user_id — the shared DB must never grow). The page runs
+   headerless → `resolve_user_id(None)` = `default` sees the rows;
+   cross-user isolation is observed with one context sending
+   `X-Remote-User-Id: e2e-foreign-user` → the empty state while the
+   headerless context shows content. Open `#/stats` via the drawer;
+   assert top-list content + history ordering + window switch — the
+   switch pins the refetch request shape (the chosen `days` param) and
+   the render; `occurred_at` is server-stamped `now_utc()` (invariant 16)
+   so every seeded row sits inside every window and per-window count
+   deltas stay pinned by `test_stats_api.py` (U3).
 4. Relative-time formatter unit test (minute/hour/day arms; UTC-ISO in,
    locale-independent output pinned).
 

@@ -275,8 +275,10 @@ cat's play must not ghost tracks from a person's surprises — pin).
 view `#/stats`, route + `StatsView`): window selector (7/30/90/365 — the
 summary `days` param), three top-lists (MUI `List` + `LinearProgress`,
 normalized widths; `data-testid`s per existing e2e conventions), recent
-history list (Artwork + title/artist + `occurred_at` relative — small
-local formatter, no new dep). Library toolbar "Surprise me" button
+history list (title/artist + `occurred_at` relative — small local
+formatter, no new dep; the Artwork cell was dropped by human decision
+2026-12-02 on issue #49 — the D3 history projection ships no
+`artwork_url` and no backend change was ratified for it). Library toolbar "Surprise me" button
 fetches `/api/library/surprise?limit=10` (random seed unless Shift-click
 = `seed=42` for e2e determinism — documented in the e2e spec, not in UI
 copy) and renders the result rows through the existing VirtualTable +
