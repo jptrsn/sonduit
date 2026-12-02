@@ -339,28 +339,26 @@ async def test_record_opens_no_transaction_of_its_own(db):
         await reader.close()
 
 
-async def test_history_ships_the_write_surface_only(db):
-    """Frozen contract: this unit ships ``record`` and nothing else — the U3
-    read helpers (recent / window counts / top-* / affinity / recently
-    played) must not arrive early: a premature read is an untested surface
-    U3 would inherit."""
-    assert sorted(history.__all__) == ["KINDS", "SOURCES", "record"]
-    public = {name for name in vars(history_module) if not name.startswith("_")}
-    assert public <= {"KINDS", "SOURCES", "record", "Database", "now_utc", "annotations"}
-    for premature in (
-        "recent",
+def test_history_exports_the_write_and_read_surface():
+    """U1's anti-premature-read guard, retired by U3 as designed (it asserted
+    the ABSENCE of exactly the reads U3 ships, so keeping it would make U3
+    unbuildable) and replaced by its positive half: the module now exports the
+    WRITE surface — invariant 36's one-writer-module fact, which the three
+    callers import — alongside the READ surface U3 added. The literal full list
+    is pinned once, in ``test_stats_api.py``; asserting containment here keeps
+    this file's claim about the writer's surface without a second list to bump.
+    """
+    exported = set(history.__all__)
+    assert {"KINDS", "SOURCES", "record"} <= exported, "the write surface must stay exported"
+    assert {
         "window_counts",
         "top_artists",
         "top_albums",
         "top_tracks",
+        "recent",
         "affinity_rows",
-        "recently_played_set",
-        "query",
-        "read",
-        "select",
-    ):
-        assert not hasattr(history_module, premature), premature
-    assert await db.query("SELECT * FROM playback_history") == []
+    } <= exported, "U3's read helpers are part of the module's surface"
+    assert len(exported) == len(history.__all__), "__all__ must not list a name twice"
 
 
 # --------------------------------------------------------------------------
