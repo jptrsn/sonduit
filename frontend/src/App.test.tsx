@@ -121,6 +121,8 @@ describe('app shell (D3 / FR-1.1, criterion 2)', () => {
     renderApp()
     const nav = await screen.findByRole('navigation', { name: 'Sonduit sections' })
     expect(within(nav).getByRole('link', { name: 'Library' })).toBeInTheDocument()
+    // Intent 9 U5/D6: "Listening stats" joins the Library family (FR-1.1).
+    expect(within(nav).getByRole('link', { name: 'Listening stats' })).toBeInTheDocument()
     // Unit-05 step 3: no dead /playlists/smart|static links remain.
     expect(within(nav).queryByRole('link', { name: 'Smart Playlists' })).toBeNull()
     expect(within(nav).queryByRole('link', { name: 'Static Playlists' })).toBeNull()
