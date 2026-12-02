@@ -142,19 +142,26 @@ def _check_bounds(
         raise ValueError("offset must be >= 0")
 
 
-async def window_counts(db: Database, user_id: str, days: int) -> dict[str, int]:
+async def window_counts(
+    db: Database, user_id: str, days: int, *, now: str | None = None
+) -> dict[str, int]:
     """The resolved user's ``{"plays", "skips"}`` inside the last ``days``.
 
     One pass over ``idx_playback_history_user_time``. ``user_id = ?`` matches
     NO row whose ``user_id`` is NULL (invariant 36's honest NULL: ``NULL = ?``
     is never true), so an originless automation event counts for nobody.
+
+    ``now`` is the window's reference instant; each read helper takes it as a
+    keyword-only argument so one request can share a single ``now_utc()``
+    reading across all four of its windows (``summary_route`` does). Left as
+    ``None`` each helper stamps its own, which is fine for a lone call.
     """
     _check_bounds(days=days)
     rows = await db.query(
         "SELECT COALESCE(SUM(kind = 'play'), 0) AS plays,"
         " COALESCE(SUM(kind = 'skip'), 0) AS skips"
         " FROM playback_history WHERE user_id = :user_id AND occurred_at >= :cutoff",
-        {"user_id": user_id, "cutoff": _cutoff(now_utc(), days)},
+        {"user_id": user_id, "cutoff": _cutoff(now or now_utc(), days)},
     )
     row = rows[0]
     return {"plays": int(row["plays"]), "skips": int(row["skips"])}
@@ -202,15 +209,20 @@ _RECENT = (
 )
 
 
-async def top_artists(db: Database, user_id: str, days: int, limit: int) -> list[dict]:
+async def top_artists(
+    db: Database, user_id: str, days: int, limit: int, *, now: str | None = None
+) -> list[dict]:
     """``[{"name", "plays"}]`` — the user's most-played artists in the window."""
     _check_bounds(days=days, limit=limit)
     return await db.query(
-        _TOP_ARTISTS, {"user_id": user_id, "cutoff": _cutoff(now_utc(), days), "limit": limit}
+        _TOP_ARTISTS,
+        {"user_id": user_id, "cutoff": _cutoff(now or now_utc(), days), "limit": limit},
     )
 
 
-async def top_albums(db: Database, user_id: str, days: int, limit: int) -> list[dict]:
+async def top_albums(
+    db: Database, user_id: str, days: int, limit: int, *, now: str | None = None
+) -> list[dict]:
     """``[{"album", "artist", "plays"}]`` — grouped by ``(album, artist)``.
 
     The artist travels with the album because albums are not a unique key across
@@ -219,15 +231,25 @@ async def top_albums(db: Database, user_id: str, days: int, limit: int) -> list[
     """
     _check_bounds(days=days, limit=limit)
     return await db.query(
-        _TOP_ALBUMS, {"user_id": user_id, "cutoff": _cutoff(now_utc(), days), "limit": limit}
+        _TOP_ALBUMS,
+        {"user_id": user_id, "cutoff": _cutoff(now or now_utc(), days), "limit": limit},
     )
 
 
-async def top_tracks(db: Database, user_id: str, days: int, limit: int) -> list[dict]:
-    """``[{"track_id", "title", "artist", "album", "plays"}]``."""
+async def top_tracks(
+    db: Database, user_id: str, days: int, limit: int, *, now: str | None = None
+) -> list[dict]:
+    """``[{"track_id", "title", "artist", "album", "plays"}]``.
+
+    Grouped on ``h.track_id``, never on a projected name: ``title`` comes from
+    ``media_title`` and is not unique across provider items, so two distinct
+    tracks can share one (invariant 4). ``test_stats_api.py`` pins the clause and
+    seeds a same-title pair so a ``GROUP BY t.title`` slip is caught.
+    """
     _check_bounds(days=days, limit=limit)
     return await db.query(
-        _TOP_TRACKS, {"user_id": user_id, "cutoff": _cutoff(now_utc(), days), "limit": limit}
+        _TOP_TRACKS,
+        {"user_id": user_id, "cutoff": _cutoff(now or now_utc(), days), "limit": limit},
     )
 
 

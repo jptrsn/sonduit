@@ -61,11 +61,16 @@ def stamp(*, days: int = 0, seconds: int = 0) -> str:
 
 # --------------------------------------------------------------- the corpus
 
-# (item, title, artist, album, date_added age in days). Track 6 is the
-# NULL-artist/album arm; 7/8 are the affinity tie pair (identical in every
-# dimension, so their order IS the track_id tie-break); 11 is bob's alone.
-# Insertion order fixes the ids at 1..11, which the expected top-list orders
-# below rely on.
+# (item, title, artist, album, date_added age in days). The arms: 6 is the
+# NULL-artist-AND-album one; 7/8 are the affinity tie pair (identical in every
+# dimension, so their order IS the track_id tie-break); 11 is bob's alone;
+# 12/13 share an album NAME across artists (top_albums' pair-grouping arm);
+# 14/15 share a TITLE across artists (top_tracks' per-track-grouping arm) and
+# 14 ties track 1 at 5 plays; 16 has an album but no artist (the shape
+# app/telemetry/resolve.py produces when media_artist is blank).
+# Insertion order fixes the ids at 1..16 — get_or_insert_track is called in
+# list order against an empty file — and the expected top-list orders below are
+# written against those ids, so a reordering here must be re-derived there.
 _TRACKS = [
     ("t1", "Alpha One", "Ann", "Alpha", 5),
     ("t2", "Alpha Two", "Ann", "Alpha", 5),
@@ -83,6 +88,23 @@ _TRACKS = [
     # two albums called "Same" are two rows, and each keeps its own artist.
     ("t12", "Same A", "Ed", "Same", 5),
     ("t13", "Same B", "Fi", "Same", 5),
+    # t14/t15 share a TITLE across two artists with different play counts: the
+    # arm that proves top_tracks groups on the TRACK, not on the title. Titles
+    # are not unique across provider items (invariant 4 — one row per
+    # (provider, provider_item_id), and ``title`` comes from ``media_title``),
+    # so live/edit/version variants and one track on two compilations all
+    # collide. A ``GROUP BY t.title`` slip merges the pair into one row of 8
+    # plays where the truth is two rows of 5 and 3.
+    ("t14", "Same Title", "Ga", "One", 5),
+    ("t15", "Same Title", "Ho", "Two", 3),
+    # t16 is the album-WITHOUT-artist arm: ``app/telemetry/resolve.py`` sets
+    # ``artist`` and ``album`` independently, each only when its own attribute
+    # is a non-blank string, so a player state carrying media_album_name
+    # without media_artist indexes exactly this shape. t6 is the pair-NULL arm,
+    # which _TOP_ALBUMS filters out — so without t16 nothing ever puts
+    # {"album": str, "artist": None} through TopAlbumOut, and tightening that
+    # field to a required ``str`` would ship a live 500 unseen.
+    ("t16", "Orphan Track", None, "Orphan Album", 5),
 ]
 
 # (item, user_id|None, kind, source, age_days, age_seconds). The edge arms: t5
@@ -113,6 +135,20 @@ _EVENTS = [
     ("t10", USER_A, "play", "telemetry", 8, 0),
     ("t12", USER_A, "play", "telemetry", 12, 0),
     ("t13", USER_A, "play", "telemetry", 12, 0),
+    # t14 ties t1 at 5 plays (so the ``track_id ASC`` second tie-break decides
+    # which of two equal-count tracks is first, at the TOP of the list) and
+    # shares its title with t15 — see the _TRACKS comment. days=6 collides with
+    # no existing stamp, so it cannot disturb the same-microsecond pair at
+    # days=1 that pins ``recent``'s rowid tie-break.
+    ("t14", USER_A, "play", "telemetry", 6, 0),
+    ("t14", USER_A, "play", "telemetry", 6, 1),
+    ("t14", USER_A, "play", "telemetry", 6, 2),
+    ("t14", USER_A, "play", "sync", 6, 3),
+    ("t14", USER_A, "play", "subsonic", 6, 4),
+    ("t15", USER_A, "play", "telemetry", 6, 0),
+    ("t15", USER_A, "play", "telemetry", 6, 1),
+    ("t15", USER_A, "play", "telemetry", 6, 2),
+    ("t16", USER_A, "play", "telemetry", 6, 0),
     ("t4", USER_B, "play", "telemetry", 2, 0),
     ("t11", USER_B, "play", "telemetry", 1, 0),
     ("t11", USER_B, "play", "telemetry", 2, 0),
@@ -168,8 +204,12 @@ async def seeded(ma_app, monkeypatch):
     ids: dict[str, int] = {}
     for index, (item, title, artist, album, age_days) in enumerate(_TRACKS, start=1):
         fields = {"title": title}
+        # artist and album are set INDEPENDENTLY, the way app/telemetry/resolve.py
+        # builds them from media_artist / media_album_name — so t16 can be the
+        # album-without-artist row the real pipeline produces.
         if artist is not None:
             fields["artist"] = artist
+        if album is not None:
             fields["album"] = album
         row, created = await get_or_insert_track(db, "local", item, fields)
         assert created is True and row["id"] == index, "the expected orders below fix the ids"
@@ -293,6 +333,63 @@ async def test_read_helpers_refuse_out_of_range_bounds(db):
     assert await db.query("SELECT * FROM playback_history") == []
 
 
+# The ORDER BY / GROUP BY clauses the corpus CANNOT pin, and why pinning them as
+# text is the only available test. SQLite's ``GROUP BY`` builds a B-tree keyed on
+# the grouping expressions, so it already emits groups in key order; adding
+# ``ORDER BY <count>, <same keys>`` therefore changes the result of nothing that
+# any fixture can produce. Verified directly: with the four equal-count pairs
+# below, the ``_TOP_ALBUMS`` query returns the identical rows with and without
+# ``ORDER BY COUNT(*) DESC, t.album ASC, t.artist ASC`` (both plans read ``USE
+# TEMP B-TREE FOR GROUP BY`` / ``... FOR ORDER BY``). The same holds for
+# ``_RECENT``'s rowid key, which the ``idx_playback_history_user_time`` backward
+# scan already yields in rowid-DESC order — deleting the clause passes, while
+# FLIPPING it to ASC fails, so the direction is pinned only while the key is
+# present. ``tests/test_rules_compile.py:354`` pins ``compile_items``' ORDER BY
+# for the same reason: the invariant is that the clause is WRITTEN, because a
+# future plan change (another index, a restructured join) removes the accident
+# and the tie silently becomes the plan's.
+_ORDERING_CLAUSES = [
+    ("_TOP_ARTISTS", " GROUP BY t.artist", " ORDER BY COUNT(*) DESC, t.artist ASC"),
+    (
+        "_TOP_ALBUMS",
+        " GROUP BY t.album, t.artist",
+        " ORDER BY COUNT(*) DESC, t.album ASC, t.artist ASC",
+    ),
+    ("_TOP_TRACKS", " GROUP BY h.track_id", " ORDER BY COUNT(*) DESC, h.track_id ASC"),
+    ("_RECENT", None, " ORDER BY h.occurred_at DESC, h.id DESC"),
+]
+
+
+@pytest.mark.parametrize("symbol, group_clause, order_clause", _ORDERING_CLAUSES)
+def test_the_documented_ordering_clause_is_written_into_the_sql(symbol, group_clause, order_clause):
+    """The tie-break the comments promise is in the SQL, clause for clause.
+
+    The whole clause is matched, not a key inside it, so a bare
+    ``ORDER BY t.artist ASC`` (the count dropped) fails as loudly as a deleted
+    tie-break. ``_TOP_TRACKS``' ``GROUP BY`` is the half that IS behaviourally
+    pinned — the t14/t15 same-title pair below kills a ``GROUP BY t.title`` slip
+    for real — and is asserted here too so the pairing is not lost.
+    """
+    sql = getattr(history_module, symbol)
+    assert order_clause in sql, f"{symbol} lost its tie-break: {sql!r}"
+    if group_clause is not None:
+        assert group_clause in sql, f"{symbol} lost its grouping key: {sql!r}"
+    assert sql.count("ORDER BY") == 1, f"{symbol} has more than one ORDER BY: {sql!r}"
+
+
+def test_affinity_aggregation_is_one_sql_pass_ordered_by_id():
+    """The single statement that feeds the Python term loop, and the ``t.id``
+    order that makes the aggregation deterministic before the sort. The
+    score/tie-break ordering itself is pinned behaviourally, not here:
+    ``test_affinity_order_is_total_and_pages_are_slices`` uses the t7/t8
+    equal-score pair and the offset-slice equalities to do that."""
+    sql = history_module._AFFINITY_AGGREGATES
+    assert sql.count("SELECT") == 4, "the two windowed aggregates + the max + the pass"
+    assert "LEFT JOIN user_plays" in sql and "LEFT JOIN user_ratings" in sql
+    assert "ORDER BY t.id ASC" in sql
+    assert "tracks.rating" not in sql, "the dead column must not be selectable here"
+
+
 # ===========================================================================
 # Build step 2: summary + the three top-lists
 # ===========================================================================
@@ -300,13 +397,19 @@ async def test_read_helpers_refuse_out_of_range_bounds(db):
 
 async def test_summary_counts_and_top_lists(seeded):
     """D3's summary object at the defaults, every number derived by hand from the
-    corpus: alice has 13 plays and 4 skips in the 30-day window (t6's boundary
-    pair contributes its exactly-at-edge row only), and the ties (Bo/Zi at 2,
-    Cy/Yy/Ed/Fi at 1) are what give the ``name ASC`` tie-break teeth. The NULL-artist
-    track 6 is absent from both name lists yet still ranks in ``top_tracks``,
-    which keeps D3's nullable ``artist?``/``album?`` honest. ``track_id ASC`` is
-    the second tie-break in ``top_tracks`` (ids 2, 6, 7, 8, 9, 10 all at 1 play).
-    """
+    corpus: alice has 24 plays and 4 skips in the 30-day window (t6's boundary
+    pair contributes its exactly-at-edge row only), and the ties are what give the
+    ``name ASC`` tie-break teeth — Bo/Zi at 2 and Cy/Ed/Fi/Yy at 1 in
+    ``top_artists``, the two "Same" albums and t1/t14 at 5 in the lists below.
+    The NULL-artist tracks 6 and 16 are absent from the name lists; t6 (NULL
+    artist AND album) still ranks in ``top_tracks``, and t16 is the
+    album-without-artist arm that keeps ``TopAlbumOut.artist``'s ``| None``
+    honest. ``track_id ASC`` is the second tie-break in ``top_tracks``, and t14
+    (track 14, 5 plays) ties t1 (track 1, 5 plays) precisely so it is exercised
+    at the TOP of the list, where an ordering slip changes the first item a
+    panel renders. The ``limit=10`` default truncates ``top_tracks`` (13 played
+    tracks, so t12/t13/t16 are the severed tail) and exactly fits
+    ``top_albums`` (10 grouped rows — Theta/Yy is the last one in)."""
     client, _, ids = seeded
     body = _get(client, SUMMARY, USER_A).json()
     assert set(body) == {
@@ -318,10 +421,12 @@ async def test_summary_counts_and_top_lists(seeded):
         "top_tracks",
     }
     assert body["window_days"] == 30
-    assert body["plays"] == 15
+    assert body["plays"] == 24
     assert body["skips"] == 4
     assert body["top_artists"] == [
         {"name": "Ann", "plays": 6},
+        {"name": "Ga", "plays": 5},
+        {"name": "Ho", "plays": 3},
         {"name": "Bo", "plays": 2},
         {"name": "Zi", "plays": 2},
         {"name": "Cy", "plays": 1},
@@ -331,9 +436,12 @@ async def test_summary_counts_and_top_lists(seeded):
     ]
     assert body["top_albums"] == [
         {"album": "Alpha", "artist": "Ann", "plays": 6},
+        {"album": "One", "artist": "Ga", "plays": 5},
+        {"album": "Two", "artist": "Ho", "plays": 3},
         {"album": "Beta", "artist": "Bo", "plays": 2},
         {"album": "Eta", "artist": "Zi", "plays": 2},
         {"album": "Gamma", "artist": "Cy", "plays": 1},
+        {"album": "Orphan Album", "artist": None, "plays": 1},
         {"album": "Same", "artist": "Ed", "plays": 1},
         {"album": "Same", "artist": "Fi", "plays": 1},
         {"album": "Theta", "artist": "Yy", "plays": 1},
@@ -350,6 +458,8 @@ async def test_summary_counts_and_top_lists(seeded):
 
     assert body["top_tracks"] == [
         _tt("t1", "Alpha One", "Ann", "Alpha", 5),
+        _tt("t14", "Same Title", "Ga", "One", 5),
+        _tt("t15", "Same Title", "Ho", "Two", 3),
         _tt("t3", "Beta One", "Bo", "Beta", 2),
         _tt("t2", "Alpha Two", "Ann", "Alpha", 1),
         _tt("t6", "Edge Case", None, None, 1),
@@ -357,8 +467,6 @@ async def test_summary_counts_and_top_lists(seeded):
         _tt("t8", "Tie Two", "Zi", "Eta", 1),
         _tt("t9", "Cy Solo", "Cy", "Gamma", 1),
         _tt("t10", "Yy Solo", "Yy", "Theta", 1),
-        _tt("t12", "Same A", "Ed", "Same", 1),
-        _tt("t13", "Same B", "Fi", "Same", 1),
     ]
 
 
@@ -374,10 +482,10 @@ async def test_summary_days_window_edge_is_inclusive(seeded):
     assert [t for t in body["top_tracks"] if t["track_id"] == ids["t6"]] == [
         {"track_id": ids["t6"], "title": "Edge Case", "artist": None, "album": None, "plays": 1}
     ]
-    assert body["plays"] == 15
+    assert body["plays"] == 24
     narrow = _get(client, SUMMARY, USER_A, days=29).json()
     assert [t for t in narrow["top_tracks"] if t["track_id"] == ids["t6"]] == []
-    assert narrow["plays"] == 14
+    assert narrow["plays"] == 23
 
 
 async def test_summary_wider_window_reaches_the_old_rows(seeded):
@@ -388,9 +496,81 @@ async def test_summary_wider_window_reaches_the_old_rows(seeded):
     client, _, ids = seeded
     body = _get(client, SUMMARY, USER_A, days=365).json()
     assert body["window_days"] == 365
-    assert body["plays"] == 18
+    assert body["plays"] == 27
     assert {"name": "Di", "plays": 2} in body["top_artists"]
     assert next(t for t in body["top_tracks"] if t["track_id"] == ids["t5"])["plays"] == 2
+
+
+async def test_top_tracks_groups_on_the_track_not_the_title(seeded):
+    """``top_tracks`` is per TRACK (D3 keys its rows ``track_id``), and a title is
+    not a track identity: ``tracks`` is unique on ``(provider, provider_item_id)``
+    and ``title`` comes from ``media_title``, so distinct provider items collide on
+    it routinely — live/edit/version variants, or one track on two compilations
+    (invariant 4).
+
+    t14 and t15 are both titled "Same Title", have different artists, and carry 5
+    and 3 plays. ``GROUP BY t.title`` — the slip this pins — emits ONE row and
+    makes the survivor's count absorb the other's plays, so a track vanishes from
+    the user's Top Tracks and its plays are misattributed: a wrong 200, not a
+    crash. Both rows appearing with their own counts is the assertion, and the
+    ``t.title``/``t.artist`` grouping would fail it identically.
+    """
+    client, _, ids = seeded
+    played = _get(client, SUMMARY, USER_A, limit=50).json()["top_tracks"]
+    rows = [t for t in played if t["title"] == "Same Title"]
+    assert len(rows) == 2, f"distinct tracks sharing a title merged: {rows}"
+    assert {r["track_id"] for r in rows} == {ids["t14"], ids["t15"]}
+    assert {r["plays"] for r in rows} == {5, 3}, "a merge absorbed the other track's plays"
+    by_id = {r["track_id"]: r for r in rows}
+    assert by_id[ids["t14"]]["artist"] == "Ga" and by_id[ids["t15"]]["artist"] == "Ho"
+
+
+async def test_top_albums_tie_is_ordered_by_album_then_artist(seeded):
+    """The completion criterion "tie-breaks observed", for the one list whose
+    tie-break SQLite will not expose. Five groups tie at 1 play — Gamma/Cy,
+    Orphan Album/NULL, the two "Same" albums under Ed and Fi, and Theta/Yy — and
+    two tie at 2 (Beta/Bo, Eta/Zi from t7+t8); the ``t.album ASC, t.artist ASC``
+    suffix is what decides all of them, and the two "Same" rows are the arm that
+    needs the artist key specifically.
+
+    Behaviour alone cannot pin the suffix — ``GROUP BY`` already emits groups in
+    key order, so the rows are identical with or without it (verified against the
+    query directly). This test therefore asserts the ORDERED list, which catches a
+    lost ``COUNT(*)`` or a swapped key, and
+    ``test_the_documented_ordering_clause_is_written_into_the_sql`` pins the clause
+    itself, per ``tests/test_rules_compile.py:354``'s precedent.
+    """
+    client, _, _ = seeded
+    albums = _get(client, SUMMARY, USER_A, limit=50).json()["top_albums"]
+    assert [a["album"] for a in albums if a["plays"] == 1] == [
+        "Gamma",
+        "Orphan Album",
+        "Same",
+        "Same",
+        "Theta",
+    ], "the equal-count tail is not ordered by album, then artist"
+    assert [a["artist"] for a in albums if a["plays"] == 1] == ["Cy", None, "Ed", "Fi", "Yy"]
+    # A tie is not a coin flip between requests: the same order twice.
+    assert _get(client, SUMMARY, USER_A, limit=50).json()["top_albums"] == albums
+
+
+async def test_top_albums_answers_for_an_album_without_an_artist(seeded):
+    """``TopAlbumOut.artist``'s ``| None`` is load-bearing, not decorative.
+    ``app/telemetry/resolve.py`` sets ``artist`` and ``album`` INDEPENDENTLY, each
+    only when its own attribute is a non-blank string, so a player state carrying
+    ``media_album_name`` without ``media_artist`` indexes an album with no artist —
+    and ``_TOP_ALBUMS``' guard is ``t.album IS NOT NULL``, which does not filter
+    that row out.
+
+    t6 (NULL artist AND album) is filtered away, so it cannot cover this: without
+    t16 the nullable field is never exercised and tightening it to a required
+    ``str`` ships a live 500 on a row the app can produce. The mutant is confirmed:
+    making the field required turns this response into a 500."""
+    client, _, _ = seeded
+    albums = _get(client, SUMMARY, USER_A, limit=50).json()["top_albums"]
+    orphan = [a for a in albums if a["album"] == "Orphan Album"]
+    assert orphan == [{"album": "Orphan Album", "artist": None, "plays": 1}]
+    assert all(a["album"] is not None for a in albums), "NULL album leaked past the guard"
 
 
 async def test_summary_limit_truncates_the_lists_not_the_counts(seeded):
@@ -399,10 +579,12 @@ async def test_summary_limit_truncates_the_lists_not_the_counts(seeded):
     plays alone)."""
     client, _, ids = seeded
     body = _get(client, SUMMARY, USER_A, limit=2).json()
-    assert [a["name"] for a in body["top_artists"]] == ["Ann", "Bo"]
-    assert [a["album"] for a in body["top_albums"]] == ["Alpha", "Beta"]
-    assert [t["track_id"] for t in body["top_tracks"]] == [ids["t1"], ids["t3"]]
-    assert body["plays"] == 15 and body["skips"] == 4
+    assert [a["name"] for a in body["top_artists"]] == ["Ann", "Ga"]
+    assert [a["album"] for a in body["top_albums"]] == ["Alpha", "One"]
+    assert [t["track_id"] for t in body["top_tracks"]] == [ids["t1"], ids["t14"]], (
+        "t14 ties t1 at 5 plays"
+    )
+    assert body["plays"] == 24 and body["skips"] == 4
 
 
 async def test_summary_counts_rows_the_writer_stamped(seeded, monkeypatch):
@@ -435,7 +617,7 @@ async def test_history_is_a_bare_array_most_recent_first(seeded):
     client, _, ids = seeded
     body = _get(client, HISTORY, USER_A, limit=200).json()
     assert isinstance(body, list)
-    assert len(body) == 22, "alice's 22 rows — none of bob's 5 or NULL's 4"
+    assert len(body) == 31, "alice's 31 rows — none of bob's 5 or NULL's 4"
     keys = {"track_id", "title", "artist", "album", "kind", "source", "occurred_at"}
     assert all(set(item) == keys for item in body)
     stamps = [item["occurred_at"] for item in body]
@@ -702,7 +884,7 @@ async def test_users_cannot_see_each_other_on_any_endpoint(seeded):
     client, _, ids = seeded
     alice = _get(client, SUMMARY, USER_A).json()
     bob = _get(client, SUMMARY, USER_B).json()
-    assert (alice["plays"], alice["skips"]) == (15, 4)
+    assert (alice["plays"], alice["skips"]) == (24, 4)
     assert (bob["plays"], bob["skips"]) == (5, 0)
     assert [a["name"] for a in bob["top_artists"]] == ["Bo", "Cy"]
     assert all(a["name"] != "Yy" for a in bob["top_artists"]), "alice's artist leaked to bob"
@@ -933,3 +1115,58 @@ async def test_summary_reports_the_clamped_window_it_used(seeded):
     client, _, _ = seeded
     assert _get(client, SUMMARY, USER_A, days=366).json()["window_days"] == 365
     assert _get(client, SUMMARY, USER_A, days=0).json()["window_days"] == 1
+
+
+async def test_summary_reads_the_whole_window_at_one_instant(seeded, monkeypatch):
+    """The four summary reads share ONE clock reading, and the property that
+    buys is asserted rather than the mechanism counted.
+
+    The clock is replaced with one that ADVANCES a second per call, so four
+    independent readings mean four cutoffs one second apart. t6's boundary pair
+    sits exactly on the 30-day edge, so a request that took four readings would
+    count t6's exactly-at-edge play in ``plays`` (reading #1 still includes it)
+    while ``top_tracks`` (reading #4) has already scrolled past it — the counts
+    and the lists describing different windows, which is what the shared ``now``
+    exists to make impossible. ``limit=50`` covers every played track, so the
+    lists' plays must sum to the count exactly.
+    """
+    client, _, _ = seeded
+    readings: list[str] = []
+
+    def advancing() -> str:
+        stamp = (
+            datetime.strptime(NOW, _STAMP).replace(tzinfo=UTC) + timedelta(seconds=len(readings))
+        ).strftime(_STAMP)
+        readings.append(stamp)
+        return stamp
+
+    monkeypatch.setattr(history_module, "now_utc", advancing)
+    body = _get(client, SUMMARY, USER_A, days=30, limit=50).json()
+    assert len(readings) == 1, f"summary took {len(readings)} clock readings, expected 1"
+    assert sum(t["plays"] for t in body["top_tracks"]) == body["plays"], (
+        "the lists and the counts disagree — one boundary row is inside one window "
+        "and outside another"
+    )
+    assert body["plays"] == 24 and body["skips"] == 4
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_readings"),
+    [(SUMMARY, 1), (AFFINITY, 1), (HISTORY, 0)],
+)
+async def test_each_route_stamps_its_own_reads_once(seeded, monkeypatch, path, expected_readings):
+    """The mechanism, counted per route: one ``now_utc()`` per request that needs a
+    window at all (``/history`` has no window — ``recent`` filters nothing by time).
+    The pair with the consistency assertion above is deliberate: the count alone
+    cannot show the reads AGREE, and the agreement alone cannot show a helper is
+    not stamping its own clock behind the route's back."""
+    client, _, _ = seeded
+    readings: list[str] = []
+
+    def counting() -> str:
+        readings.append(NOW)
+        return NOW
+
+    monkeypatch.setattr(history_module, "now_utc", counting)
+    assert _get(client, path, USER_A).status_code == 200
+    assert len(readings) == expected_readings, (path, readings)

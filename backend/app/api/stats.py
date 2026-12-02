@@ -145,18 +145,27 @@ async def summary_route(
 ) -> StatsSummaryOut:
     """Counts plus the three top-lists over the user's ``play`` rows.
 
-    One resolved window for all four reads (``window_counts`` and the three
-    ``top_*`` helpers each take the same clamped ``days``), so the counts and
-    the lists can never describe different windows to within a request.
+    One resolved window AND one resolved instant for all four reads: the clamped
+    ``days`` is passed to each of ``window_counts`` and the three ``top_*``
+    helpers, and they all share this request's single ``now_utc()`` reading. Both
+    halves matter — with four independent clock readings a row stamped between
+    them could sit inside ``window_counts``' window and outside ``top_tracks``' at
+    the same time, so ``plays`` would disagree with the lists by one. Same
+    reasoning ``affinity_rows`` captures its ``now`` once.
     """
     window_days = _clamp(days, _DAYS_MIN, _DAYS_MAX)
     top_limit = _clamp(limit, _SUMMARY_LIMIT_MIN, _SUMMARY_LIMIT_MAX)
     database = _db(request)
     user = _user(request)
-    counts = await history.window_counts(database, user, window_days)
-    artists = await history.top_artists(database, user, window_days, top_limit)
-    albums = await history.top_albums(database, user, window_days, top_limit)
-    tracks = await history.top_tracks(database, user, window_days, top_limit)
+    # Resolved through the ``history`` module rather than imported by name, so the
+    # clock the helpers use is the one they use when called bare — and the one
+    # tests pin. A direct ``from app.db.database import now_utc`` here would give
+    # the route a clock the fixture cannot freeze.
+    now = history.now_utc()
+    counts = await history.window_counts(database, user, window_days, now=now)
+    artists = await history.top_artists(database, user, window_days, top_limit, now=now)
+    albums = await history.top_albums(database, user, window_days, top_limit, now=now)
+    tracks = await history.top_tracks(database, user, window_days, top_limit, now=now)
     return StatsSummaryOut(
         window_days=window_days,
         plays=counts["plays"],

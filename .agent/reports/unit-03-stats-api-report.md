@@ -180,7 +180,7 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA)
     unmodified; the file's diff is the one retired test and its replacement.
   - Read the frozen contract against the implementation line by line: helper
     signatures and parameter order (including the assertion that track ids are
-    1..13 so the expected orders are not coincidence), the four constant
+    1..16 so the expected orders are not coincidence), the four constant
     values and the weight-vs-term key naming, the three routes' parameter
     names/defaults/clamps, all three response shapes key-for-key (asserted with
     `set(item) ==` so an extra key fails too), identity via
@@ -216,14 +216,218 @@ DECISIONS
     `test_history.py`, and the literal full `__all__` list is pinned once, in
     the new file, so a future rename trips one test rather than two files.
 
-NOT DONE / FOLLOW-UPS
-  - Nothing in scope is outstanding. U4 (surprise) must IMPORT
-    `app/db/history.py`'s affinity math rather than restate it (invariant 37);
-    U6's `sort=affinity` likewise. Both were the reason the formula lives in the
-    data layer with its constants rather than in the route.
+NOT VERIFIED — implemented but not exercised, and why
+  - Container build / `docker compose up` and a live HA + MA install — manual
+    (human) work per the tests-only device policy (2026-10-12); the stats
+    surface is read-only over the local DB and touches no provider, so this is
+    not the point of the unit and does not BLOCK it.
+  - Whether the deployed image's SQLite driver has `SQLITE_ENABLE_MATH_FUNCTIONS`
+    — never probed, deliberately. Nothing here depends on it: the transcendentals
+    are Python's (see DECISIONS), so the probe would only confirm what the code
+    already guarantees. The one thing that WOULD read it — a SQL-side `log1p`/
+    `exp` — was rejected as the design, not deferred.
+  - Whether MA's real `media_player` attributes ever carry `media_album_name`
+    without `media_artist` (the t16 shape). Not observed from a real player; the
+    claim rests on `app/telemetry/resolve.py:63-68`, which sets the two fields
+    independently from two independent attributes, so the app cannot rule the row
+    out. The test pins what the app may STORE, not what MA may send.
+  - `affinity_rows` at library scale — measured once (GATES below) but never
+    exercised by a test, and no test asserts any latency budget. The whole-table
+    scan is D4's cold-start domain, so it is correct by design and unbounded by
+    design.
+  - Concurrency: two requests racing a `record()` write across a window edge.
+    The shared-`now` property (DECISIONS) is pinned by freezing the clock and
+    asserting the lists sum to the count, not by real wall-clock interleaving.
+
+DEVIATIONS — anything not done as the unit specified
+  - None to the frozen contract. Two judgement calls inside it, both pinned:
+    (1) "One SQL pass" (intent D4's wording) is read as one STATEMENT for the
+    aggregation, with `log1p`/`exp` in Python beside the constants they use. The
+    alternative reading — the whole formula in SQL — needs
+    `SQLITE_ENABLE_MATH_FUNCTIONS`, a compile-time option the app image does not
+    guarantee. Declared in the PR body; the reviewer read it and did not treat it
+    as a disagreement needing a fork.
+    (2) D4's parenthetical `score ∈ [−0.10, 1.0]` is NOT a range this code can
+    produce, because `skip_ratio = skips/(1+plays)` is unbounded. The FORMULA is
+    the normative half and the code follows it exactly; measured arms on this
+    head: never-played with 5 skips → `−0.4037`, 1 play with 20 skips → `−0.4646`.
+    Left as-is deliberately: clamping to D4's bracket would change the formula the
+    unit froze. Inert for U4, which weights with
+    `max(affinity_score, 0.05)`. Recorded here so the divergence from the
+    parenthetical is not rediscovered later as a bug.
+  - No exception handler is registered on this router at all. These routes have
+    no id to miss and no state that can be corrupt, so the only refusals are
+    FastAPI's own 422s; registering nothing is the strongest reading of invariant
+    23 and is pinned positively by the 500 canary.
+
+GATES
+  `cd backend && uv run pytest -q`:
+    1670 passed, 1 warning in 207.40s (0:03:27)
+    (baseline on `develop` before any change: 1607 passed; round 0 shipped +51,
+     round 1 adds +12 over that)
+  `uv run pytest -q tests/test_stats_api.py`:
+    63 passed, 1 warning in 8.81s
+  `uv run ruff check .`:
+    All checks passed!
+  `uv run ruff format --check .`:
+    130 files already formatted
+  `python3 scripts/check_contract_consistency.py --unit
+   .ai-dlc/multi-user-ui-stats/unit-03-stats-api.md`:
+    WARN A corroboration: `bridge_disabled` names a response/shape field but
+    occurs in exactly one file (.ai-dlc/ha-media-player-bridge/intent.md) while
+    sitting beside a corroborated sibling sharing its stem — check it against the
+    sibling fields declared in the same shape, or drop it
+    PASS: 1 contract-consistency finding(s) across 57 spec documents
+    (the one WARN is the pre-existing `bridge_disabled` note in intent 5, which
+    predates this unit and is not in this unit's scope; no new finding.)
+  Scale probe for the affinity cost claim (host-run script, not a test — deleted
+  after measuring): 100k tracks / 400k history rows ⇒
+    affinity_rows(limit=50) TOTAL 2.08s | SQL pass 0.52s | Python terms 1.26s
+      of which _age_days x100000 (two calls per row): 0.60s
+    So the SQL is the minority of the cost and the per-row Python term loop
+    dominates; roughly half of that is re-parsing the SAME `now` stamp once per
+    row. That is the first thing to cache if a library ever reaches six figures
+    (see BLOCKERS) — recorded as a number, not an optimization, because a
+    six-figure library does not exist yet and caching a score would break D4's
+    "fresh per request, no stored score".
+
+UNKNOWN — behaviour you could not explain
+  - Nothing outstanding. Two things were surprising and are now explained rather
+    than assumed: (a) deleting `_TOP_ALBUMS`' tie-break cannot fail any test
+    because SQLite's `GROUP BY` builds a B-tree keyed on the grouping expressions
+    and already emits groups in key order — confirmed by running the query with
+    and without the clause against an equal-count fixture and diffing the rows;
+    (b) deleting `_RECENT`'s `h.id DESC` likewise cannot fail, because the
+    backward scan of `idx_playback_history_user_time` yields rowid DESC anyway.
+    Both are now pinned as written clauses; see round 1.
+
+ASSUMPTIONS — ambiguities resolved by minimal interpretation
+  - `plays` counts `kind='play'` rows and `skips` counts `kind='skip'` rows, and
+    a skip is never a play. The contract names both counts; it does not say a
+    skip might also be counted as a play, and U2's writer emits them as separate
+    rows, so counting rows by `kind` is the reading that assumes nothing.
+  - The top-lists rank plays only (skips never rank). D3's word is "top", and the
+    alternative — net of skips — would make `plays` on a top-list row mean
+    something other than the count field of the same response. Pinned by the
+    3-skip/t2-plays arm.
+  - "Within `W = 90 days`" (D4) and D3's window are CLOSED at both edges, so a
+    row stamped exactly `days` before now is IN. Both sides of the edge are
+    asserted, not just the near one.
+  - `artist`/`album` nullability in the responses mirrors the columns (`| None`),
+    because the writer can store either NULL. The reviewer's round-1 probe
+    confirms this is load-bearing for `TopAlbumOut.artist`, not decorative.
+  - The three routes are self-only via `resolve_user_id` and take no identity
+    from a query parameter. The contract says self-only; forbidding the
+    query-parameter route is the minimal way to make that a fact rather than a
+    tendency (invariant 33 forbids it on the sync surface for the same reason).
+
+BLOCKERS — anything raised in .agent/blockers.md or escalated
+  - None open.
   - Performance note for a future large-library run: `affinity_rows` scores the
-    whole `tracks` table per request (by design — D4's cold-start domain), so
-    the cost is O(library), not O(history). At this app's scale (single HA
+    whole `tracks` table per request (by design — D4's cold-start domain), so the
+    cost is O(library), not O(history). Measured above: ~2.1s at 100k tracks on
+    this host, dominated by the Python term loop. At this app's scale (single HA
     host) that is the right trade for "fresh per request, no stored score, no
-    cache"; if a library ever reaches six figures it deserves a measured
-    discussion, not a cache added now.
+    cache"; at six figures it deserves a measured discussion, not a cache added
+    now. The `idx_playback_history_user_time` index serves the windowed
+    aggregates; the per-row term cost is not index-addressable.
+  - Forward obligation (invariant 37, newly appended in this PR and awaiting
+    human sign-off per the review contract): U4's sampler and U6's
+    `sort=affinity` must IMPORT `app/db/history.py`'s affinity math rather than
+    restate it. Both units are unbuilt, so the clause binds the future, not this
+    diff — which is exactly why it is recorded rather than left implied.
+
+## Review round 1
+
+Head reviewed: `5c963eb`. Verdict: CHANGES REQUESTED — 2 majors, 4 minors, plus
+four items stated for the record. Every finding was reproduced locally as a
+mutant before being acted on, including the reviewer's own probe recipes.
+
+- FINDING 1 (major, `top_tracks` per-track identity untested): fixed. Seed t14
+  ("Same Title", Ga, 5 plays) and t15 ("Same Title", Ho, 3 plays) — the title
+  analogue of the existing t12/t13 album-name pair — plus
+  `test_top_tracks_groups_on_the_track_not_the_title`, which asserts BOTH rows
+  with their own counts. `GROUP BY t.title` now fails 4 tests (was: 1658 green);
+  `GROUP BY t.artist` fails 3; `GROUP BY h.source, h.track_id` fails 3;
+  `GROUP BY t.album, h.track_id` fails 1.
+- FINDING 2 (major, `_TOP_ALBUMS` tie-break asserted nowhere): fixed, by the
+  clause-pin route the finding itself offered as the alternative — and with
+  evidence that the fixture route cannot work. I built the reviewer's suggested
+  arm (equal-count pairs `Aaa`/`Zz` and `Zzz`/`Aa`, one play each) and ran the
+  query with and without the clause: **the rows are identical**, because SQLite
+  emits `GROUP BY` groups in key order (both plans read `USE TEMP B-TREE FOR
+  GROUP BY` / `... FOR ORDER BY`). No fixture can distinguish them; a fixture
+  would be a test that cannot fail. Added
+  `test_the_documented_ordering_clause_is_written_into_the_sql`, parametrized over
+  all four top-list/`recent` clauses, on the
+  `tests/test_rules_compile.py:354` precedent, plus the ordered-list assertion on
+  the equal-count tail (which does catch a lost `COUNT(*)` or a swapped key).
+  Mutants now caught, with the number of failing tests: clause deleted (1),
+  `artist` key deleted (1), keys swapped (3), `artist` flipped DESC (3),
+  `GROUP BY` reduced to `t.album` (3) or to `t.artist` (1).
+  **Five mutants in this family are caught by the clause pin and by nothing
+  else** — deleting the whole `_TOP_ALBUMS` tie-break, deleting only its
+  `artist` key, reducing `_TOP_ALBUMS`' `GROUP BY` to `t.artist`, adding a
+  redundant `t.album` to `_TOP_TRACKS`' `GROUP BY`, and deleting `_RECENT`'s
+  `h.id DESC`. That is the evidence that the clause pin is not decorative: it is
+  the only test that can fail for those five, precisely because SQLite's own
+  ordering makes them invisible to any assertion over returned rows.
+- FINDING 3 (minor, `TopAlbumOut.artist` nullability unexercised): fixed. Seed
+  t16 (`artist=NULL, album='Orphan Album'`) — the shape
+  `app/telemetry/resolve.py:63-68` produces when `media_artist` is blank — and
+  assert `{"album": "Orphan Album", "artist": None, "plays": 1}`. Making the
+  field a required `str` now fails 19 tests (was: 51 green with a live 500).
+  The seeding loop now sets `artist` and `album` independently, mirroring the
+  production resolver, instead of only setting `album` when `artist` was present.
+- FINDING 4 (minor, docstring claims one resolved window; the four helpers each
+  called `now_utc()`): fixed as the finding suggested — keyword-only
+  `now: str | None = None` on `window_counts`/`top_artists`/`top_albums`/
+  `top_tracks` (direct-call path and the bounds test untouched), captured once in
+  `summary_route`. Resolved through `history.now_utc` rather than imported by
+  name, so the fixture's frozen clock stays authoritative — importing the
+  function directly would give the route a clock the suite cannot freeze. Two
+  tests, deliberately paired: one asserts the PROPERTY (clock replaced with one
+  that advances a second per call; with four independent readings t6's
+  exactly-at-edge play lands inside `window_counts`' window and outside
+  `top_tracks`', so the lists stop summing to `plays`), the other counts one
+  reading per route (`/history` takes none — `recent` has no window). Reverting
+  the fix fails 2 tests; giving `affinity_rows`' cutoff a second reading fails 1.
+- FINDING 5 (minor, stale hand-derived prose): fixed. "13 plays" → 24 (the
+  assertion always said 15; the prose predated t12/t13), "ids at 1..11" → 1..16
+  with the arms enumerated, the omitted ids 12/13 named, and every count re-derived
+  from the corpus by script rather than by eye (24 plays / 4 skips at 30 days, 23
+  at 29, 27 at 365; alice's history rows 22 → 31).
+- FINDING 6 (minor, mandatory verification-protocol fields absent): fixed. The
+  report had `GO/NO-GO CHECK`, `OBSERVED`, `DECISIONS`, `NOT DONE / FOLLOW-UPS`
+  and lost the protocol's tail — `NOT VERIFIED`, `DEVIATIONS`, `GATES`,
+  `UNKNOWN`, `ASSUMPTIONS`, `BLOCKERS` — which is a template truncation, not an
+  evidence gap. All six restored (the two manual items the PR body carried only
+  in prose now live in `NOT VERIFIED`, and the un-probed
+  `SQLITE_ENABLE_MATH_FUNCTIONS` question is stated as an explicit non-probe with
+  its reason); `NOT DONE / FOLLOW-UPS` folded into `BLOCKERS`.
+- Non-blocking, done: `recent`'s rowid tie-break pinned as a written clause (and
+  recorded as UNKNOWN-resolved: deleting it cannot fail any test, flipping it
+  fails 3); D4's `[−0.10, 1.0]` parenthetical divergence documented in
+  `DEVIATIONS` with two measured arms; the affinity cost claim given real numbers
+  in `GATES` (2.08s at 100k tracks, Python terms dominating) beside the
+  "six figures" note in `BLOCKERS`.
+- Non-blocking, not done: invariant 37's clause (c) stays as written and still
+  needs human eyes — that is the reviewer's call to make, not mine to pre-empt.
+- GATES re-run tails: see the GATES section above (all re-run after these edits;
+  1670 passed / ruff clean / 130 files already formatted / contract PASS).
+- OBSERVED additions (behaviour changed): the four summary helpers gained the
+  keyword-only `now`; `summary_route` now takes one clock reading per request
+  instead of four. No response shape, status code, or default changed — the
+  responses are byte-identical to round 0 for every request in the suite, which is
+  what `test_all_three_endpoints_write_nothing` and the shape pins continue to
+  assert.
+- Mutant tally correction: round 0's OBSERVED line claims "ALL 39 CAUGHT — no
+  mutant survived". That was true of the 39 mutants it enumerates, and false as a
+  coverage claim — findings 1 and 2 are two classes that suite does not contain.
+  Round 1 adds 19 further mutants — the four `top_tracks` groupings, the six
+  `top_albums` grouping/order variants, the three `recent`/`top_tracks`/`top_artists`
+  tie-break edits, `affinity`'s `ORDER BY t.id` swap, `COALESCE(r.rating, t.rating)`,
+  the affinity cutoff's second clock reading, `TopAlbumOut.artist` made required
+  (19 failures, from a live 500), and reverting the shared-`now` fix — and all 19
+  are caught. The honest statement is therefore that the 58 mutants enumerated
+  across the two rounds are caught, not that the suite is mutant-complete.
