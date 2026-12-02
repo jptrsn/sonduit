@@ -300,6 +300,7 @@ def test_history_exports_the_write_and_read_surface():
         "SOURCES",
         "affinity_rows",
         "recent",
+        "recently_played_set",
         "record",
         "top_albums",
         "top_artists",

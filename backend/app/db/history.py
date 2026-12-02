@@ -253,6 +253,35 @@ async def top_tracks(
     )
 
 
+# D5's exclusion set: the resolved user's own ``play`` rows inside the window, as
+# ids. ``DISTINCT`` because a heavily-played track has one row per play and the
+# caller wants a set. ``kind = 'play'`` is the whole of the "skips are not plays"
+# rule, and ``user_id = :user_id`` matches no NULL row (invariant 36's honest NULL)
+# — which is D5's pin that an originless automation event ghosts nobody's surprises.
+_RECENTLY_PLAYED = (
+    "SELECT DISTINCT track_id FROM playback_history"
+    " WHERE user_id = :user_id AND kind = 'play' AND occurred_at >= :cutoff"
+)
+
+
+async def recently_played_set(
+    db: Database, user_id: str, days: int, *, now: str | None = None
+) -> set[int]:
+    """The ids the user has ``play`` rows for inside the last ``days``.
+
+    Same closed-window rule as every sibling reader (``occurred_at >= cutoff``, so a
+    row stamped exactly ``days`` before ``now`` IS in); ``test_surprise.py`` keeps
+    the exactly-at-edge row. Returns a set because the caller subtracts it from the
+    candidate list, and a set makes the exclusion one hash lookup per track instead
+    of a scan per candidate.
+    """
+    _check_bounds(days=days)
+    rows = await db.query(
+        _RECENTLY_PLAYED, {"user_id": user_id, "cutoff": _cutoff(now or now_utc(), days)}
+    )
+    return {int(row["track_id"]) for row in rows}
+
+
 async def recent(db: Database, user_id: str, limit: int) -> list[dict]:
     """Most-recent-first history with the track projection.
 
@@ -376,6 +405,7 @@ __all__ = [
     "SOURCES",
     "affinity_rows",
     "recent",
+    "recently_played_set",
     "record",
     "top_albums",
     "top_artists",
