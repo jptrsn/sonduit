@@ -272,3 +272,53 @@ export type PlaybackSelector =
   | { playlist_id: number }
   | { track_id: number }
   | { provider: string; item_id: string }
+
+// ---------------------------------------------------------------- stats (U3)
+// Mirrors of app/api/stats.py response models (intent 9 D3) — do not drift;
+// backend/tests/test_stats_api.py pins the exact key sets server-side.
+
+/** TopArtistOut — one row of summary `top_artists`. */
+export interface StatsTopArtist {
+  name: string
+  plays: number
+}
+
+/** TopAlbumOut — one row of summary `top_albums`. */
+export interface StatsTopAlbum {
+  album: string
+  artist: string | null
+  plays: number
+}
+
+/** TopTrackOut — one row of summary `top_tracks`. */
+export interface StatsTopTrack {
+  track_id: number
+  title: string
+  artist: string | null
+  album: string | null
+  plays: number
+}
+
+/** StatsSummaryOut — GET /api/stats/summary. `window_days` is the CLAMPED
+ * window the counts actually used (the backend clamps `days` into 1–365). */
+export interface StatsSummary {
+  window_days: number
+  plays: number
+  skips: number
+  top_artists: StatsTopArtist[]
+  top_albums: StatsTopAlbum[]
+  top_tracks: StatsTopTrack[]
+}
+
+/** HistoryItemOut — one row of the bare GET /api/stats/history array. No
+ * `artwork_url` (human decision 2026-12-02 on #49: the D3 projection ships
+ * none and the StatsView history cell was dropped rather than amended in). */
+export interface StatsHistoryRow {
+  track_id: number
+  title: string
+  artist: string | null
+  album: string | null
+  kind: string
+  source: string
+  occurred_at: string
+}

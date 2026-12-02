@@ -8,11 +8,20 @@ import {
   apiUrl,
   deriveApiBase,
   getQueue,
+  getStatsHistory,
+  getStatsSummary,
   listPlayers,
   playOn,
   playerCmd,
 } from './api'
-import type { PlayResponseBody, PlayerInfo, PlaylistOut, QueueSnapshotMirror } from './types'
+import type {
+  PlayResponseBody,
+  PlayerInfo,
+  PlaylistOut,
+  QueueSnapshotMirror,
+  StatsHistoryRow,
+  StatsSummary,
+} from './types'
 
 const IDENTITY_HEADERS = [
   'x-remote-user-id',
@@ -471,5 +480,180 @@ describe('getQueue/playerCmd payload shapes (frozen U2 contract)', () => {
     expect(snap.current_item).toBeNull()
     expect(snap.next_item).toBeNull()
     expect(snap.elapsed_time).toBeNull()
+  })
+})
+
+// --------------------------------------------------------------------------
+// U5 (multi-user-ui-stats unit 05, frozen contract): the two additive stats
+// calls. Request-shape capture across the bare/prefixed/deep pathnames plus
+// the invariant-25 identity-header pin extended to cover them (the same
+// matrix pattern as the U4/U5 playback calls). Fixtures inline per the step
+// brief — the shared fixtures file stays untouched — and typed against the
+// mirrored shapes so tsc pins fixture drift against the mirror itself.
+// Shapes verbatim from backend/app/api/stats.py StatsSummaryOut/
+// HistoryItemOut (backend/tests/test_stats_api.py pins the key sets).
+// --------------------------------------------------------------------------
+
+const STATS_SUMMARY_FIXTURE: StatsSummary = {
+  window_days: 30,
+  plays: 12,
+  skips: 2,
+  top_artists: [
+    { name: 'Daft Punk', plays: 7 },
+    { name: 'M83', plays: 4 },
+  ],
+  top_albums: [
+    { album: 'Random Access Memories', artist: 'Daft Punk', plays: 7 },
+    { album: "Hurry Up, We're Dreaming", artist: null, plays: 4 },
+  ],
+  top_tracks: [
+    { track_id: 7, title: 'Get Lucky', artist: 'Daft Punk', album: 'RAM', plays: 5 },
+    { track_id: 9, title: 'Midnight City', artist: null, album: null, plays: 4 },
+  ],
+}
+
+const STATS_HISTORY_FIXTURE: StatsHistoryRow[] = [
+  {
+    track_id: 9,
+    title: 'Midnight City',
+    artist: 'M83',
+    album: "Hurry Up, We're Dreaming",
+    kind: 'play',
+    source: 'sync',
+    occurred_at: '2026-12-02T10:15:00.000000Z',
+  },
+  {
+    track_id: 7,
+    title: 'Get Lucky',
+    artist: null,
+    album: null,
+    kind: 'skip',
+    source: 'subsonic',
+    occurred_at: '2026-12-01T09:00:00.000000Z',
+  },
+]
+
+function respondStatsShape(url: string): { status: number; body: unknown } {
+  if (url.includes('/api/stats/summary')) return { status: 200, body: STATS_SUMMARY_FIXTURE }
+  if (url.includes('/api/stats/history')) return { status: 200, body: STATS_HISTORY_FIXTURE }
+  return { status: 200, body: [] }
+}
+
+describe('getStatsSummary/getStatsHistory request capture (U5)', () => {
+  it('GETs the summary with the chosen days under the bare, prefixed and deep pathnames', async () => {
+    const { calls } = stubFetch(respondStatsShape)
+
+    setPathname('/')
+    await getStatsSummary(7)
+    setPathname('/api/sonduit/')
+    await getStatsSummary(30)
+    setPathname('/a/b/c')
+    await getStatsSummary(365)
+
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/stats/summary?days=7',
+      '/api/sonduit/api/stats/summary?days=30',
+      '/a/b/c/api/stats/summary?days=365',
+    ])
+    for (const call of calls) {
+      expect(call.init.method ?? 'GET').toBe('GET')
+    }
+  })
+
+  it('GETs the history with the limit under the bare, prefixed and deep pathnames', async () => {
+    const { calls } = stubFetch(respondStatsShape)
+
+    setPathname('/')
+    await getStatsHistory(50)
+    setPathname('/api/sonduit/')
+    await getStatsHistory(50)
+    setPathname('/a/b/c')
+    await getStatsHistory(200)
+
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/stats/history?limit=50',
+      '/api/sonduit/api/stats/history?limit=50',
+      '/a/b/c/api/stats/history?limit=200',
+    ])
+    for (const call of calls) {
+      expect(call.init.method ?? 'GET').toBe('GET')
+    }
+  })
+})
+
+// Invariant 25 pin (criterion: "the identity-header pin stays green — still
+// no identity headers"), extended to the two stats call shapes across the
+// three pathnames.
+const U5_STATS_CALL_SHAPES = [
+  { label: 'getStatsSummary (GET)', run: () => getStatsSummary(30) },
+  { label: 'getStatsHistory (GET)', run: () => getStatsHistory(50) },
+]
+
+describe('getStatsSummary/getStatsHistory headers (invariant 25 matrix extension)', () => {
+  for (const pathname of ['/', '/api/sonduit/', '/a/b/c/']) {
+    for (const shape of U5_STATS_CALL_SHAPES) {
+      it(`never sets an identity header: ${shape.label} under ${pathname}`, async () => {
+        const { calls } = stubFetch(respondStatsShape)
+        setPathname(pathname)
+        await shape.run()
+        // Harness sanity: the negative below only means something if the
+        // call was actually captured.
+        expect(calls).toHaveLength(1)
+        const headers = new Headers((calls[0]?.init.headers as HeadersInit | undefined) ?? {})
+        for (const identity of IDENTITY_HEADERS) {
+          expect(headers.has(identity), `${calls[0]?.url} set ${identity}`).toBe(false)
+        }
+      })
+    }
+  }
+})
+
+describe('getStatsSummary/getStatsHistory payload shapes (frozen U3 contract)', () => {
+  it('round-trips a captured summary body field-for-field with exact key sets', async () => {
+    stubFetch(() => ({ status: 200, body: STATS_SUMMARY_FIXTURE }))
+    const summary = await getStatsSummary(30)
+    expect(summary).toEqual(STATS_SUMMARY_FIXTURE)
+    expect(Object.keys(summary).sort()).toEqual([
+      'plays',
+      'skips',
+      'top_albums',
+      'top_artists',
+      'top_tracks',
+      'window_days',
+    ])
+    expect(Object.keys(summary.top_artists[0] ?? {}).sort()).toEqual(['name', 'plays'])
+    expect(Object.keys(summary.top_albums[0] ?? {}).sort()).toEqual(['album', 'artist', 'plays'])
+    expect(Object.keys(summary.top_tracks[0] ?? {}).sort()).toEqual([
+      'album',
+      'artist',
+      'plays',
+      'title',
+      'track_id',
+    ])
+    // The nullable arms round-trip as nulls, not as absent keys.
+    expect(summary.top_albums[1]?.artist).toBeNull()
+    expect(summary.top_tracks[1]?.artist).toBeNull()
+  })
+
+  it('round-trips a captured history array field-for-field with exact key sets', async () => {
+    stubFetch(() => ({ status: 200, body: STATS_HISTORY_FIXTURE }))
+    const rows = await getStatsHistory(50)
+    expect(rows).toEqual(STATS_HISTORY_FIXTURE)
+    expect(rows).toHaveLength(2)
+    // No artwork_url on the shipped projection (human decision 2026-12-02
+    // on #49): the key set is exactly HistoryItemOut's seven fields.
+    for (const row of rows) {
+      expect(Object.keys(row).sort()).toEqual([
+        'album',
+        'artist',
+        'kind',
+        'occurred_at',
+        'source',
+        'title',
+        'track_id',
+      ])
+    }
+    expect(rows[0]?.kind).toBe('play')
+    expect(rows[1]?.kind).toBe('skip')
   })
 })

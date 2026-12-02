@@ -16,6 +16,8 @@ import type {
   PlayerInfo,
   PlaybackSelector,
   QueueSnapshotMirror,
+  StatsHistoryRow,
+  StatsSummary,
 } from './types'
 
 const API_SEGMENT = '/api'
@@ -127,4 +129,21 @@ export async function playerCmd(
   return apiFetch<QueueSnapshotMirror>(`/players/${encodeURIComponent(playerId)}/cmd/${action}`, {
     method: 'POST',
   })
+}
+
+/** GET /api/stats/summary?days= — counts + the three top-lists over the
+ * requesting user's play rows (intent 9 U3/D3, U5). `days` goes verbatim
+ * into the query; the backend CLAMPS it into 1–365 and echoes the window it
+ * actually used as `window_days` (the response, not the argument, is the
+ * truth about the window). Identity stays the proxy's (invariant 25): this
+ * is an `apiFetch` call like every other, so it carries no identity header. */
+export async function getStatsSummary(days: number): Promise<StatsSummary> {
+  return apiFetch<StatsSummary>(`/stats/summary?days=${days}`)
+}
+
+/** GET /api/stats/history?limit= — most-recent-first history rows with the
+ * track projection, a BARE array (the U3 list-route convention). Same
+ * invariant-25 rule as getStatsSummary. */
+export async function getStatsHistory(limit: number): Promise<StatsHistoryRow[]> {
+  return apiFetch<StatsHistoryRow[]>(`/stats/history?limit=${limit}`)
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import CloseIcon from '@mui/icons-material/Close'
+import Insights from '@mui/icons-material/Insights'
 import LibraryMusic from '@mui/icons-material/LibraryMusic'
 import MenuIcon from '@mui/icons-material/Menu'
 import SearchIcon from '@mui/icons-material/Search'
@@ -39,7 +40,12 @@ import SearchView from './views/SearchView'
 
 const DRAWER_WIDTH = 240
 
-const SECTIONS = [{ title: 'Library', path: '/library', icon: <LibraryMusic /> }]
+const SECTIONS = [
+  { title: 'Library', path: '/library', icon: <LibraryMusic /> },
+  // Intent 9 D6 (U5): "Listening stats" joins the drawer's section family —
+  // the same FR-1.1 surface as Library (invariant 1), routed at #/stats.
+  { title: 'Listening stats', path: '/stats', icon: <Insights /> },
+]
 
 // D3 app-bar breadcrumb (browse view): one clickable segment per level of
 // the `?path=` stack (top = provider name). Each segment navigates to that

@@ -83,6 +83,19 @@ start('sonduit', ['run', 'uvicorn', 'app.main:create_app', '--factory', '--host'
   HA_ACCESS_TOKEN: '',
   HA_WS_URL: '',
   HA_BASE_URL: '',
+  // Intent 9 U5 (stats.spec.ts seeding prerequisite): the harness carries a
+  // SUBSONIC_* env so the PRODUCTION bootstrapper
+  // (app/main.py::_bootstrap_subsonic_credentials) writes the sync
+  // credential row for `default` at startup — no backend code change and no
+  // dev/e2e-only seeding route (invariant 36 keeps exactly three
+  // playback_history writers). The upsert is keyed on username, so a
+  // reuse-server restart just re-writes the same row. The values are
+  // harness-local fixture secrets, like every other env here.
+  SUBSONIC_USERNAME: 'e2e-stats',
+  SUBSONIC_PASSWORD: 'e2e-stats-password',
+  // >= 32 chars (the bootstrapper's admission rule); the stats spec seeds
+  // via Basic auth, so this key only needs to be valid, not used.
+  SUBSONIC_API_KEYS: 'e2e-stats-api-key-0123456789abcdef',
 })
 
 const deadline = Date.now() + HEALTH_BUDGET_MS

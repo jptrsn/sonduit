@@ -3,6 +3,7 @@ import App from './App'
 import BrowseView from './views/BrowseView'
 import LibraryView from './views/LibraryView'
 import PlaylistView from './views/PlaylistView'
+import StatsView from './views/StatsView'
 
 // D1: createHashRouter only. `#/` redirects to `#/library`.
 // U4: the Providers *view* is gone — the drawer's tree is the provider
@@ -21,6 +22,8 @@ export function createAppRouter() {
       children: [
         { index: true, element: <Navigate to="/library" replace /> },
         { path: 'library', element: <LibraryView />, handle: { title: 'Library' } },
+        // Intent 9 U5/D6: "Listening stats" (drawer item + hash route).
+        { path: 'stats', element: <StatsView />, handle: { title: 'Listening stats' } },
         {
           path: 'providers/:providerId',
           element: <BrowseView />,
