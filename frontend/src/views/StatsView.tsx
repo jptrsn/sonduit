@@ -43,12 +43,12 @@ function toFetchError(err: unknown): FetchError {
   return { type: 'error', detail: err instanceof Error ? err.message : String(err) }
 }
 
-// The history row's secondary: `Artist — Album`, the em dash standing alone
-// when the projection carries neither (a data gap rendered, not hidden).
-function historySecondary(row: StatsHistoryRow): string {
-  const parts = [row.artist, row.album].filter(
-    (part): part is string => part !== null && part !== '',
-  )
+// The `Artist — Album` secondary for a row whose projection may carry
+// neither (a data gap rendered, not hidden — the em dash standing alone).
+// One helper, so the top-track rows and the history rows render the same
+// gap the same way (review round 1).
+function secondaryLabel(artist: string | null, album: string | null): string {
+  const parts = [artist, album].filter((part): part is string => part !== null && part !== '')
   return parts.length > 0 ? parts.join(` ${EM_DASH} `) : EM_DASH
 }
 
@@ -164,15 +164,15 @@ export function StatsView() {
   const albumRows = (summary?.top_albums ?? []).map((row) => ({
     key: `${row.album} ${row.artist ?? ''}`,
     primary: row.album,
+    // null keeps its meaning here: the AlbumRow contract's null secondary
+    // renders no caption line at all (no data exists to gap-render).
     secondary: row.artist,
     plays: row.plays,
   }))
   const trackRows = (summary?.top_tracks ?? []).map((row) => ({
     key: String(row.track_id),
     primary: row.title,
-    secondary: [row.artist, row.album]
-      .filter((part): part is string => part !== null && part !== '')
-      .join(` ${EM_DASH} `),
+    secondary: secondaryLabel(row.artist, row.album),
     plays: row.plays,
   }))
 
@@ -293,7 +293,7 @@ export function StatsView() {
                   >
                     <ListItemText
                       primary={row.title}
-                      secondary={historySecondary(row)}
+                      secondary={secondaryLabel(row.artist, row.album)}
                       slotProps={{
                         primary: { variant: 'body2', noWrap: true },
                         secondary: { variant: 'caption' },

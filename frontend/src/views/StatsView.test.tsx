@@ -149,6 +149,23 @@ describe('StatsView — criterion: the three top-lists + history render', () => 
     expect(screen.getByTestId('stats-summary')).toHaveTextContent('12 plays, 2 skips')
   })
 
+  it('a top-track row with neither artist nor album renders the em dash, like the history row (review round 1)', async () => {
+    // One gap renders one way: both row kinds share secondaryLabel(), so the
+    // data gap never collapses to '' on the tracks list while showing the
+    // dash on history.
+    statsStub({
+      summary: {
+        ...SUMMARY,
+        top_tracks: [{ track_id: 12, title: 'Orphan', artist: null, album: null, plays: 2 }],
+      },
+    })
+    render(view())
+    const tracks = await screen.findByTestId('stats-top-tracks')
+    const row = within(tracks).getByTestId('stats-top-tracks-row')
+    expect(row).toHaveTextContent('Orphan')
+    expect(row).toHaveTextContent('—')
+  })
+
   it('history rows render title/artist + the relative-time formatter, in server order', async () => {
     statsStub({})
     render(view())

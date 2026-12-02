@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
 // Intent 9 U5 (unit-05 step 3): the Listening stats view on the harness,
-// both Ingress shapes. Seeding uses the FROZEN paths only (owner ratificat
-// ion 2026-12-02 on #49):
+// both Ingress shapes. Seeding uses the FROZEN paths only (owner
+// ratification 2026-12-02 on #49):
 //
 //   * tracks — the one-POST static playlist journey (the frozen trigger-(a)
 //     lazy indexing), with STABLE provider_item_ids so a reuse-server

@@ -43,7 +43,8 @@ const DRAWER_WIDTH = 240
 const SECTIONS = [
   { title: 'Library', path: '/library', icon: <LibraryMusic /> },
   // Intent 9 D6 (U5): "Listening stats" joins the drawer's section family —
-  // the same FR-1.1 surface as Library (invariant 1), routed at #/stats.
+  // the same FR-1.1 three-pane surface as Library (project_specification.md,
+  // intent-4 D3), routed at #/stats.
   { title: 'Listening stats', path: '/stats', icon: <Insights /> },
 ]
 
