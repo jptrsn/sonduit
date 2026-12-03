@@ -10,6 +10,8 @@ import {
   getQueue,
   getStatsHistory,
   getStatsSummary,
+  getSurprise,
+  getWhoami,
   listPlayers,
   playOn,
   playerCmd,
@@ -21,6 +23,8 @@ import type {
   QueueSnapshotMirror,
   StatsHistoryRow,
   StatsSummary,
+  SurpriseRow,
+  Whoami,
 } from './types'
 
 const IDENTITY_HEADERS = [
@@ -656,4 +660,179 @@ describe('getStatsSummary/getStatsHistory payload shapes (frozen U3 contract)', 
     expect(rows[0]?.kind).toBe('play')
     expect(rows[1]?.kind).toBe('skip')
   })
+})
+
+// --------------------------------------------------------------------------
+// U6 (multi-user-ui-stats unit 06, frozen contract): the two additive calls.
+// The invariant-25 pin is EXTENDED (not replaced) to cover them, and the
+// whoami arm is the load-bearing one: the chip it feeds DISPLAYS an identity,
+// so the pin asserts the whoami call sets no identity header across all three
+// pathnames. Fixtures inline per the step brief; typed against the mirrors so
+// tsc pins fixture drift against the mirror itself. Shapes verbatim from
+// backend/app/api/whoami.py WhoamiOut and app/api/surprise.py SurpriseOut.
+// --------------------------------------------------------------------------
+
+const WHOAMI_FIXTURE: Whoami = {
+  user_id: '01kd3n8r2y4f7a1c5e6b9d0f2a4c7e13',
+  display_name: 'Marlene',
+  is_default: false,
+}
+
+function surpriseRow(n: number): SurpriseRow {
+  return {
+    id: n,
+    provider: 'local--1',
+    provider_item_id: `seed-${n}`,
+    title: `Track ${n}`,
+    artist: n % 2 === 0 ? null : 'Ann',
+    album: null,
+    duration: 60 + n,
+    artwork_url: null,
+    play_count: n,
+    skip_count: 0,
+    rating: 0,
+    date_added: '2026-12-01T00:00:00+00:00',
+    last_played: null,
+    last_skipped: null,
+    score: 0.5 - n / 100,
+  }
+}
+
+const SURPRISE_FIXTURE = { items: [surpriseRow(1), surpriseRow(2)], seed: 42 }
+
+function respondU6Shape(url: string): { status: number; body: unknown } {
+  if (url.includes('/api/whoami')) return { status: 200, body: WHOAMI_FIXTURE }
+  if (url.includes('/api/library/surprise')) return { status: 200, body: SURPRISE_FIXTURE }
+  return { status: 200, body: [] }
+}
+
+describe('getWhoami request capture (U6)', () => {
+  it('GETs /api/whoami under the bare, prefixed and deep pathnames', async () => {
+    const { calls } = stubFetch(respondU6Shape)
+
+    setPathname('/')
+    await getWhoami()
+    setPathname('/api/sonduit/')
+    await getWhoami()
+    setPathname('/a/b/c')
+    await getWhoami()
+
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/whoami',
+      '/api/sonduit/api/whoami',
+      '/a/b/c/api/whoami',
+    ])
+    for (const call of calls) {
+      expect(call.init.method ?? 'GET').toBe('GET')
+    }
+  })
+
+  it('round-trips a captured whoami body with the exact three-key set', async () => {
+    stubFetch(() => ({ status: 200, body: WHOAMI_FIXTURE }))
+    const whoami = await getWhoami()
+    expect(whoami).toEqual(WHOAMI_FIXTURE)
+    // The frozen shape: no email, no username, no token smuggled through.
+    expect(Object.keys(whoami).sort()).toEqual(['display_name', 'is_default', 'user_id'])
+  })
+
+  it('round-trips the null display_name arm as null, not as an absent key', async () => {
+    stubFetch(() => ({ status: 200, body: { ...WHOAMI_FIXTURE, display_name: null } }))
+    const whoami = await getWhoami()
+    expect(whoami.display_name).toBeNull()
+    expect('display_name' in whoami).toBe(true)
+  })
+})
+
+describe('getSurprise request capture (U6)', () => {
+  it('GETs the draw with limit only when no seed is pinned', async () => {
+    const { calls } = stubFetch(respondU6Shape)
+    setPathname('/')
+    await getSurprise(10)
+    expect(calls[0]?.url).toBe('/api/library/surprise?limit=10')
+    // No `seed=` at all in the unseeded arm — an empty value would be a different
+    // request than the server's entropy arm (and a 422 on a StrictInt).
+    expect(calls[0]?.url).not.toContain('seed')
+  })
+
+  it('forwards the pinned seed and composes under the prefixed and deep pathnames', async () => {
+    const { calls } = stubFetch(respondU6Shape)
+    setPathname('/')
+    await getSurprise(10, 42)
+    setPathname('/api/sonduit/')
+    await getSurprise(10, 42)
+    setPathname('/a/b/c')
+    await getSurprise(3, 0)
+
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/library/surprise?limit=10&seed=42',
+      '/api/sonduit/api/library/surprise?limit=10&seed=42',
+      '/a/b/c/api/library/surprise?limit=3&seed=0',
+    ])
+    // seed=0 is a real seed, not "absent" — `undefined` is the only absent arm.
+    expect(calls[2]?.url).toContain('seed=0')
+  })
+
+  it('round-trips a captured draw body: TrackOut rows plus score, and the echoed seed', async () => {
+    stubFetch(() => ({ status: 200, body: SURPRISE_FIXTURE }))
+    const draw = await getSurprise(10, 42)
+    expect(draw).toEqual(SURPRISE_FIXTURE)
+    expect(draw.seed).toBe(42)
+    expect(Object.keys(draw).sort()).toEqual(['items', 'seed'])
+    // A drawn row is a TrackOut row plus the raw score (U4's shape pin makes the
+    // Library's VirtualTable/TrackContextMenu reuse contractual).
+    for (const row of draw.items) {
+      expect(Object.keys(row).sort()).toEqual([
+        'album',
+        'artist',
+        'artwork_url',
+        'date_added',
+        'duration',
+        'id',
+        'last_played',
+        'last_skipped',
+        'play_count',
+        'provider',
+        'provider_item_id',
+        'rating',
+        'score',
+        'skip_count',
+        'title',
+      ])
+    }
+  })
+
+  it('round-trips the unseeded arm with seed: null', async () => {
+    stubFetch(() => ({ status: 200, body: { items: [], seed: null } }))
+    const draw = await getSurprise(10)
+    expect(draw.seed).toBeNull()
+    expect(draw.items).toEqual([])
+  })
+})
+
+// Invariant 25 pin (criterion 1: "the invariant-25 suite stays green UNMODIFIED
+// plus the extended pin"), extended to the two U6 call shapes across the three
+// pathnames. The whoami shape is the one that matters most: it is the call whose
+// RESPONSE is an identity, so the temptation to send one is highest here.
+const U6_CALL_SHAPES = [
+  { label: 'getWhoami (GET)', run: () => getWhoami() },
+  { label: 'getSurprise (GET)', run: () => getSurprise(10, 42) },
+]
+
+describe('getWhoami/getSurprise headers (invariant 25 matrix extension)', () => {
+  for (const pathname of ['/', '/api/sonduit/', '/a/b/c/']) {
+    for (const shape of U6_CALL_SHAPES) {
+      it(`never sets an identity header: ${shape.label} under ${pathname}`, async () => {
+        const { calls } = stubFetch(respondU6Shape)
+        setPathname(pathname)
+        await shape.run()
+        // Harness sanity (AGENTS.md two-claim rule): the negative below only
+        // means something if the call was actually captured.
+        expect(calls).toHaveLength(1)
+        const headers = new Headers((calls[0]?.init.headers as HeadersInit | undefined) ?? {})
+        for (const identity of IDENTITY_HEADERS) {
+          expect(headers.has(identity), `${calls[0]?.url} set ${identity}`).toBe(false)
+        }
+      })
+    }
+  }
 })

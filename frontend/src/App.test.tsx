@@ -299,3 +299,62 @@ describe('app-bar search (unit-04, criteria 11–12 app half)', () => {
     expect(browseCalls()).toBe(1)
   })
 })
+
+// ---------------------------------------------------------------------------
+// U6 (multi-user-ui-stats unit 06, unit-06 step 2): the header chip, asserted
+// where it actually renders — the app bar. Appended; the pins above are
+// UNMODIFIED. APP_FETCH_DEFAULTS answers /api/whoami with `[]`, which is not
+// the WhoamiOut shape, so every existing test here renders the app with NO chip
+// (the malformed-body arm) — that is why adding the chip did not disturb the
+// app-bar search or drawer pins.
+// ---------------------------------------------------------------------------
+
+describe('whoami chip (intent 9 D6/U6)', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    window.location.hash = ''
+  })
+
+  it('renders the proxy display name in the app bar', async () => {
+    stubFetch((url) =>
+      url.endsWith('/api/whoami')
+        ? { status: 200, body: { user_id: 'ha-1', display_name: 'Marlene', is_default: false } }
+        : APP_FETCH_DEFAULTS(url),
+    )
+    renderApp()
+    expect(await screen.findByTestId('whoami-chip')).toHaveTextContent('Marlene')
+  })
+
+  it('renders the user id when the proxy sent no display name', async () => {
+    stubFetch((url) =>
+      url.endsWith('/api/whoami')
+        ? { status: 200, body: { user_id: 'ha-1', display_name: null, is_default: false } }
+        : APP_FETCH_DEFAULTS(url),
+    )
+    renderApp()
+    expect(await screen.findByTestId('whoami-chip')).toHaveTextContent('ha-1')
+  })
+
+  it('renders Sonduit for the default user instead of the literal string default', async () => {
+    stubFetch((url) =>
+      url.endsWith('/api/whoami')
+        ? { status: 200, body: { user_id: 'default', display_name: null, is_default: true } }
+        : APP_FETCH_DEFAULTS(url),
+    )
+    renderApp()
+    expect(await screen.findByTestId('whoami-chip')).toHaveTextContent('Sonduit')
+  })
+
+  it('renders nothing when whoami fails, leaving the rest of the shell working', async () => {
+    stubFetch((url) =>
+      url.endsWith('/api/whoami')
+        ? { status: 500, body: { error: { type: 'db_error', detail: 'unreadable' } } }
+        : APP_FETCH_DEFAULTS(url),
+    )
+    renderApp()
+    // The shell is up (the nav link proves the app mounted) and the chip is absent.
+    expect(await screen.findByRole('link', { name: 'Library' })).toBeInTheDocument()
+    expect(screen.queryByTestId('whoami-chip')).toBeNull()
+  })
+})

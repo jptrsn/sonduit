@@ -11,14 +11,24 @@ classes only (invariant 23); validation uses standard pydantic 422s. The
 Ingress path prefix is applied by the app middleware (invariant 14).
 """
 
+from typing import Annotated, Literal
+
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictInt
 
-from app.db import REMOTE_USER_HEADER, list_tracks, set_user_rating
+from app.db import REMOTE_USER_HEADER, history, list_tracks, set_user_rating
 from app.db.users import resolve_user_id
+from app.subsonic.ids import MAX_SQLITE_INT
 
 router = APIRouter()
+
+# ``GET /tracks``' sort arms (U6): absent/``date_added`` is the repository's
+# frozen order, ``affinity`` is D4's total order. A value outside the Literal is
+# FastAPI's own 422 (the route's existing bound arms are the precedent) — a
+# silently-ignored ``sort=bogus`` would answer date_added order under a sort the
+# client did not ask for.
+TrackSort = Literal["date_added", "affinity"]
 
 
 class TrackNotFound(LookupError):
@@ -82,14 +92,69 @@ async def list_tracks_route(
     q: str | None = None,
     limit: int = Query(50, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    sort: Annotated[TrackSort, Query()] = "date_added",
 ) -> TrackListOut:
     """The owner's view of the global catalog: rows are global, the joined
-    ``rating`` is the resolved user's (0 when unrated). Ordered by the
-    repository's ``date_added DESC, id DESC``."""
+    ``rating`` is the resolved user's (0 when unrated).
+
+    ``sort`` is the U6 addition and only that: the default (or ``date_added``)
+    answers the repository's frozen ``date_added DESC, id DESC`` order through
+    the untouched ``list_tracks`` path, and ``affinity`` answers D4's total
+    order (score DESC, ``tracks.id`` ASC) through the ONE affinity
+    implementation, ``app/db/history.py`` — imported, never restated
+    (invariants 37/38). ``total`` is the catalog row count on BOTH arms, so a
+    paged client cannot tell the sorts apart from the envelope, and an offset
+    page is exactly the slice of the same total order.
+
+    The affinity arm reads the whole catalog unpaged (``MAX_SQLITE_INT``,
+    ``app/api/surprise.py``'s precedent) because ``affinity_rows`` normalizes
+    the play term against the requester's own maximum over all their rows:
+    ranking a page and slicing it afterwards would rank against a different
+    maximum than the whole-table rank and answer a different order than
+    ``GET /api/stats/affinity`` for the same data. The catalog is bounded by
+    design (US-05's lazy-indexed subset), so the unpaged read is the honest
+    cost of an order that agrees with the stats endpoint (criterion 2's
+    live-compare).
+    """
+    if sort == "affinity":
+        return await _affinity_list(request, q=q, limit=limit, offset=offset)
     rows, total = await list_tracks(
         _db(request), _user(request), search=q, limit=limit, offset=offset
     )
     return TrackListOut(items=[TrackOut(**row) for row in rows], total=total)
+
+
+async def _affinity_list(
+    request: Request, *, q: str | None, limit: int, offset: int
+) -> TrackListOut:
+    """``sort=affinity``: D4's order mapped onto the existing ``TrackOut`` rows.
+
+    The rows come from the same ``list_tracks`` owner model as the default arm
+    (the joined ``rating`` is the requester's, the D4 row shape is byte-identical
+    because it is the same function), fetched unpaged and then re-ordered to
+    ``history.affinity_rows``' sequence. Re-ordering existing rows rather than
+    projecting affinity rows is deliberate: the contract pins the list shape to
+    ``TrackOut``, and the affinity projection carries no ``play_count``/
+    ``artwork_url``/``date_added``. A track missing from the affinity page would
+    be a bug worth a KeyError, not a silent drop — same reasoning as
+    ``app/api/surprise.py``'s ``_scores``.
+    """
+    database = _db(request)
+    user = _user(request)
+    # ``q`` rides through: the search filter and the affinity order compose, and
+    # a toolbar that has both a search box and a sort control must be able to
+    # combine them. ``total`` is that filtered count.
+    rows, total = await list_tracks(database, user, search=q, limit=MAX_SQLITE_INT, offset=0)
+    order = await history.affinity_rows(database, user, MAX_SQLITE_INT, 0)
+    # position[i] = i in D4's total order; the catalog rows are then stable-sorted
+    # by it. An id with no affinity rank sorts last by id ASC (reachable only if
+    # the two reads straddle a write — the row the catalog has but the affinity
+    # pass does not).
+    position = {row["track_id"]: index for index, row in enumerate(order)}
+    ranked = sorted(rows, key=lambda row: (position.get(row["id"], len(position)), row["id"]))
+    return TrackListOut(
+        items=[TrackOut(**row) for row in ranked[offset : offset + limit]], total=total
+    )
 
 
 # ------------------------------------------------------------------ rating

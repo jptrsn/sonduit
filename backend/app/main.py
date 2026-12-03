@@ -25,6 +25,7 @@ from app.api.surprise import router as surprise_router
 from app.api.telemetry import router as telemetry_router
 from app.api.tracks import register_track_error_handlers
 from app.api.tracks import router as tracks_router
+from app.api.whoami import router as whoami_router
 from app.db.database import Database, resolve_db_path
 from app.db.subsonic_credentials import upsert_bootstrap
 from app.db.users import DEFAULT_USER_ID
@@ -388,6 +389,10 @@ def create_app(
     application.include_router(surprise_router)
     application.include_router(telemetry_router, prefix="/api")
     application.include_router(tracks_router, prefix="/api")
+    # U6's one-line identity router (unit spec's "new one-line router" option) —
+    # route-less by design, so it rides the same `/api` prefix as health,
+    # telemetry and tracks rather than carrying its own.
+    application.include_router(whoami_router, prefix="/api")
     # The sync router carries its own /api/sync prefix (frozen contract), so no
     # prefix argument here — a second one would double it.
     application.include_router(sync_router)

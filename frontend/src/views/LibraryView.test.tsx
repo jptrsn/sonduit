@@ -273,3 +273,211 @@ describe('LibraryView — error and empty states', () => {
     expect(screen.getByText('No rows to display')).toBeInTheDocument()
   })
 })
+
+// ---------------------------------------------------------------------------
+// U6 (multi-user-ui-stats unit 06, unit-06 step 2): the toolbar. Appended to
+// this file rather than branched — the criterion-3/d6/error pins above stay
+// byte-for-byte UNMODIFIED (the frozen "existing pins UNMODIFIED" rule), and the
+// new describe blocks below are the extension the unit spec names: the draw
+// renders rows + Clear restores, and the sort control emits `sort=affinity`.
+// ---------------------------------------------------------------------------
+
+// A draw response: SurpriseItemOut rows = TrackOut + score (app/api/surprise.py).
+function surpriseItem(n: number): TrackRow & { score: number } {
+  return { ...trackRow(n, { title: `Surprise ${n}` }), score: 0.75 - n / 100 }
+}
+
+const DRAW = Array.from({ length: 10 }, (_, index) => surpriseItem(index + 1))
+
+// respondLibrary above answers /api/tracks; this adds the surprise route so one
+// stub serves both surfaces. The seed the button sent is recorded for the
+// passthrough claim.
+function respondLibraryAndSurprise(url: string): StubResponse {
+  if (url.includes('/api/library/surprise')) {
+    return { status: 200, body: { items: DRAW, seed: 42 } }
+  }
+  return respondLibrary(url)
+}
+
+function viewAt(route: string) {
+  return (
+    <ThemeProvider theme={createTheme()}>
+      <MemoryRouter initialEntries={[route]}>
+        <LibraryView />
+      </MemoryRouter>
+    </ThemeProvider>
+  )
+}
+
+describe('LibraryView — U6 toolbar: Surprise me (criterion 3)', () => {
+  it('the button draws through the same table, and Clear restores the library', async () => {
+    const { calls } = stubFetch(respondLibraryAndSurprise)
+    const tracks = () => calls.filter((call) => call.url.startsWith('/api/tracks'))
+    const draws = () => calls.filter((call) => call.url.includes('/api/library/surprise'))
+
+    render(viewAt('/library'))
+    await runTimers(0)
+    // The library is on screen first (the toolbar does not suppress it).
+    expect(screen.getByText('200 of 250')).toBeInTheDocument()
+    expect(draws()).toHaveLength(0) // no draw until asked (zero writes, zero cost)
+
+    fireEvent.click(screen.getByTestId('surprise-me-button'))
+    await runTimers(0)
+    // Exactly one draw, the contract's limit=10, and NO seed (the URL pinned none).
+    expect(draws()).toHaveLength(1)
+    expect(draws()[0]?.url).toBe('/api/library/surprise?limit=10')
+    // Clicking again while the draw is in flight does not stack requests.
+    expect(draws()).toHaveLength(1)
+
+    // The draw renders through the SAME VirtualTable columns: a drawn row's title
+    // cell is the D4 adapter's name cell, and the count line says surprise.
+    // (jsdom has no layout, so the virtualizer needs a primed viewport.)
+    expect(screen.getByTestId('surprise-count')).toHaveTextContent('10 surprises')
+    makeRowsVisible(DRAW.length * ROW_HEIGHT)
+    expect(screen.getByText('Surprise 1', { exact: true })).toBeInTheDocument()
+    // The library's "N of M" line is gone — the table shows the draw, not the catalog.
+    expect(screen.queryByText('200 of 250')).toBeNull()
+
+    // Clear restores the library. The rows re-fetch (the draw never touched
+    // `rows`, and returning means showing what the catalog says now).
+    fireEvent.click(screen.getByTestId('surprise-clear-button'))
+    await runTimers(0)
+    expect(screen.getByText('200 of 250')).toBeInTheDocument()
+    expect(screen.queryByTestId('surprise-count')).toBeNull()
+    expect(tracks()).toHaveLength(2)
+    expect(tracks()[1]?.url).toBe('/api/tracks?limit=200&offset=0')
+    expect(draws()).toHaveLength(1) // Clear never re-draws
+  })
+
+  it('a drawn row opens the UNCHANGED context menu through the row-actions trigger', async () => {
+    // The reuse proof: TrackContextMenu gets no new props and a drawn row is a
+    // TrackOut row, so the D6 menu (all three actions) opens exactly as it does
+    // for a library row.
+    stubFetch(respondLibraryAndSurprise)
+    render(viewAt('/library'))
+    await runTimers(0)
+    fireEvent.click(screen.getByTestId('surprise-me-button'))
+    await runTimers(0)
+    makeRowsVisible(DRAW.length * ROW_HEIGHT)
+
+    const row = screen.getByText('Surprise 1', { exact: true }).closest('tr') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'row actions' }))
+    await runTimers(0)
+    const menu = screen.getByRole('menu')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'New playlist with this track' }),
+    ).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Add to playlist…' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Play on…' })).toBeInTheDocument()
+  })
+
+  it('forwards the documented ?seed= passthrough from the hash route query', async () => {
+    const { calls } = stubFetch(respondLibraryAndSurprise)
+    render(viewAt('/library?seed=42'))
+    await runTimers(0)
+    fireEvent.click(screen.getByTestId('surprise-me-button'))
+    await runTimers(0)
+    const draw = calls.find((call) => call.url.includes('/api/library/surprise'))
+    expect(draw?.url).toBe('/api/library/surprise?limit=10&seed=42')
+  })
+
+  it('ignores a non-integer seed rather than sending a request the server would 422', async () => {
+    const { calls } = stubFetch(respondLibraryAndSurprise)
+    render(viewAt('/library?seed=abc'))
+    await runTimers(0)
+    fireEvent.click(screen.getByTestId('surprise-me-button'))
+    await runTimers(0)
+    const draw = calls.find((call) => call.url.includes('/api/library/surprise'))
+    expect(draw?.url).toBe('/api/library/surprise?limit=10')
+  })
+
+  it('a failed draw shows an Alert with Retry and leaves the library state intact', async () => {
+    const { calls } = stubFetch((url) =>
+      url.includes('/api/library/surprise')
+        ? { status: 500, body: { error: { type: 'db_error', detail: 'history unreadable' } } }
+        : respondLibraryAndSurprise(url),
+    )
+    render(viewAt('/library'))
+    await runTimers(0)
+    fireEvent.click(screen.getByTestId('surprise-me-button'))
+    await runTimers(0)
+
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('db_error')
+    expect(alert).toHaveTextContent('history unreadable')
+    // Clear is still available: a failed draw must not strand the viewer.
+    fireEvent.click(screen.getByTestId('surprise-clear-button'))
+    await runTimers(0)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('200 of 250')).toBeInTheDocument()
+    // Returning to the library re-runs its page-0 fetch: the draw never touched
+    // `rows`, so the catalog is re-read rather than trusted from before the draw.
+    expect(
+      calls
+        .filter((call) => call.url.startsWith('/api/tracks'))
+        .map((call) => call.url),
+    ).toEqual(['/api/tracks?limit=200&offset=0', '/api/tracks?limit=200&offset=0'])
+  })
+})
+
+describe('LibraryView — U6 toolbar: the sort control (criterion 2, client half)', () => {
+  it('choosing Affinity re-fetches page 0 with sort=affinity and pages with it too', async () => {
+    const { calls } = stubFetch(respondLibrary)
+    const tracks = () => calls.filter((call) => call.url.startsWith('/api/tracks'))
+
+    render(viewAt('/library'))
+    await runTimers(0)
+    // The default arm sends NO sort parameter at all (byte-identical to U5).
+    expect(tracks()[0]?.url).toBe('/api/tracks?limit=200&offset=0')
+
+    // MUI Select opens on mousedown (StatsView.test uses userEvent, which needs
+    // the real clock; this file runs fake timers for the debounce, so drive the
+    // two DOM events the Select actually listens to).
+    fireEvent.mouseDown(screen.getByTestId('library-sort-control'))
+    await runTimers(50)
+    const listbox = screen.getByRole('listbox')
+    fireEvent.click(within(listbox).getByRole('option', { name: 'Affinity' }))
+    await runTimers(50)
+
+    // Exactly one new fetch: page 0 of the affinity order.
+    expect(tracks()).toHaveLength(2)
+    expect(tracks()[1]?.url).toBe('/api/tracks?limit=200&offset=0&sort=affinity')
+
+    // Paging carries the same sort, so a page is a slice of one order.
+    const scroller = makeRowsVisible(200 * ROW_HEIGHT)
+    fireScroll(scroller, 200 * ROW_HEIGHT - VIEWPORT_HEIGHT)
+    await runTimers(0)
+    expect(tracks()).toHaveLength(3)
+    expect(tracks()[2]?.url).toBe('/api/tracks?limit=200&offset=200&sort=affinity')
+  })
+
+  it('the default arm keeps sending no sort parameter after a search, too', async () => {
+    const { calls } = stubFetch(respondLibrary)
+    const tracks = () => calls.filter((call) => call.url.startsWith('/api/tracks'))
+    render(viewAt('/library'))
+    await runTimers(0)
+    fireEvent.change(screen.getByRole('textbox', { name: 'library search' }), {
+      target: { value: 'Track 1' },
+    })
+    await runTimers(300)
+    expect(tracks()[1]?.url).toBe('/api/tracks?limit=200&offset=0&q=Track%201')
+    expect(tracks()[1]?.url).not.toContain('sort')
+  })
+})
+
+describe('readSurpriseSeed — the documented passthrough', () => {
+  it('reads an integer from either query position and ignores anything else', async () => {
+    const { readSurpriseSeed } = await import('./LibraryView')
+    expect(readSurpriseSeed('seed=42', '')).toBe(42)
+    expect(readSurpriseSeed('', 'seed=42')).toBe(42)
+    expect(readSurpriseSeed('seed=0', '')).toBe(0) // 0 is a seed, not "absent"
+    expect(readSurpriseSeed('seed=-7', '')).toBe(-7)
+    expect(readSurpriseSeed('', '')).toBeUndefined()
+    expect(readSurpriseSeed('seed=abc', '')).toBeUndefined()
+    expect(readSurpriseSeed('seed=4.5', 'limit=10')).toBeUndefined()
+    // The route query wins when both carry one, and a blank route value falls
+    // through to the document query.
+    expect(readSurpriseSeed('seed=1', 'seed=2')).toBe(1)
+    expect(readSurpriseSeed('seed=', 'seed=2')).toBe(2)
+  })
+})

@@ -33,6 +33,7 @@ import {
 import PlaylistsDrawer from './components/PlaylistsDrawer'
 import ProvidersTree from './components/ProvidersTree'
 import NowPlayingBar from './components/NowPlayingBar'
+import WhoamiChip from './components/WhoamiChip'
 import { apiFetch } from './lib/api'
 import { getPlayerId, subscribePlayerId } from './lib/playbackSession'
 import type { ProviderInfo } from './lib/types'
@@ -220,6 +221,14 @@ export default function App() {
               },
             }}
           />
+          {/* Intent 9 D6/U6: the identity the PROXY gave this request, read once
+              per load from GET /api/whoami (never from a client-set header —
+              invariant 25). It sits at the end of the toolbar rather than
+              replacing the title: the view title is the navigation cue, and the
+              chip is the account cue. */}
+          <Box sx={{ ml: 1, display: 'flex' }}>
+            <WhoamiChip />
+          </Box>
         </Toolbar>
       </AppBar>
       <Box sx={{ width: { md: DRAWER_WIDTH }, flexShrink: { md: 0 } }}>

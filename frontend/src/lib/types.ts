@@ -322,3 +322,29 @@ export interface StatsHistoryRow {
   source: string
   occurred_at: string
 }
+
+/** WhoamiOut — GET /api/whoami (intent 9 U6/D6). Server-side reads of
+ * D7's proxy headers: `display_name` is `null` when the proxy sent none
+ * (sonduit has no user directory and never invents one), and `is_default`
+ * is the equality `user_id == DEFAULT_USER_ID` — the arm the header chip
+ * renders as "Sonduit". */
+export interface Whoami {
+  user_id: string
+  display_name: string | null
+  is_default: boolean
+}
+
+/** SurpriseItemOut — a `TrackRow` plus the RAW affinity it was drawn with
+ * (app/api/surprise.py subclasses TrackOut, so the row fields are byte-identical
+ * to the Library's and TrackContextMenu can render them unchanged). The score is
+ * the raw affinity, never the floored sampling weight. */
+export interface SurpriseRow extends TrackRow {
+  score: number
+}
+
+/** SurpriseOut — GET /api/library/surprise. `seed` echoes the caller's seed and
+ * is `null` in the unseeded arm (the server's own entropy cannot be replayed). */
+export interface SurpriseResponse {
+  items: SurpriseRow[]
+  seed: number | null
+}

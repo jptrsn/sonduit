@@ -1,6 +1,10 @@
 """User resolution from the Ingress identity header (invariant 7)."""
 
 REMOTE_USER_HEADER = "X-Remote-User-Id"
+# The display-name arm of intent-4 D7's proxy header family (invariant 25 names
+# all three). Only ever READ server-side — the SPA never sends it — and only
+# ``app/api/whoami.py`` reads it today.
+REMOTE_USER_DISPLAY_NAME_HEADER = "X-Remote-User-Display-Name"
 DEFAULT_USER_ID = "default"
 
 

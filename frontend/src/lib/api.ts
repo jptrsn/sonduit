@@ -18,6 +18,8 @@ import type {
   QueueSnapshotMirror,
   StatsHistoryRow,
   StatsSummary,
+  SurpriseResponse,
+  Whoami,
 } from './types'
 
 const API_SEGMENT = '/api'
@@ -146,4 +148,25 @@ export async function getStatsSummary(days: number): Promise<StatsSummary> {
  * invariant-25 rule as getStatsSummary. */
 export async function getStatsHistory(limit: number): Promise<StatsHistoryRow[]> {
   return apiFetch<StatsHistoryRow[]>(`/stats/history?limit=${limit}`)
+}
+
+/** GET /api/whoami — the identity the proxy gave this request (intent 9 U6/D6).
+ * This call is the reason invariant 25 needs an extended pin: the chip it feeds
+ * DISPLAYS an identity, so a future "optimization" that passed the user id as a
+ * parameter (or set the header so the server would echo it back) would turn the
+ * server's read into client input. It is an `apiFetch` call like every other and
+ * sends no identity header — `backend/tests/test_whoami_api.py` pins that the
+ * server ignores a `?user_id=` too. */
+export async function getWhoami(): Promise<Whoami> {
+  return apiFetch<Whoami>('/whoami')
+}
+
+/** GET /api/library/surprise?limit=&seed= — D5's weighted draw, returned as
+ * `TrackOut` rows plus the raw affinity (U4's shape, so U6's Library rendering is
+ * pure reuse). `seed` is optional and only ever forwarded when the caller has
+ * one: absent means the server draws from its own entropy and echoes `seed: null`.
+ * Zero writes server-side (invariant 38) — "a surprise is not a play". */
+export async function getSurprise(limit: number, seed?: number): Promise<SurpriseResponse> {
+  const query = seed === undefined ? `limit=${limit}` : `limit=${limit}&seed=${seed}`
+  return apiFetch<SurpriseResponse>(`/library/surprise?${query}`)
 }
