@@ -256,13 +256,15 @@ CHANGES REQUESTED; all five findings reproduced before acting)
     each is 1-3 lines in code this unit owns.
 
 GATES
-  Round 2 (after the review fixes), `cd backend && uv run pytest -q`:
-    1760 passed, 1 warning in 221.30s (exit 0)
+  Code head `26f0791` (after the review fixes; the only later commit on this
+  branch edits this report file and no code), `cd backend && uv run pytest -q`:
+    1760 passed, 1 warning in 216.29s (exit 0)
     Baseline measured in a clean `git worktree` at develop@7d93c7f (this unit's
     changes absent, `frontend/dist` absent): `1758 passed, 1 warning in 201.26s
     (exit 0)` → +2 = the two tests added here, nothing else moved.
-  Round 1 was `1760 passed, 1 warning in 215.91s (exit 0)`; the independent
-  reviewer's own run on the round-1 head: `1760 passed, 1 warning in 230.59s`.
+  Round 1 head `59d0355` was `1760 passed, 1 warning in 215.91s (exit 0)`; the
+  independent reviewer's own run on that head: `1760 passed, 1 warning in
+  230.59s`. `test_app_packaging.py` alone: `13 passed`.
   `cd backend && uv run ruff check .`:
     All checks passed!
   `cd backend && uv run ruff format --check .`:
