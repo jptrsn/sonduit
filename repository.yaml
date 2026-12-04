@@ -1,0 +1,17 @@
+# App repository manifest (HA apps docs, "Repository configuration"; intent
+# F7). Without this file at the repository root the Supervisor does not load
+# the repo as an app source at all, so nothing in `app/` is reachable from the
+# store. Only `name` is required by the spec; `url` and `maintainer` are the
+# D-approved defaults from .ai-dlc/app-distribution/intent.md.
+#
+# `url` is load-bearing: the Supervisor derives the repository ID from the
+# source URL (first 8 chars of its SHA-1), so this value must stay the URL
+# users actually add — changing it makes an installed instance see a different
+# repository. Pinned by test_repository_yaml_present_and_valid in
+# backend/tests/test_app_packaging.py, which also cross-checks it against the
+# `image` registry path in app/config.yaml.
+name: "Sonduit"
+url: "https://github.com/jptrsn/sonduit"
+# The GitHub noreply address keeps the maintainer contact real without
+# publishing a personal address.
+maintainer: "jptrsn <jptrsn@users.noreply.github.com>"

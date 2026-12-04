@@ -459,3 +459,78 @@ def test_every_env_var_the_backend_reads_is_a_ui_option_or_dev_only():
         + " — add it to app/config.yaml options+schema, or to DEV_ONLY_ENV_VARS"
         " with the Supervisor-injected/dev-host WHY"
     )
+
+
+# ------------------------------------------------- app-distribution U2 additions
+
+REPOSITORY_MANIFEST = REPO_ROOT / "repository.yaml"
+
+# unit-02 frozen contract / intent F7 verbatim (the D-approved defaults).
+# `url` is load-bearing, not cosmetic: the Supervisor derives the repository ID
+# from it (first 8 chars of SHA-1 of the source URL), so changing it makes an
+# installed instance see a *different* repository — it must be the clone URL
+# users actually add. `maintainer` uses the GitHub noreply address so the
+# contact is real without publishing a personal one.
+REPOSITORY_MANIFEST_KEYS = {
+    "name": "Sonduit",
+    "url": "https://github.com/jptrsn/sonduit",
+    "maintainer": "jptrsn <jptrsn@users.noreply.github.com>",
+}
+
+
+def _top_level_entries(text: str) -> dict[str, str]:
+    """`{key: value}` for the unindented `key: value` lines of a flat YAML
+    mapping — comments and blank lines skipped, surrounding quotes stripped.
+    Nested blocks contribute only their own key (the indented lines are not
+    top-level). Dependency-free like the other parsers in this module."""
+    entries: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", line)
+        if match:
+            entries[match.group(1)] = match.group(2).strip("\"'")
+    return entries
+
+
+def test_repository_yaml_present_and_valid():
+    # Intent F7 (HA apps docs, "Repository configuration"): a repo without
+    # `repository.yaml` at its root is not loaded as an app repository at all,
+    # so this file gates every store install — U03's image and U06's runbook
+    # are unreachable without it. Pinned because nothing in the app code can
+    # notice its absence: the failure is a Supervisor-side "repo not found".
+    assert REPOSITORY_MANIFEST.exists(), (
+        "repository.yaml missing at the repository root — the Supervisor will not add "
+        "this repo as an app source (intent F7)"
+    )
+    entries = _top_level_entries(REPOSITORY_MANIFEST.read_text())
+    # Harness guard (AGENTS.md negative-result rule): the three required keys are
+    # asserted present before any claim about the absence of other keys.
+    for key, value in REPOSITORY_MANIFEST_KEYS.items():
+        assert entries.get(key), f"repository.yaml {key} is missing or empty"
+        assert entries[key] == value, (
+            f"repository.yaml {key} must be {value!r}, got {entries.get(key)!r}"
+        )
+    extra = sorted(set(entries) - set(REPOSITORY_MANIFEST_KEYS))
+    assert not extra, (
+        f"unexpected keys in repository.yaml: {extra} — the app-repository manifest"
+        " carries exactly name, url and maintainer"
+    )
+    # Corroboration rather than a tautology: the store source and the image the
+    # app pulls must name the same GitHub project, so renaming one side alone
+    # (owner move, repo rename) fails here instead of shipping a store entry
+    # whose image cannot be pulled.
+    config = _top_level_entries(CONFIG.read_text())
+    image = config.get("image")
+    assert image, "image key missing from app/config.yaml"
+    owner = image.rsplit("/", 1)[0].removeprefix("ghcr.io/")
+    assert entries["url"] == f"https://github.com/{owner}/sonduit", (
+        f"repository.yaml url must be the clone URL matching app/config.yaml image {image!r}"
+    )
+    # D1: the app folder stays `app/`. The Supervisor finds apps at any depth
+    # (intent D1), so folder/slug alignment is convention, not a requirement —
+    # these two lines document that the folder is `app/` while the slug is
+    # `sonduit`, and that moving it (churning this module's frozen path
+    # constants) buys nothing at install time.
+    assert config.get("slug") == "sonduit", "app/config.yaml slug must stay 'sonduit' (D1)"
+    assert config.get("name") == "Sonduit", "app/config.yaml name must stay 'Sonduit' (D1)"
