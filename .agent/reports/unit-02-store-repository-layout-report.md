@@ -70,7 +70,10 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/
     `options:` blocks) correctly — proven by mutation: setting
     `image: ghcr.io/otherowner/sonduit` fails with
     `repository.yaml url must be the clone URL matching app/config.yaml image
-    'ghcr.io/otherowner/sonduit'`, and commenting the `image:` line out fails
+    'ghcr.io/otherowner/sonduit'` (round-0 wording; the assertion message now
+    reads "url (the store homepage) must name the same GitHub project as
+    app/config.yaml image …" after round 1 F1 — the assertion itself is
+    unchanged), and commenting the `image:` line out fails
     with `image key missing from app/config.yaml`.
   - D1 lines verified by mutation, not by reading: `slug: sonduit-app` →
     `app/config.yaml slug must stay 'sonduit' (D1)`; `name: Sonduit HA` →
@@ -150,11 +153,14 @@ DEVIATIONS — anything not done as the unit specified
   - **The pin asserts exact values and an exact key set; the contract asked for
     "present and non-empty".** The frozen wording is "the three keys are
     present and non-empty". A presence-only test passes with `name: "x"` or
-    with `url` repointed at a fork, which is the failure this unit exists to
-    prevent (intent F7: the repository ID is the SHA-1 of that URL). I kept the
-    presence/non-empty assertions (and their order, so the harness guard is
-    real) and added value-equality against a `REPOSITORY_MANIFEST_KEYS`
-    constant plus "no unexpected top-level keys". The extra strictness is
+    with `url` repointed at a fork. I kept the presence/non-empty assertions
+    (and their order, so the harness guard is real) and added value-equality
+    against a `REPOSITORY_MANIFEST_KEYS` constant plus "no unexpected top-level
+    keys". (Round 0 justified this by the repository-ID mechanism; see Review
+    round 1 F1 — that mechanism belongs to the operator-typed string, so the
+    justification is now "the frozen value is the store homepage and must stay
+    the project's real one", which is the reviewer's own conclusion. The
+    strictness itself stands.) The extra strictness is
     additive: the contract's own assertion still runs first. If the maintainer
     wants presence-only, deleting the two extra assertions is the whole change.
   - **One extra corroboration beyond the contract, and it is a coupling I chose
@@ -162,7 +168,10 @@ DEVIATIONS — anything not done as the unit specified
     `app/config.yaml` (the D1 documentation lines). I added a cross-check that
     `repository.yaml` `url` matches the owner in `app/config.yaml` `image`
     (`ghcr.io/<owner>/sonduit`), because a repo move or image rename on one
-    side alone would otherwise ship a store entry whose image cannot be pulled.
+    side alone leaves the store listing linking to a repo that is not where the
+    app's image comes from. (Round 0 called this "a store entry whose image
+    cannot be pulled", which confused the display link with the pull path — see
+    Review round 1 F1; the coupling and its mutation evidence are unchanged.)
     Consequence a reviewer should weigh: if the image is ever renamed without
     moving the repo (or U03's build changes the registry path), this test fails
     and both files must move together. Mutation evidence above; a commented-out
@@ -195,10 +204,14 @@ DEVIATIONS — anything not done as the unit specified
 
 GATES
   Code head is the commit adding `repository.yaml`, the docs sections and the
-  one test; the only later commit on this branch adds this report file and
-  touches no code.
+  one test; later commits on this branch add this report file and the round-1
+  review revisions, and the round-1 revisions touch no product code (a comment
+  block, the docstring/parser of the pin's own helper, its assertion messages,
+  and README/`long_description` prose).
   `cd backend && uv run pytest -q`:
-    1761 passed, 1 warning in 199.98s (0:03:19) — exit 0
+    1761 passed, 1 warning in 218.65s (0:03:38) — exit 0 (re-run at the round-1
+    head; unchanged count — round 1 added assertions inside
+    `test_repository_yaml_present_and_valid`, not a new test)
     (the warning is the pre-existing `fastapi/testclient.py` Starlette
     deprecation notice, present at `develop` too)
     Baseline measured in a clean `git worktree` at develop@631e882 with only
@@ -266,9 +279,12 @@ BLOCKERS — anything raised in .agent/blockers.md or escalated
     1. `.agent/invariants.md` has no invariant for `repository.yaml`, so the
        durable rule currently lives only in the test and this report. Candidate
        for the maintainer if one is wanted (the WHAT: the root manifest's three
-       keys and their coupling to `app/config.yaml` `image`; the WHY: the
-       repository ID is a hash of `url`, so drift silently forks the store
-       source). I did not append one: per AGENTS.md `invariants.md` is
+       keys and their coupling to `app/config.yaml` `image`; the WHY, corrected
+       in round 1: the manifest `url` is the store listing's homepage, while the
+       identifier that keys an installed source is a hash of the string the
+       operator **types** — so the drift worth guarding is homepage/image
+       incoherence in this file, and URL exactness in the README). I did not
+       append one: per AGENTS.md `invariants.md` is
        human-owned, and this unit established no must-not-undo rule beyond
        F7/D1, which the intent already records.
     2. `docs/install-ha.md` is referenced by README (this unit) and will
@@ -285,3 +301,99 @@ BLOCKERS — anything raised in .agent/blockers.md or escalated
 No append to `.agent/invariants.md` — see FINDINGS 1 for the candidate and the
 reason it is the maintainer's call. The durable artifact from this unit is
 `test_repository_yaml_present_and_valid`.
+
+## Review round 1
+
+Reviewer: independent agent on head `62f2206eb839`, verdict **CHANGES REQUESTED**
+(one major, two minors). All three findings were reproduced against the primary
+source *before* acting, per AGENTS.md ("verify claims against the code"), and all
+three were accepted. No finding was rebutted.
+
+- **F1 (major, fact): accepted and fixed (this commit).** The reviewer is right
+  and my WHY was wrong. I verified the owning implementation myself at
+  `home-assistant/supervisor` `2026.11.0`: `supervisor/store/utils.py:12-15`
+  `get_hash_from_repository` = `sha1(name.lower())[:8]`; `store/repository.py:64-68`
+  `_create_custom` calls it on `repository` — **the string the operator typed in
+  the add-repository dialog** — and hands that same string to
+  `RepositoryCustom(...)` → `store/repository.py:269-275` → `GitRepo(coresys,
+  local_path, url)`, which `store/git.py:39` parses with `RE_REPOSITORY` and uses
+  for `clone()`/`_sync_origin_remote_url`. The manifest never enters the clone
+  path. `store/repository.py:95-97` `Repository.url = self.data.get(ATTR_URL,
+  self.source)` — this key is the **store listing's homepage link**, falling back
+  to the typed source; it reaches the UI at `api/store.py:171` and nothing else.
+  So a repointed manifest `url` is a wrong store link, not a silently forked
+  source. Fixed the comment blocks in `repository.yaml` and
+  `backend/tests/test_app_packaging.py` (the constant above `REPOSITORY_MANIFEST_KEYS`
+  and the corroboration comment), and reworded the corroboration's failure
+  message to "must name the same GitHub project as … image" instead of "the clone
+  URL matching … image", because the manifest `url` is not a clone URL. The keys
+  and the pins are kept exactly as the reviewer recommended: `url` remains the
+  D-approved frozen value and the project's real homepage, and the `image`
+  coupling stays as a cheap owner-consistency check with a *correct* rationale
+  (a one-sided owner rename desynchronises the store link from the pull source —
+  a real defect, just not "the image cannot be pulled").
+  - **Spec mismatch recorded here rather than fixed in `.ai-dlc/`** (human-owned,
+    `AGENTS.md`): the sentence was inherited verbatim from the frozen contract at
+    `.ai-dlc/app-distribution/unit-02-store-repository-layout.md:26-27` — "A
+    changed `url` changes the Supervisor's repository ID — it must match the
+    actual clone URL users add" — which itself traces to intent F7
+    (`.ai-dlc/app-distribution/intent.md:159-164`, "the repository ID is the
+    first 8 chars of SHA-1 of the **source URL**", cited to
+    contributors.home-assistant.io). The Supervisor's code says the hashed input
+    is the operator-typed source string, not the manifest's `url` key. Both
+    readings are named; the code was chosen. The intent's own D1 cites
+    contributors.home-assistant.io too, so this is a docs-prose imprecision the
+    elaboration inherited — one sentence in two files, not a contract fork, and
+    therefore not `needs-human`.
+  - **The correction strengthens, not weakens, two other lines of this PR.** The
+    README/`long_description` "paste, don't retype" instruction is the
+    load-bearing one (F1's own observation), and F3's correction is what keeps it
+    honest rather than over-strict.
+- **F2 (minor, fact): accepted and fixed (this commit).** Reproduced locally
+  first: `{'name': 'Sonduit" # store name', 'url': 'https://x/y'}`, exactly as the
+  reviewer showed, and my docstring's "comments … skipped" claim was false for
+  trailing comments. I did **not** take the reviewer's suggested regex verbatim:
+  `(?:#.*)?$` cuts at any `#`, so `maintainer: "a#b" # contact` would parse as
+  `a` — a *false-red on a value the frozen contract could legitimately contain*
+  (an email-style contact can carry a `#`). The shipped parser is quote-aware: a
+  quoted value is opaque, and a bare value's trailing comment must be preceded by
+  whitespace (matching YAML's own rule and the `(#.*)?$` tolerance of the
+  `_block_keys`/`_block_entries` this module already uses). Verified by mutation,
+  not by reading the diff:
+  - reverting the regex to round-1's `(?:\s+\#.*)?\s*$`-less form → the new
+    **in-test self-check** fails naming the symptom
+    (`parser self-check failed: {'name': '"Sonduit" # store name', …}`), which is
+    what makes this a settled behaviour rather than an untested docstring claim;
+  - `url: "…" # canonical clone URL` (the exact edit F1 invites) → **passes**;
+  - `maintainer: "jptrsn#1 <…>"` → fails on the **value**
+    (`must be 'jptrsn <jptrsn@users.noreply.github.com>', got
+    'jptrsn#1 <jptrsn@users.noreply.github.com>'`), i.e. the `#` survived parsing
+    and the pin reported the real cause;
+  - `url:` line deleted → still `repository.yaml url is missing or empty`, so the
+    round-1 red-on-removal evidence still holds.
+  Everything restored byte-identical (`restored: True`).
+- **F3 (nit, judgment): accepted and fixed (this commit).** The reviewer's
+  correction matches the code I read at the same time — `name.lower()` precedes
+  the SHA-1 — so "a re-typed variant is a different repository" was false for a
+  case-only variant. Both README step 1 and the `long_description` sentence now
+  say capitalisation is free and name what actually forks the source: the
+  trailing slash and the `#branch` suffix. The `#branch` claim is verified, not
+  remembered: `supervisor/validate.py:63`
+  `RE_REPOSITORY = ^(?P<url>[^#\s]+)(?:#(?P<branch>[\w\-./]+))?$`, so `#branch`
+  is stripped before the clone and stays in the hashed string. Intent F7's
+  non-goals park the `#branch` beta channel, so the README warns rather than
+  documents it.
+- **Reviewer answers adopted as written:** keep "no extra keys" (the contract's
+  own words), keep the `image` corroboration with the corrected rationale, and
+  the `supervisor_add_addon_repository` badge variant stays because that is what
+  my.home-assistant.io serves and the contract names it verbatim. The reviewer's
+  independent runs matched my reported gate tails exactly (1761 passed / 14
+  passed / ruff clean / 136 formatted / contract-check PASS with the same 6 WARNs),
+  so no gate evidence needed re-litigating.
+- **GATES re-run tails (this head):** `cd backend && uv run pytest -q` → see the
+  GATES section below (updated); `uv run ruff check .` → `All checks passed!`;
+  `uv run ruff format --check .` → `136 files already formatted`.
+- **OBSERVED additions:** the four mutations listed under F2 above, and the
+  `home-assistant/supervisor` `2026.11.0` source reads under F1 (`store/utils.py`,
+  `store/repository.py`, `store/git.py`, `store/validate.py`, `validate.py`,
+  `api/store.py`) — read from the pinned-version raw sources, not docs prose.

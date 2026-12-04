@@ -4,12 +4,19 @@
 # store. Only `name` is required by the spec; `url` and `maintainer` are the
 # D-approved defaults from .ai-dlc/app-distribution/intent.md.
 #
-# `url` is load-bearing: the Supervisor derives the repository ID from the
-# source URL (first 8 chars of its SHA-1), so this value must stay the URL
-# users actually add — changing it makes an installed instance see a different
-# repository. Pinned by test_repository_yaml_present_and_valid in
+# `url` is the store listing's homepage link, not the clone source and not the
+# image source: Supervisor's `Repository.url` is `data.get(ATTR_URL, source)`
+# (supervisor/store/repository.py:95-97), i.e. this key or, when absent, the
+# URL the operator added. The identifier that keys an installed source is
+# sha1(source)[:8] of the string typed into the add-repository dialog
+# (supervisor/store/utils.py:12-15, lowercased first), and that same typed
+# string is the git clone URL — the manifest never enters the clone path. So
+# the exact-string discipline belongs to README/long_description, which name
+# what to type; this value only has to stay the project's real homepage. It is
+# pinned by test_repository_yaml_present_and_valid in
 # backend/tests/test_app_packaging.py, which also cross-checks it against the
-# `image` registry path in app/config.yaml.
+# `image` registry path in app/config.yaml, because a one-sided owner rename
+# would leave the store page linking to a repo that is not the image's source.
 name: "Sonduit"
 url: "https://github.com/jptrsn/sonduit"
 # The GitHub noreply address keeps the maintainer contact real without

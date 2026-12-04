@@ -84,9 +84,11 @@ onboarded.
 1. **Add the repository** — open the badge above (or Settings → Apps →
    ⋮ → **Repositories** → **Add**) and add
    `https://github.com/jptrsn/sonduit`. The Supervisor clones the repo and
-   lists a **Sonduit** section. Enter the URL exactly as above: the Supervisor
-   identifies a source by a hash of its URL (intent F7), so a re-typed variant
-   is a different repository to it.
+   lists a **Sonduit** section. What you type is what identifies and locates
+   the source — the hash keys on it as typed (lowercased first, so
+   capitalisation is free) and git clones from it, less an optional `#branch`
+   suffix. So a trailing slash or a `#branch` makes it a *different* source:
+   paste rather than retype.
 2. **Install** — open the new **Sonduit** section in the store and install the
    app. The image pulls from `ghcr.io/jptrsn/sonduit` (see the note below).
 3. **Configure** — after install, set the options in

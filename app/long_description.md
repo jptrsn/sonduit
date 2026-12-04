@@ -16,9 +16,10 @@ Install it from the Home Assistant store by adding this repository as an app
 source — [https://github.com/jptrsn/sonduit](https://github.com/jptrsn/sonduit)
 (Settings → Apps → ⋮ → **Repositories** → Add, then install the **Sonduit**
 section it creates). Home Assistant OS/Supervised and a working Music
-Assistant install are required. Enter the repository URL exactly as above: the
-Supervisor identifies the source by a hash of that URL, so a re-typed variant
-is a different repository.
+Assistant install are required. Paste rather than retype the URL: what you
+type is the identifier the Supervisor hashes and the address it clones from
+(capitalisation is free — it lowercases first — but a trailing slash or a
+`#branch` suffix makes it a different source).
 
 ## Configuration
 
