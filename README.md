@@ -64,11 +64,45 @@ Music Assistant ◀────────── app/ma/   (websocket client)
 | `backend/` | FastAPI app (`backend/app/`), tests (`backend/tests/`), uv project |
 | `frontend/` | React SPA (Vite + MUI), unit + Playwright e2e tests |
 | `app/` | HA App packaging: `config.yaml` (manifest/options), `Dockerfile` |
+| `repository.yaml` | HA **app repository** manifest — makes this repo addable as a store source |
 | `docs/` | HA bridge automations + smoke checklist, offline-sync guide, factory docs |
 | `project_specification.md` | The spec: architecture, schema, design decisions |
 | `.ai-dlc/` | Intent + unit specs (the build chain behind each feature) |
 | `.agent/` | Invariants, blockers, verification protocol, phase reports |
 | `docker-compose.yml` | Standalone dev/deploy compose file |
+
+## Install on Home Assistant
+
+This repository is an HA **app repository** (`repository.yaml` at the root,
+`app/` holding the app manifest), so it installs from the Home Assistant
+store. Requires Home Assistant OS/Supervised and the
+[Music Assistant](https://music-assistant.io/) app or add-on installed and
+onboarded.
+
+[![Open your Home Assistant instance and show the add app repository dialog.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjptrsn%2Fsonduit)
+
+1. **Add the repository** — open the badge above (or Settings → Apps →
+   ⋮ → **Repositories** → **Add**) and add
+   `https://github.com/jptrsn/sonduit`. The Supervisor clones the repo and
+   lists a **Sonduit** section. What you type is what identifies and locates
+   the source — the hash keys on it as typed (lowercased first, so
+   capitalisation is free) and git clones from it, less an optional `#branch`
+   suffix. So a trailing slash or a `#branch` makes it a *different* source:
+   paste rather than retype.
+2. **Install** — open the new **Sonduit** section in the store and install the
+   app. The image pulls from `ghcr.io/jptrsn/sonduit` (see the note below).
+3. **Configure** — after install, set the options in
+   Settings → Apps → Sonduit → Configuration. Every option, its default and
+   why it matters is in the [option table](#as-a-home-assistant-app-the-real-target)
+   below; the full first-install runbook with recommended values and a smoke
+   checklist is `docs/install-ha.md` (lands with unit U06 of this intent).
+
+**Availability note:** the store path also needs the image to be built and
+published at `ghcr.io/jptrsn/sonduit` with the ghcr package public — that is
+the rest of this intent (U03's build pipeline; package visibility is an
+operator duty per intent F10, tracked in the distribution-duties issue). Until
+it lands the store entry cannot install, so use the Compose path below to run
+Sonduit today.
 
 ## Running
 

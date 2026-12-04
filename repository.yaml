@@ -1,0 +1,24 @@
+# App repository manifest (HA apps docs, "Repository configuration"; intent
+# F7). Without this file at the repository root the Supervisor does not load
+# the repo as an app source at all, so nothing in `app/` is reachable from the
+# store. Only `name` is required by the spec; `url` and `maintainer` are the
+# D-approved defaults from .ai-dlc/app-distribution/intent.md.
+#
+# `url` is the store listing's homepage link, not the clone source and not the
+# image source: Supervisor's `Repository.url` is `data.get(ATTR_URL, source)`
+# (supervisor/store/repository.py:95-97), i.e. this key or, when absent, the
+# URL the operator added. The identifier that keys an installed source is
+# sha1(source)[:8] of the string typed into the add-repository dialog
+# (supervisor/store/utils.py:12-15, lowercased first), and that same typed
+# string is the git clone URL — the manifest never enters the clone path. So
+# the exact-string discipline belongs to README/long_description, which name
+# what to type; this value only has to stay the project's real homepage. It is
+# pinned by test_repository_yaml_present_and_valid in
+# backend/tests/test_app_packaging.py, which also cross-checks it against the
+# `image` registry path in app/config.yaml, because a one-sided owner rename
+# would leave the store page linking to a repo that is not the image's source.
+name: "Sonduit"
+url: "https://github.com/jptrsn/sonduit"
+# The GitHub noreply address keeps the maintainer contact real without
+# publishing a personal address.
+maintainer: "jptrsn <jptrsn@users.noreply.github.com>"

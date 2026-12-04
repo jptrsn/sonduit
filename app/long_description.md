@@ -10,6 +10,17 @@ indexes tracks into a local SQLite database lazily (only what you actually
 play, rate, or put on a playlist), and exposes playlists and a sync API to
 independent mobile clients.
 
+## Installing
+
+Install it from the Home Assistant store by adding this repository as an app
+source — [https://github.com/jptrsn/sonduit](https://github.com/jptrsn/sonduit)
+(Settings → Apps → ⋮ → **Repositories** → Add, then install the **Sonduit**
+section it creates). Home Assistant OS/Supervised and a working Music
+Assistant install are required. Paste rather than retype the URL: what you
+type is the identifier the Supervisor hashes and the address it clones from
+(capitalisation is free — it lowercases first — but a trailing slash or a
+`#branch` suffix makes it a different source).
+
 ## Configuration
 
 Sonduit is configured through environment variables, all with sane

@@ -459,3 +459,119 @@ def test_every_env_var_the_backend_reads_is_a_ui_option_or_dev_only():
         + " — add it to app/config.yaml options+schema, or to DEV_ONLY_ENV_VARS"
         " with the Supervisor-injected/dev-host WHY"
     )
+
+
+# ------------------------------------------------- app-distribution U2 additions
+
+REPOSITORY_MANIFEST = REPO_ROOT / "repository.yaml"
+
+# unit-02 frozen contract / intent F7 verbatim (the D-approved defaults).
+# `url` is the store listing's homepage link (Supervisor Repository.url =
+# data[url], else the URL the operator added — store/repository.py:95-97), not
+# the clone source: the repository ID is sha1(source)[:8] of the string TYPED in
+# the add-repository dialog, lowercased first (store/utils.py:12-15), and that
+# typed string is also the git clone URL. So the exact-string discipline that
+# actually decides whether an install works lives in README/long_description;
+# this pin keeps the homepage honest and consistent with `image`. `maintainer`
+# uses the GitHub noreply address so the contact is real without publishing a
+# personal one.
+REPOSITORY_MANIFEST_KEYS = {
+    "name": "Sonduit",
+    "url": "https://github.com/jptrsn/sonduit",
+    "maintainer": "jptrsn <jptrsn@users.noreply.github.com>",
+}
+
+
+# A quoted value is opaque (a `#` inside it survives); a bare value may carry a
+# trailing comment, which needs whitespace before the `#` to be a comment.
+# Mirrors what _block_keys/_block_entries tolerate for their own blocks.
+_TOP_LEVEL_ENTRY = re.compile(
+    r"""^(?P<key>[A-Za-z_][A-Za-z0-9_]*):\s*
+        (?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<raw>.*?))
+        (?:\s+\#.*)?\s*$""",
+    re.VERBOSE,
+)
+
+
+def _top_level_entries(text: str) -> dict[str, str]:
+    """`{key: value}` for the unindented `key: value` lines of a flat YAML
+    mapping — whole-line and trailing comments skipped, quotes stripped.
+
+    A quoted value is opaque, so `maintainer: "a#b" # contact` yields `a#b`
+    rather than `a`. Dependency-free like the other parsers in this module."""
+    entries: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = _TOP_LEVEL_ENTRY.match(line)
+        if not match:
+            continue
+        groups = match.groupdict()
+        value = next(
+            (groups[name] for name in ("dq", "sq", "raw") if groups[name] is not None),
+            "",
+        )
+        entries[groups["key"]] = value.strip()
+    return entries
+
+
+def test_repository_yaml_present_and_valid():
+    # Intent F7 (HA apps docs, "Repository configuration"): a repo without
+    # `repository.yaml` at its root is not loaded as an app repository at all,
+    # so this file gates every store install — U03's image and U06's runbook
+    # are unreachable without it. Pinned because nothing in the app code can
+    # notice its absence: the failure is a Supervisor-side "repo not found".
+    #
+    # Harness self-check first (AGENTS.md negative-result rule): confirm the
+    # parser sees what it claims about a file BEFORE trusting what it reports
+    # about the real one. A trailing comment must not leak into the value —
+    # round-1 review F2 found it did, turning `url: "…" # note` into a wrong
+    # *value* failure — and a `#` inside quotes must survive intact.
+    probe = _top_level_entries(
+        'name: "Sonduit" # store name\nurl: https://x/y # homepage\n'
+        'maintainer: "a#b" # contact\n# whole-line comment\n\nslug: extra\n'
+    )
+    assert probe == {
+        "name": "Sonduit",
+        "url": "https://x/y",
+        "maintainer": "a#b",
+        "slug": "extra",
+    }, f"parser self-check failed: {probe}"
+    assert REPOSITORY_MANIFEST.exists(), (
+        "repository.yaml missing at the repository root — the Supervisor will not add "
+        "this repo as an app source (intent F7)"
+    )
+    entries = _top_level_entries(REPOSITORY_MANIFEST.read_text())
+    # The three required keys are asserted present before any claim about the
+    # absence of other keys.
+    for key, value in REPOSITORY_MANIFEST_KEYS.items():
+        assert entries.get(key), f"repository.yaml {key} is missing or empty"
+        assert entries[key] == value, (
+            f"repository.yaml {key} must be {value!r}, got {entries.get(key)!r}"
+        )
+    extra = sorted(set(entries) - set(REPOSITORY_MANIFEST_KEYS))
+    assert not extra, (
+        f"unexpected keys in repository.yaml: {extra} — the app-repository manifest"
+        " carries exactly name, url and maintainer"
+    )
+    # Corroboration rather than a tautology: `url` is the store listing's
+    # homepage and `image` is the pull source, so they must name the same GitHub
+    # project — a one-sided owner rename leaves the store page linking to a repo
+    # that is not where the app's image comes from. (The manifest `url` is NOT
+    # the pull path: Supervisor's Repository.url is display metadata falling
+    # back to the operator-typed source, store/repository.py:95-97.)
+    config = _top_level_entries(CONFIG.read_text())
+    image = config.get("image")
+    assert image, "image key missing from app/config.yaml"
+    owner = image.rsplit("/", 1)[0].removeprefix("ghcr.io/")
+    assert entries["url"] == f"https://github.com/{owner}/sonduit", (
+        "repository.yaml url (the store homepage) must name the same GitHub project as"
+        f" app/config.yaml image {image!r}"
+    )
+    # D1: the app folder stays `app/`. The Supervisor finds apps at any depth
+    # (intent D1), so folder/slug alignment is convention, not a requirement —
+    # these two lines document that the folder is `app/` while the slug is
+    # `sonduit`, and that moving it (churning this module's frozen path
+    # constants) buys nothing at install time.
+    assert config.get("slug") == "sonduit", "app/config.yaml slug must stay 'sonduit' (D1)"
+    assert config.get("name") == "Sonduit", "app/config.yaml name must stay 'Sonduit' (D1)"
