@@ -81,6 +81,7 @@ add-on source, then configure:
 |---|---|---|
 | `MA_BASE_URL` | `http://homeassistant:2291` | Music Assistant base URL |
 | `MA_ACCESS_TOKEN` | — | Long-lived MA token |
+| `MA_STREAM_BASE_URL` | — | MA stream-server base for Subsonic stream/redirect URLs; empty = `MA_BASE_URL` port + 2 |
 | `SONDUIT_DATA_DIR` | `/data` | SQLite location |
 | `SUBSONIC_USERNAME` / `SUBSONIC_PASSWORD` / `SUBSONIC_API_KEYS` | — | Bootstrap the single Subsonic credential row |
 | `SONDUIT_INGRESS_ALLOWLIST` | — | **Operator duty:** set to `172.30.32.2` plus any sync-client IP before exposing ingress (`docs` in `app/config.yaml`) |
@@ -88,6 +89,15 @@ add-on source, then configure:
 | `SONDUIT_MA_PLAYLIST_MIRROR` | `"false"` | Opt-in mirror of playlists into MA builtin playlists |
 | `SONDUIT_SYNC_MEDIA_PATH` | — | Container path of the read-only media map mount |
 | `SONDUIT_MA_LOCAL_PATH` | — | MA's local-library scan root (enables offline sync) |
+
+Five further variables the backend reads are deliberately **not** options:
+`HA_WS_URL` / `HA_BASE_URL` / `HA_ACCESS_TOKEN` (the dev-host HA WebSocket
+connection — under the Supervisor the token is the Supervisor-injected
+`SUPERVISOR_TOKEN` instead), `SUPERVISOR_TOKEN` (Supervisor-injected standard),
+and `SONDUIT_STATIC_DIR` (dev-host SPA directory override). They are
+Supervisor-injected or dev-host-only, so a UI field would be a footgun;
+`test_every_env_var_the_backend_reads_is_a_ui_option_or_dev_only` pins every
+backend env read to these five ∪ the options above.
 
 ### With Docker Compose (dev / standalone)
 

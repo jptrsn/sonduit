@@ -36,6 +36,14 @@ map:
 options:
   MA_BASE_URL: http://homeassistant:2291
   MA_ACCESS_TOKEN: ""
+  # MA stream-server base (app-distribution U01, config-UI parity D6):
+  # overrides the base used for Subsonic stream/redirect URLs. Empty (the
+  # default) because app/ma/config.py derives it as MA_BASE_URL with its port
+  # + 2 (MA's stream-server default) when unset — the option is only needed
+  # when the stream server does not follow that rule, and the operator must
+  # then be able to point it at a LAN-reachable address without shell access
+  # (U06 runbook prerequisite).
+  MA_STREAM_BASE_URL: ""
   SONDUIT_DATA_DIR: /data
   # Subsonic credential bootstrap (subsonic-api intent, D2): the lifespan
   # in app/main.py reads these three env vars after migrate() and upserts
@@ -91,6 +99,7 @@ options:
 schema:
   MA_BASE_URL: str
   MA_ACCESS_TOKEN: password
+  MA_STREAM_BASE_URL: str
   SONDUIT_DATA_DIR: str
   SUBSONIC_USERNAME: str
   SUBSONIC_PASSWORD: password
