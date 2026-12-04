@@ -1,0 +1,126 @@
+# Sonduit
+
+A containerized [Home Assistant](https://www.home-assistant.io/) App (sidecar
+service) that sits in front of [Music Assistant](https://music-assistant.io/):
+a media metadata, smart-playlist, and offline-sync engine. Playback and output
+are handled entirely by Music Assistant and Home Assistant media player
+entities — Sonduit only owns metadata, playlists, and sync.
+
+**MVP candidate.** The full v1 intent sequence (backend foundation, lazy
+indexing + telemetry, playlist engine, Ingress UI, playback-plan API,
+Subsonic API, HA media-player bridge, local-file sync, multi-user stats) is
+constructed and merged on `develop`. Remaining MVP tails are the human smoke
+checklists (`docs/ha-bridge.md`, the container build under the tests-only
+policy, and the operator duties noted below).
+
+## Features
+
+- **Library & browsing** — provider-agnostic track/album/artist browsing,
+  search, and a virtualized three-pane React/MUI UI served under the HA
+  Ingress path.
+- **Smart playlists** — a JSON rule grammar compiled to SQL, plus static
+  playlists, per-user CRUD, and a rule editor in the UI. Optionally mirrored
+  into MA builtin playlists so they appear in the HA media browser
+  (`SONDUIT_MA_PLAYLIST_MIRROR`, opt-in).
+- **Playback plans** — provider-agnostic plans resolved through Music
+  Assistant; playback delegates to `player_queues/play_media`, so stream URLs
+  stay MA's business.
+- **Subsonic-compatible API** — `/rest/*` envelope, auth, catalog,
+  annotations/star/rating/scrobble/now-playing, playlists, and media
+  redirects, for clients like Symfonium.
+- **HA media-player bridge** — `sonduit_command` WebSocket events for
+  `play_playlist` / `sync_playlists`, and `sonduit_playback` events for HA
+  automations. Copy-paste automations in `docs/ha-bridge.md`.
+- **Offline sync** — versioned per-playlist manifests and signed-302 file
+  redirects over the HA media map, for local-library files
+  (`docs/offline-sync.md`).
+- **Per-user stats & discovery** — playback history (server- and
+  client-reconciled), listening stats, an affinity score, and a weighted
+  "Surprise me" sampler.
+- **Multi-user** — per-user playlists, ratings, history, and stats;
+  single-user installs simply see one user.
+
+## Architecture
+
+```
+Home Assistant ──WS──▶ app/ha/        (event listener + command transport)
+React/MUI SPA  ─HTTP─▶ app/api/       (FastAPI, /api/*)   app/subsonic/ (/rest/*)
+Subsonic apps  ─HTTP─▶      │          app/sync/ (offline sync)
+Music Assistant ◀────────── app/ma/   (websocket client)
+                     SQLite (WAL)     app/db/ — schema + migrations
+```
+
+- Backend: FastAPI + aiosqlite (WAL) + Pydantic v2, uv-managed, in
+  `backend/`.
+- Frontend: React + Vite + MUI SPA in `frontend/`, built into the image and
+  served by FastAPI under the Ingress path.
+- The image entrypoint (`app/ha_options.py`) applies the Supervisor's
+  `/data/options.json` to the environment before execing uvicorn.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `backend/` | FastAPI app (`backend/app/`), tests (`backend/tests/`), uv project |
+| `frontend/` | React SPA (Vite + MUI), unit + Playwright e2e tests |
+| `app/` | HA App packaging: `config.yaml` (manifest/options), `Dockerfile` |
+| `docs/` | HA bridge automations + smoke checklist, offline-sync guide, factory docs |
+| `project_specification.md` | The spec: architecture, schema, design decisions |
+| `.ai-dlc/` | Intent + unit specs (the build chain behind each feature) |
+| `.agent/` | Invariants, blockers, verification protocol, phase reports |
+| `docker-compose.yml` | Standalone dev/deploy compose file |
+
+## Running
+
+### As a Home Assistant App (the real target)
+
+Requires the Music Assistant add-on. Point the Supervisor at this repo's
+add-on source, then configure:
+
+| Option | Default | Notes |
+|---|---|---|
+| `MA_BASE_URL` | `http://homeassistant:2291` | Music Assistant base URL |
+| `MA_ACCESS_TOKEN` | — | Long-lived MA token |
+| `SONDUIT_DATA_DIR` | `/data` | SQLite location |
+| `SUBSONIC_USERNAME` / `SUBSONIC_PASSWORD` / `SUBSONIC_API_KEYS` | — | Bootstrap the single Subsonic credential row |
+| `SONDUIT_INGRESS_ALLOWLIST` | — | **Operator duty:** set to `172.30.32.2` plus any sync-client IP before exposing ingress (`docs` in `app/config.yaml`) |
+| `SONDUIT_HA_PLAYBACK_EVENTS` | `"true"` | Gate `sonduit_playback` events (metadata leaves the container) |
+| `SONDUIT_MA_PLAYLIST_MIRROR` | `"false"` | Opt-in mirror of playlists into MA builtin playlists |
+| `SONDUIT_SYNC_MEDIA_PATH` | — | Container path of the read-only media map mount |
+| `SONDUIT_MA_LOCAL_PATH` | — | MA's local-library scan root (enables offline sync) |
+
+### With Docker Compose (dev / standalone)
+
+```sh
+docker compose up --build   # UI + API on http://localhost:8099
+```
+
+### Local development
+
+```sh
+# backend
+cd backend && uv sync --frozen
+uv run uvicorn app.main:app --reload
+
+# frontend (separate shell)
+cd frontend && npm ci
+npm run dev
+```
+
+The app talks to Music Assistant at `MA_BASE_URL` and Home Assistant via the
+Supervisor websocket when available; in tests both are mocked.
+
+## Testing / quality gates
+
+```sh
+cd backend  && uv run pytest -q && uv run ruff check . && uv run ruff format --check .
+cd frontend && npm run test:unit && npm run lint && npm run build && npm run test:e2e
+```
+
+Music Assistant and Home Assistant are mocked in the suite
+(`httpx` MockTransport, `MockMA`, `MockHAServer`). Container builds and the
+live-HA smoke checklist (`docs/ha-bridge.md`) are manual verification.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
