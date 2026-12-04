@@ -23,6 +23,7 @@ Guards requirements that live in the HA app docs, not in the app code:
   uvicorn in the exact form the image was verified with (unit-01 report).
 """
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -31,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO_ROOT / "app" / "Dockerfile"
 DOCKERIGNORE = REPO_ROOT / ".dockerignore"
 CONFIG = REPO_ROOT / "app" / "config.yaml"
+BACKEND_APP = REPO_ROOT / "backend" / "app"
 
 
 def _labels(text: str) -> dict[str, str]:
@@ -283,3 +285,177 @@ def test_sync_options_have_exact_defaults_and_str_schema():
     for key in ("SONDUIT_SYNC_MEDIA_PATH", "SONDUIT_MA_LOCAL_PATH"):
         _, key_line = entries[key]
         assert _why_comment_above(lines, key_line), f"{key} has no WHY comment above it"
+
+
+# ------------------------------------------------- app-distribution U1 additions
+
+
+# The dev-only allowlist (app-distribution intent D6): Supervisor-injected
+# (`SUPERVISOR_TOKEN`) or dev-host-only (the `HA_*` connection trio, the
+# `SONDUIT_STATIC_DIR` static override), so these stay out of the UI on
+# purpose. Anything NOT here and NOT an option is a drift bug.
+DEV_ONLY_ENV_VARS = frozenset(
+    {
+        "HA_WS_URL",
+        "HA_BASE_URL",
+        "HA_ACCESS_TOKEN",
+        "SUPERVISOR_TOKEN",
+        "SONDUIT_STATIC_DIR",
+    }
+)
+
+
+def _is_environ_expr(node: ast.expr) -> bool:
+    """True for ``os.environ`` or a local named ``environ`` (the parameter form
+    the app factory passes ``os.environ`` into)."""
+    while isinstance(node, ast.Attribute):
+        if node.attr == "environ":
+            return True
+        node = node.value
+    return isinstance(node, ast.Name) and node.id == "environ"
+
+
+def _environ_read(node: ast.AST) -> tuple[str, ast.expr] | None:
+    """``(form, name-expression)`` for an environment READ node, else None.
+
+    Covers ``os.environ.get(NAME)``, ``environ.get(NAME)``, ``os.getenv(NAME)``
+    and ``environ[NAME]`` — every way this backend can pull a value out of the
+    environment. ``environ[NAME] = value`` is a WRITE (the bridge in
+    ``app/ha_options.py``) and is not a read.
+    """
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "get" and _is_environ_expr(func.value):
+            return "environ.get", node.args[0] if node.args else func
+        if isinstance(func, ast.Name) and func.id == "getenv":
+            return "getenv", node.args[0] if node.args else func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr == "getenv"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "os"
+        ):
+            return "os.getenv", node.args[0] if node.args else func
+        return None
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, ast.Load)
+        and _is_environ_expr(node.value)
+    ):
+        return "environ[]", node.slice
+    return None
+
+
+def _env_read_names(root: Path) -> tuple[dict[str, list[str]], list[str]]:
+    """``({env name: ["relpath:lineno", ...]}, [unresolved descriptions])`` for
+    every environment read under ``root``.
+
+    The read forms are the four accepted by ``_environ_read``. The name is a
+    string literal *or* a same-module constant
+    (``STREAM_BASE_URL_ENV = "MA_STREAM_BASE_URL"`` — most reads in this
+    codebase pass one), so the constants are resolved from each module's
+    top-level assignments; a literal-only scan would see 6 of the 17 names and
+    could not pin the option-backed names at all. Helpers that take an
+    ``environ`` *argument* (`app/ha_options.apply_options_file`,
+    `app/main._playback_events_enabled`) are not env reads themselves, but the
+    names read through that argument are pinned the same way — they are what
+    the app-factory call sites pass ``os.environ`` for.
+
+    A read whose name cannot be resolved is reported in ``unresolved`` rather
+    than skipped: failing closed is the point, since a skipped read is exactly
+    the UI-less drift this test exists to catch.
+    """
+    names: dict[str, list[str]] = {}
+    unresolved: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        constants: dict[str, str] = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign):
+                targets, value = [node.target], node.value
+            else:
+                continue
+            if (
+                len(targets) == 1
+                and isinstance(targets[0], ast.Name)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            ):
+                constants[targets[0].id] = value.value
+        for node in ast.walk(tree):
+            read = _environ_read(node)
+            if read is None:
+                continue
+            form, arg = read
+            reason: str | None = None
+            name: str | None = None
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                name = arg.value
+            elif isinstance(arg, ast.Name):
+                name = constants.get(arg.id)
+                if name is None:
+                    reason = f"{arg.id} is not a same-module string constant"
+            else:
+                reason = "the name is not a literal or a same-module constant"
+            location = f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
+            if name is None:
+                expr = ast.unparse(arg)[:60]
+                unresolved.append(f"{location} {form}({expr}) — {reason}")
+                continue
+            names.setdefault(name, []).append(location)
+    return names, unresolved
+
+
+def test_ma_stream_option_has_exact_default_str_schema_and_why_comment():
+    # U01's own option (completion criterion 1), pinned the way U6 pinned its
+    # two: the quoted empty string is load-bearing, not cosmetic — an
+    # unquoted YAML `null` reaches the bridge as a non-string, and the
+    # empty-vs-set distinction is what keeps app/ma/config.py's port+2
+    # derivation as the default behaviour.
+    text = CONFIG.read_text()
+    options = {key: raw for key, raw, _ in _block_entries(text, "options")}
+    schema = {key: raw for key, raw, _ in _block_entries(text, "schema")}
+    assert "MA_STREAM_BASE_URL" in options, "MA_STREAM_BASE_URL missing from the options block"
+    assert options["MA_STREAM_BASE_URL"] == '""', (
+        "MA_STREAM_BASE_URL default must be the quoted empty string"
+    )
+    assert schema.get("MA_STREAM_BASE_URL") == "str", "MA_STREAM_BASE_URL schema must be str"
+    entries = {key: (raw, index) for key, raw, index in _block_entries(text, "options")}
+    _, key_line = entries["MA_STREAM_BASE_URL"]
+    assert _why_comment_above(text.splitlines(), key_line), (
+        "MA_STREAM_BASE_URL has no WHY comment above it"
+    )
+
+
+def test_every_env_var_the_backend_reads_is_a_ui_option_or_dev_only():
+    # app-distribution intent D6: config-UI parity is pinned, not
+    # aspirational. Every variable the backend reads is either an app option
+    # — an `options:` key of app/config.yaml, which the Supervisor writes to
+    # /data/options.json and the invariant-20 bridge exports under its own
+    # name (app/ha_options.py) — or a pinned dev-only name. A new read of a
+    # name in neither set fails here, so env config cannot drift back
+    # UI-less. Self-updating against the `options:` block: U05's option
+    # additions need no edit to this test.
+    reads, unresolved = _env_read_names(BACKEND_APP)
+    # Harness guard (AGENTS.md negative-result rule): before asserting the
+    # absence of unlisted names, show the scanner sees known-present ones —
+    # one literal read and one module-constant read.
+    assert {"SONDUIT_STATIC_DIR", "MA_BASE_URL", "MA_STREAM_BASE_URL"} <= set(reads), sorted(reads)
+    options = set(_block_keys(CONFIG.read_text(), "options"))
+    assert options, "options block not parsed"
+    outside = sorted(set(reads) - options - DEV_ONLY_ENV_VARS)
+    # One message for both failure kinds: a contributor's question is "what did
+    # I have to pin?", and an unnamed read needs the same answer as an unlisted
+    # one. Reporting them separately would make the first failure hide the rest.
+    problems = list(unresolved) + [
+        f"{name} ({', '.join(reads[name])}) is neither an app option nor dev-only"
+        for name in outside
+    ]
+    assert not problems, (
+        "unpinned environment reads: "
+        + "; ".join(problems)
+        + " — add it to app/config.yaml options+schema, or to DEV_ONLY_ENV_VARS"
+        " with the Supervisor-injected/dev-host WHY"
+    )

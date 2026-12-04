@@ -24,5 +24,19 @@ Clearing an option to empty leaves the environment default in effect.
 |---|---|---|
 | `MA_BASE_URL` | `http://homeassistant:2291` | Base URL of your Music Assistant instance. Sonduit talks to its command API at `{MA_BASE_URL}/api`. |
 | `MA_ACCESS_TOKEN` | *(empty)* | A long-lived Music Assistant access token (MA UI: Settings → Profile). Sent as `Authorization: Bearer <token>` on every MA call. Leave empty only if your MA install has no token auth. |
-| `MA_STREAM_BASE_URL` | API port + 2 (e.g. `http://homeassistant:2293`) | Override for the Music Assistant stream server's base URL. Only needed if the stream server does not run on the API port + 2 (MA's default). |
+| `MA_STREAM_BASE_URL` | *(empty)* → `MA_BASE_URL` with its port + 2 (e.g. `http://homeassistant:2293`) | Base URL of the Music Assistant **stream server** — the base MA serves its queue-session audio URLs from. Leave empty for the `MA_BASE_URL` port+2 derivation (MA's default); set it only when the stream server is reachable at some other address. Note: no Sonduit redirect composes a URL from it today — the Subsonic `stream`/`download` endpoints answer 302 with Home Assistant's signed `/media` URL — so setting it changes what the app reports, not yet what a client fetches. |
 | `SONDUIT_DATA_DIR` | `/data` when present, else `data/` in the working directory | Where Sonduit keeps its SQLite database (`sonduit.db`) and other persistent state, including the provider scope you configure. The container image sets this to `/data` (the app's persistent data mount). |
+
+### Dev-only variables
+
+Five variables the backend reads are intentionally **not** app options,
+because they are either injected by the Supervisor or only meaningful on a
+dev host — a UI field for them would be a footgun, not a feature:
+`HA_WS_URL`, `HA_BASE_URL`, and `HA_ACCESS_TOKEN` (the dev-host Home
+Assistant WebSocket connection; under the Supervisor the token is the
+Supervisor-injected `SUPERVISOR_TOKEN` instead), `SUPERVISOR_TOKEN`
+(Supervisor-injected standard, never operator-typed), and `SONDUIT_STATIC_DIR`
+(a dev-host override for the served SPA directory). A pinning test in
+`backend/tests/test_app_packaging.py` enforces that every environment variable
+the backend reads is either an app option or one of these five, so env
+configuration cannot drift back UI-less.
