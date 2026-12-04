@@ -36,13 +36,19 @@ map:
 options:
   MA_BASE_URL: http://homeassistant:2291
   MA_ACCESS_TOKEN: ""
-  # MA stream-server base (app-distribution U01, config-UI parity D6):
-  # overrides the base used for Subsonic stream/redirect URLs. Empty (the
-  # default) because app/ma/config.py derives it as MA_BASE_URL with its port
-  # + 2 (MA's stream-server default) when unset — the option is only needed
-  # when the stream server does not follow that rule, and the operator must
-  # then be able to point it at a LAN-reachable address without shell access
-  # (U06 runbook prerequisite).
+  # MA stream-server base (app-distribution U01, config-UI parity D6): the
+  # base MA serves its queue-session audio URLs from. Empty (the default)
+  # because app/ma/config.py derives it as MA_BASE_URL with its port + 2 (MA's
+  # stream-server default) when unset. HONEST STATE OF THE CONSUMER: no
+  # shipped code composes a URL from this value — both Subsonic redirects 302
+  # to HA's signed /media URL (app/subsonic/media_api.py -> app/ha/
+  # media_signing.py) and the MA client builds its one relative URL from
+  # base_url (app/ma/client.py). The first reader is U04's
+  # `GET /api/ma/status` (frozen `stream_base_url` field, surfaced in the SPA
+  # Status view), and the queue-session URL form that will compose from it is
+  # blocker B2's territory (invariant 18). The option ships now so U06's
+  # install runbook can tell an operator to set it without shell access
+  # (intent D6), NOT because setting it today changes what a client fetches.
   MA_STREAM_BASE_URL: ""
   SONDUIT_DATA_DIR: /data
   # Subsonic credential bootstrap (subsonic-api intent, D2): the lifespan

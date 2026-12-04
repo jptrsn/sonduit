@@ -77,10 +77,12 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/
   - Read `app/ha_options.apply_options_file` and confirmed the bridge needs no
     change: it exports every non-blank string option under its own name
     (invariant 20), so `MA_STREAM_BASE_URL` flows `/data/options.json` →
-    environment → `MAConfig.from_env()` with no new code. Verified the consumer
-    semantics stayed as documented: `MAConfig.from_env()` keeps
-    `stream_base_url = None` for an empty value and derives `port + 2` from
-    `MA_BASE_URL` (ma/config.py:36-40), which is why the option default is `""`.
+    environment → `MAConfig.from_env()` with no new code. Verified the *reader*
+    semantics: `MAConfig.from_env()` keeps `stream_base_url = None` for an
+    empty value and derives `port + 2` from `MA_BASE_URL` (ma/config.py:36-40),
+    which is why the option default is `""`. I did NOT verify a downstream
+    consumer at this point — round-1 review F1 caught that I had documented one
+    that does not exist; see REVIEW RESPONSE below.
   - Confirmed the frozen pins were not touched: `git diff -U0` reports **0
     deleted lines** in `backend/tests/test_app_packaging.py` (additions only —
     `import ast`, `BACKEND_APP`, the U1 section) and **0** in `app/config.yaml`.
@@ -90,9 +92,11 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/
     `test_ha_bridge_options_carry_why_comments` and
     `test_sync_options_have_exact_defaults_and_str_schema` pass unmodified.
   - Read the docs through the reader's eye: the `app/long_description.md` table
-    row now states the empty-means-port+2 default and the LAN-reachability use
-    (Subsonic stream/redirect URLs), and both it and README name the five
-    dev-only variables with their WHY and the pinning test.
+    row stated the empty-means-port+2 default and a LAN-reachability use
+    borrowed from the spec's Subsonic wording — which round-1 review F1 showed
+    to be a claim about a URL path that does not read this value. Corrected in
+    round 2 (see REVIEW RESPONSE); the row now says what the value is and names
+    the real first reader.
 
 NOT VERIFIED — implemented but not exercised, and why
   - **The Supervisor UI renders the new option** (spec's own NOT VERIFIED
@@ -175,13 +179,90 @@ DEVIATIONS — anything not done as the unit specified
     existing one to option semantics (empty = the `MA_BASE_URL` port+2
     derivation; when to set it), which is what the contract asks the row to
     say. Still one row for the name.
+  - **Round 2 (review F1): the frozen spec's own doc wording is a third stale
+    citation, and shipping it verbatim would have been the bigger error.** The
+    contract requires the `app/long_description.md` row to say the value
+    "overrides the derived MA stream-server base used for **Subsonic
+    stream/redirect URLs**" (`unit-01-configuration-ui-parity.md:51-53`). That
+    is not true of the shipped code: `grep -rn stream_base_url backend/app/`
+    matches only `app/ma/config.py` (the field's own definition and
+    `from_env()`), so nothing composes a URL from it; both Subsonic
+    `stream`/`download` handlers 302 to HA's signed `/media` URL
+    (`app/subsonic/media_api.py:251` via `app/ha/media_signing.py`), the one
+    URL the MA client builds uses `base_url` (`app/ma/client.py:155-156`), and
+    `app/playback/plan.py` always sets `stream_url: None` (D1/D3 — that is
+    blocker B2, not this option). So I took the reviewer's first option (scope
+    the claim to what the value is today) *and* record the mismatch here, which
+    covers the reviewer's alternative as well: the row, the README row and the
+    `app/config.yaml` WHY comment now say "the base MA serves its queue-session
+    audio URLs from", name the actual first reader (U04's frozen
+    `stream_base_url` field on `GET /api/ma/status`), point the queue-session
+    URL form at B2/invariant 18, and state plainly that setting it today
+    changes what the app reports rather than what a client fetches. The spec
+    text is left for the maintainer, per `AGENTS.md`. This is why the option
+    still earns its place: U06's runbook (`unit-06-first-install-runbook.md:40`,
+    "`MA_STREAM_BASE_URL` only if LAN players must reach the stream server
+    directly") needs the field to exist when U04/U05/B2 land; D6 is about
+    UI-parity for env config, which this closes regardless of which URL
+    eventually consumes it.
+
+REVIEW RESPONSE — round 1 (independent review on head `59d0355c`, verdict
+CHANGES REQUESTED; all five findings reproduced before acting)
+  - **F1 (major, fact) — accepted and fixed.** I reproduced the reviewer's
+    grep myself (0 matches outside `app/ma/config.py`) and read both redirect
+    handlers and `playback/plan.py` before editing. My three sentences asserted
+    an effect no shipped code produces; each is now scoped to the truth with
+    the consumer plan named. The fix went into the same three places the finding
+    listed (`app/long_description.md`, `README.md`, `app/config.yaml`), not just
+    the file the thread was anchored on. See DEVIATIONS for the spec-vs-code
+    declaration the reviewer offered as the alternative.
+  - **F2 (minor, fact) — accepted and fixed.** `_is_environ_get` became
+    `_environ_read` + `_is_environ_expr`, now also accepting `os.getenv(NAME)`,
+    bare `getenv(NAME)` and `environ[NAME]` (`ast.Subscript` in `Load` ctx; the
+    bridge's `environ[str(name)] = value` is `Store` and stays a write, not a
+    read). Verified by harness, not by reading the diff: a scratch module under
+    `backend/app/` with `os.environ["SUBSCRIPT_ONLY_NAME"]`,
+    `os.getenv("GETENV_FORM_NAME")` and `os.environ.get("DOT_GET_NAME")` → the
+    pin **fails naming all three** with file:line, where the round-1 scanner
+    passed it green. The tree itself still yields 0 reads in the new forms
+    (only the bridge's write), so the change is hardening exactly as the
+    reviewer characterised it.
+  - **F3 (minor, judgment) — accepted and fixed.** Each unresolved entry now
+    carries the read form, `ast.unparse(arg)` and a reason
+    (`environ.get(P + '_SUFFIX') — the name is not a literal or a same-module
+    constant`; `environ[](CROSS) — CROSS is not a same-module string constant`),
+    and `unresolved` and `outside` are reported in **one** assertion, so a
+    single run answers "what did I have to pin?" completely.
+  - **F4 (nit, judgment) — accepted and fixed** (the reviewer made it
+    conditional on F3; I took both since they touch the same lines): top-level
+    `ast.AnnAssign` with a string `Constant` now feeds `constants`, so
+    `STREAM_BASE_URL_ENV: str = "MA_STREAM_BASE_URL"` resolves. Verified: a
+    scratch `ANNO: str = "MA_BASE_URL"` read resolved to `MA_BASE_URL` (an
+    option) and did **not** appear in the failures, while the dynamic
+    `P + "_SUFFIX"` read in the same module still failed closed.
+  - **F5 (nit, judgment) — accepted, both doc references reworded** to "the
+    packaging pin test in `backend/tests/test_app_packaging.py`", per the
+    `AGENTS.md` rename trap. The test function name is unchanged, so the
+    reviewer's own audit (`13 passed`, the named pin) still resolves by file.
+  - **Incidental fix worth flagging:** building the F2/F3/F4 harness surfaced an
+    `UnboundLocalError` in my own round-1 `name` handling (the variable leaked
+    across loop iterations, so a `.get()` with an unresolvable name following a
+    resolvable one silently reported the *previous* name). Round 1's tests could
+    not hit it — no unresolved reads existed — which is precisely why the
+    negative harness was worth running against the new forms. `name` is now
+    initialised per read.
+  - Reviewer questions 1-4 and the "merge readiness" note recorded no other
+    action; F2-F5 were explicitly shippable as-is and were taken anyway because
+    each is 1-3 lines in code this unit owns.
 
 GATES
-  `cd backend && uv run pytest -q`:
-    1760 passed, 1 warning in 215.91s (exit 0)
+  Round 2 (after the review fixes), `cd backend && uv run pytest -q`:
+    1760 passed, 1 warning in 221.30s (exit 0)
     Baseline measured in a clean `git worktree` at develop@7d93c7f (this unit's
     changes absent, `frontend/dist` absent): `1758 passed, 1 warning in 201.26s
     (exit 0)` → +2 = the two tests added here, nothing else moved.
+  Round 1 was `1760 passed, 1 warning in 215.91s (exit 0)`; the independent
+  reviewer's own run on the round-1 head: `1760 passed, 1 warning in 230.59s`.
   `cd backend && uv run ruff check .`:
     All checks passed!
   `cd backend && uv run ruff format --check .`:

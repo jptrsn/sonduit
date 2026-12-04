@@ -305,12 +305,9 @@ DEV_ONLY_ENV_VARS = frozenset(
 )
 
 
-def _is_environ_get(call: ast.Call) -> bool:
-    """True for ``os.environ.get(...)`` / ``environ.get(...)`` call nodes."""
-    func = call.func
-    if not isinstance(func, ast.Attribute) or func.attr != "get":
-        return False
-    node = func.value
+def _is_environ_expr(node: ast.expr) -> bool:
+    """True for ``os.environ`` or a local named ``environ`` (the parameter form
+    the app factory passes ``os.environ`` into)."""
     while isinstance(node, ast.Attribute):
         if node.attr == "environ":
             return True
@@ -318,20 +315,55 @@ def _is_environ_get(call: ast.Call) -> bool:
     return isinstance(node, ast.Name) and node.id == "environ"
 
 
+def _environ_read(node: ast.AST) -> tuple[str, ast.expr] | None:
+    """``(form, name-expression)`` for an environment READ node, else None.
+
+    Covers ``os.environ.get(NAME)``, ``environ.get(NAME)``, ``os.getenv(NAME)``
+    and ``environ[NAME]`` — every way this backend can pull a value out of the
+    environment. ``environ[NAME] = value`` is a WRITE (the bridge in
+    ``app/ha_options.py``) and is not a read.
+    """
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "get" and _is_environ_expr(func.value):
+            return "environ.get", node.args[0] if node.args else func
+        if isinstance(func, ast.Name) and func.id == "getenv":
+            return "getenv", node.args[0] if node.args else func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr == "getenv"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "os"
+        ):
+            return "os.getenv", node.args[0] if node.args else func
+        return None
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, ast.Load)
+        and _is_environ_expr(node.value)
+    ):
+        return "environ[]", node.slice
+    return None
+
+
 def _env_read_names(root: Path) -> tuple[dict[str, list[str]], list[str]]:
     """``({env name: ["relpath:lineno", ...]}, [unresolved descriptions])`` for
     every environment read under ``root``.
 
-    The read forms are ``os.environ.get(<NAME>)`` and ``environ.get(<NAME>)``.
-    ``<NAME>`` is a string literal *or* a same-module constant
+    The read forms are the four accepted by ``_environ_read``. The name is a
+    string literal *or* a same-module constant
     (``STREAM_BASE_URL_ENV = "MA_STREAM_BASE_URL"`` — most reads in this
     codebase pass one), so the constants are resolved from each module's
-    top-level assignments; a literal-only scan would miss them and could not
-    pin the option-backed names at all. Helpers that take an ``environ``
-    *argument* (`app/ha_options.apply_options_file`,
+    top-level assignments; a literal-only scan would see 6 of the 17 names and
+    could not pin the option-backed names at all. Helpers that take an
+    ``environ`` *argument* (`app/ha_options.apply_options_file`,
     `app/main._playback_events_enabled`) are not env reads themselves, but the
     names read through that argument are pinned the same way — they are what
     the app-factory call sites pass ``os.environ`` for.
+
+    A read whose name cannot be resolved is reported in ``unresolved`` rather
+    than skipped: failing closed is the point, since a skipped read is exactly
+    the UI-less drift this test exists to catch.
     """
     names: dict[str, list[str]] = {}
     unresolved: list[str] = []
@@ -339,26 +371,38 @@ def _env_read_names(root: Path) -> tuple[dict[str, list[str]], list[str]]:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         constants: dict[str, str] = {}
         for node in tree.body:
-            if (
-                isinstance(node, ast.Assign)
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)
-            ):
-                constants[node.targets[0].id] = node.value.value
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not _is_environ_get(node) or not node.args:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign):
+                targets, value = [node.target], node.value
+            else:
                 continue
-            arg = node.args[0]
+            if (
+                len(targets) == 1
+                and isinstance(targets[0], ast.Name)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            ):
+                constants[targets[0].id] = value.value
+        for node in ast.walk(tree):
+            read = _environ_read(node)
+            if read is None:
+                continue
+            form, arg = read
+            reason: str | None = None
             name: str | None = None
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 name = arg.value
             elif isinstance(arg, ast.Name):
                 name = constants.get(arg.id)
+                if name is None:
+                    reason = f"{arg.id} is not a same-module string constant"
+            else:
+                reason = "the name is not a literal or a same-module constant"
             location = f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
             if name is None:
-                unresolved.append(location)
+                expr = ast.unparse(arg)[:60]
+                unresolved.append(f"{location} {form}({expr}) — {reason}")
                 continue
             names.setdefault(name, []).append(location)
     return names, unresolved
@@ -399,12 +443,19 @@ def test_every_env_var_the_backend_reads_is_a_ui_option_or_dev_only():
     # absence of unlisted names, show the scanner sees known-present ones —
     # one literal read and one module-constant read.
     assert {"SONDUIT_STATIC_DIR", "MA_BASE_URL", "MA_STREAM_BASE_URL"} <= set(reads), sorted(reads)
-    assert not unresolved, f"env reads the scanner could not name: {unresolved}"
     options = set(_block_keys(CONFIG.read_text(), "options"))
     assert options, "options block not parsed"
     outside = sorted(set(reads) - options - DEV_ONLY_ENV_VARS)
-    assert not outside, "env reads are neither app options nor dev-only: " + "; ".join(
-        f"{name} ({', '.join(reads[name])}) — add it to app/config.yaml options+schema"
-        " or the D6 dev-only allowlist"
+    # One message for both failure kinds: a contributor's question is "what did
+    # I have to pin?", and an unnamed read needs the same answer as an unlisted
+    # one. Reporting them separately would make the first failure hide the rest.
+    problems = list(unresolved) + [
+        f"{name} ({', '.join(reads[name])}) is neither an app option nor dev-only"
         for name in outside
+    ]
+    assert not problems, (
+        "unpinned environment reads: "
+        + "; ".join(problems)
+        + " — add it to app/config.yaml options+schema, or to DEV_ONLY_ENV_VARS"
+        " with the Supervisor-injected/dev-host WHY"
     )
