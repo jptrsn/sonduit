@@ -350,7 +350,7 @@ Every failure answers exactly one result event with one of these
 | `playlist_not_found` | No playlist with that id for the resolved user (per-user ownership: another user's playlist looks exactly like a nonexistent one) | The `playlist_id`, and **who fired the event** — the playlist must belong to the firing user (or to `default` when no `context.user_id` rode the event) |
 | `player_not_found`   | The MA player id is unknown | You passed the MA player id, not an HA `media_player.…` entity id, and the player still exists in MA |
 | `ma_unreachable`     | Transport error: MA could not be reached at all | Is MA running? `MA_BASE_URL` option correct? Network path from the add-on to MA |
-| `ma_error`           | MA was reached but **refused the command** (API error, including authentication failure) | `MA_ACCESS_TOKEN` option (expired/wrong?), MA's own logs |
+| `ma_error`           | MA was reached but **refused the command** (API error, including authentication failure) | `MA_ACCESS_TOKEN` option (expired/wrong?), MA's own logs; if the option is empty at all, the app's **Status** page says so and [`docs/ma-auth.md`](ma-auth.md) explains why a token is unavoidable for an app |
 | `disabled`           | The action is registered but not offered — `sync_playlists` while the mirror option is off | Set `SONDUIT_MA_PLAYLIST_MIRROR: "true"` and restart the add-on |
 | `internal`           | Unexpected handler failure; logged with the exception in the container log | Read the add-on container log around the command time; this one is a bug report, not a config fix |
 

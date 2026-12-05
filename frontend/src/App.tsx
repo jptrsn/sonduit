@@ -3,6 +3,7 @@ import CloseIcon from '@mui/icons-material/Close'
 import Insights from '@mui/icons-material/Insights'
 import LibraryMusic from '@mui/icons-material/LibraryMusic'
 import MenuIcon from '@mui/icons-material/Menu'
+import MonitorHeart from '@mui/icons-material/MonitorHeart'
 import SearchIcon from '@mui/icons-material/Search'
 import {
   AppBar,
@@ -47,6 +48,10 @@ const SECTIONS = [
   // the same FR-1.1 three-pane surface as Library (project_specification.md,
   // intent-4 D3), routed at #/stats.
   { title: 'Listening stats', path: '/stats', icon: <Insights /> },
+  // App-distribution U04: "Status" reports the MA connection truth (token state +
+  // the effective base/stream URLs) so a tokenless install is not an opaque
+  // ma_error. Same drawer family as the two items above.
+  { title: 'Status', path: '/status', icon: <MonitorHeart /> },
 ]
 
 // D3 app-bar breadcrumb (browse view): one clickable segment per level of

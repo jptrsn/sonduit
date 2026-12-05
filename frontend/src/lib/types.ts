@@ -348,3 +348,15 @@ export interface SurpriseResponse {
   items: SurpriseRow[]
   seed: number | null
 }
+
+/** MaStatusOut — GET /api/ma/status (app-distribution U04). The connection truth
+ * this process would use, read from the environment by the backend: never a token
+ * value, and `stream_base_url` is `null` when it cannot be derived (invariant 18).
+ * `token_source` carries the reserved `'signin'` member U05 activates for the
+ * stored sign-in credential; U04 can only emit `'option'` or `'none'`. */
+export interface MaStatus {
+  token_present: boolean
+  token_source: 'option' | 'signin' | 'none'
+  base_url: string
+  stream_base_url: string | null
+}

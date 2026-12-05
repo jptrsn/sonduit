@@ -14,6 +14,7 @@ from starlette.staticfiles import StaticFiles
 from app.api.health import router as health_router
 from app.api.ma import register_ma_error_handlers
 from app.api.ma import router as ma_router
+from app.api.ma_status import router as ma_status_router
 from app.api.playback import register_playback_error_handlers
 from app.api.playback import router as playback_router
 from app.api.playlists import register_playlist_error_handlers
@@ -378,6 +379,10 @@ def create_app(
 
     application.include_router(health_router, prefix="/api")
     application.include_router(ma_router, prefix="/api")
+    # U04's read-only MA connection-truth router (app-distribution): route-less by
+    # design like whoami, so it rides the same `/api` prefix and the same ingress
+    # middleware, and registers no exception handler (invariant 23).
+    application.include_router(ma_status_router, prefix="/api")
     application.include_router(playback_router, prefix="/api")
     application.include_router(playlists_router, prefix="/api")
     application.include_router(providers_router, prefix="/api")

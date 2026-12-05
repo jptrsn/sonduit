@@ -123,6 +123,9 @@ describe('app shell (D3 / FR-1.1, criterion 2)', () => {
     expect(within(nav).getByRole('link', { name: 'Library' })).toBeInTheDocument()
     // Intent 9 U5/D6: "Listening stats" joins the Library family (FR-1.1).
     expect(within(nav).getByRole('link', { name: 'Listening stats' })).toBeInTheDocument()
+    // App-distribution U04: "Status" joins the same family (permanent AND
+    // temporary drawer — both render this same SECTIONS list).
+    expect(within(nav).getByRole('link', { name: 'Status' })).toBeInTheDocument()
     // Unit-05 step 3: no dead /playlists/smart|static links remain.
     expect(within(nav).queryByRole('link', { name: 'Smart Playlists' })).toBeNull()
     expect(within(nav).queryByRole('link', { name: 'Static Playlists' })).toBeNull()
@@ -356,5 +359,46 @@ describe('whoami chip (intent 9 D6/U6)', () => {
     // The shell is up (the nav link proves the app mounted) and the chip is absent.
     expect(await screen.findByRole('link', { name: 'Library' })).toBeInTheDocument()
     expect(screen.queryByTestId('whoami-chip')).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// App-distribution U04: the Status item + its route, asserted where they
+// actually render. Appended; the pins above are UNMODIFIED.
+// ---------------------------------------------------------------------------
+
+describe('status route + drawer item (app-distribution U04)', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    window.location.hash = ''
+  })
+
+  it('the drawer\'s Status link navigates to #/status and the view reads /api/ma/status', async () => {
+    const { calls } = stubFetch((url) =>
+      url.endsWith('/api/ma/status')
+        ? {
+            status: 200,
+            body: {
+              token_present: false,
+              token_source: 'none',
+              base_url: 'http://homeassistant:2291',
+              stream_base_url: null,
+            },
+          }
+        : APP_FETCH_DEFAULTS(url),
+    )
+    window.location.hash = '#/library'
+    renderApp()
+
+    const nav = await screen.findByRole('navigation', { name: 'Sonduit sections' })
+    await userEvent.click(within(nav).getByRole('link', { name: 'Status' }))
+
+    // Hash-routed like its siblings (D1), titled by the route's handle, and the
+    // warning arm is what the reader lands on with no token configured.
+    expect(window.location.hash).toBe('#/status')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Status' })).toBeInTheDocument()
+    expect(await screen.findByTestId('ma-not-connected-alert')).toBeInTheDocument()
+    expect(calls.some((call) => call.url === '/api/ma/status')).toBe(true)
   })
 })
