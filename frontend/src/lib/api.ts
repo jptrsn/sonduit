@@ -11,6 +11,7 @@
 // client-supplied value would be spoofable noise over the proxy's.
 
 import type {
+  MaStatus,
   PlayResponseBody,
   PlayerCommand,
   PlayerInfo,
@@ -169,4 +170,14 @@ export async function getWhoami(): Promise<Whoami> {
 export async function getSurprise(limit: number, seed?: number): Promise<SurpriseResponse> {
   const query = seed === undefined ? `limit=${limit}` : `limit=${limit}&seed=${seed}`
   return apiFetch<SurpriseResponse>(`/library/surprise?${query}`)
+}
+
+/** GET /api/ma/status — the MA connection truth (app-distribution U04): token
+ * state plus the effective base/stream URLs the backend would use. Read-only and
+ * MA-free by contract (the route answers when MA is down), so it is a plain
+ * `apiFetch` like every other call — no identity header (invariant 25), and the
+ * ingress prefix comes from `apiUrl` (invariant 14). The token VALUE is never in
+ * the response, so nothing here can leak it. */
+export async function getMaStatus(): Promise<MaStatus> {
+  return apiFetch<MaStatus>('/ma/status')
 }

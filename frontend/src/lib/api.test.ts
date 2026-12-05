@@ -10,6 +10,7 @@ import {
   getQueue,
   getStatsHistory,
   getStatsSummary,
+  getMaStatus,
   getSurprise,
   getWhoami,
   listPlayers,
@@ -17,6 +18,7 @@ import {
   playerCmd,
 } from './api'
 import type {
+  MaStatus,
   PlayResponseBody,
   PlayerInfo,
   PlaylistOut,
@@ -835,4 +837,90 @@ describe('getWhoami/getSurprise headers (invariant 25 matrix extension)', () => 
       })
     }
   }
+})
+
+// ---------------------------------------------------------------------------
+// App-distribution U04: the GET /api/ma/status call shape. The two ingress
+// shapes are pinned here — the completion criterion names this file's pattern
+// ("both ingress shapes tested like lib/api.test.ts does") — because this is the
+// only place the URL composition is observable; StatusView.test.tsx pins the
+// render, not the prefix. Appended; the pins above are UNMODIFIED.
+// ---------------------------------------------------------------------------
+
+const MA_STATUS_FIXTURE: MaStatus = {
+  token_present: false,
+  token_source: 'none',
+  base_url: 'http://homeassistant:2291',
+  stream_base_url: null,
+}
+
+function respondMaStatus(url: string): { status: number; body: unknown } {
+  if (url.includes('/api/ma/status')) return { status: 200, body: MA_STATUS_FIXTURE }
+  return { status: 200, body: [] }
+}
+
+describe('getMaStatus request capture (app-distribution U04)', () => {
+  it('GETs /api/ma/status under the bare, prefixed and deep pathnames (invariant 14)', async () => {
+    const { calls } = stubFetch(respondMaStatus)
+
+    setPathname('/')
+    await getMaStatus()
+    setPathname('/api/sonduit/')
+    await getMaStatus()
+    setPathname('/a/b/c')
+    await getMaStatus()
+
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/ma/status',
+      '/api/sonduit/api/ma/status',
+      '/a/b/c/api/ma/status',
+    ])
+    // No request body, no method override: a plain GET on the frozen path.
+    for (const call of calls) {
+      expect(call.init.method ?? 'GET').toBe('GET')
+      expect(call.init.body ?? null).toBeNull()
+    }
+  })
+
+  it('exposes the composition through apiUrl in both shapes', () => {
+    expect(apiUrl('/ma/status', '/')).toBe('/api/ma/status')
+    expect(apiUrl('/ma/status', '/api/sonduit/')).toBe('/api/sonduit/api/ma/status')
+  })
+
+  it('round-trips the frozen four-field body, token value nowhere', async () => {
+    stubFetch(respondMaStatus)
+    const status = await getMaStatus()
+    expect(status).toEqual(MA_STATUS_FIXTURE)
+    expect(Object.keys(status).sort()).toEqual([
+      'base_url',
+      'stream_base_url',
+      'token_present',
+      'token_source',
+    ])
+  })
+
+  it('never sets an identity header, bare or prefixed (invariant 25)', async () => {
+    for (const pathname of ['/', '/api/sonduit/', '/a/b/c/']) {
+      const { calls } = stubFetch(respondMaStatus)
+      setPathname(pathname)
+      await getMaStatus()
+      // Harness sanity: the negative below only means something if the call
+      // was actually captured.
+      expect(calls).toHaveLength(1)
+      const headers = new Headers((calls[0]?.init.headers as HeadersInit | undefined) ?? {})
+      for (const identity of IDENTITY_HEADERS) {
+        expect(headers.has(identity), `${calls[0]?.url} set ${identity}`).toBe(false)
+      }
+    }
+  })
+
+  it('surfaces a structured error so the view can show its error arm', async () => {
+    stubFetch(() => ({
+      status: 503,
+      body: { error: { type: 'ma_unavailable', detail: 'connection refused' } },
+    }))
+    const err = await getMaStatus().catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).type).toBe('ma_unavailable')
+  })
 })
