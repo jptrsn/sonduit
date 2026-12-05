@@ -306,7 +306,7 @@ kept or changed on the reviewer's assertion alone.
   fresh DB) and extended it to two arms the reviewer did not run:
   `A) SUBSONIC_API_KEYS only -> 401 {"error":{"type":"sync_unauthorized",…}}`
   `B) all three set          -> 200 {"ok":true,"user_id":"default"}`
-  `C) username+key, no pass  -> 401 …`   (the AND in `app/main.py:102-109`)
+  `C) username+key, no pass  -> 401 …`   (the AND in `app/main.py:103`)
   `D) row exists, key <32    -> 401 …` + the log line
   `SUBSONIC_API_KEYS entry for sonduit is shorter than 32 characters; skipped`.
   D is the second, independent way the step can 401, which is why §4.3 now also
@@ -346,7 +346,7 @@ kept or changed on the reviewer's assertion alone.
   `MA_TOKEN=<long-lived token from step 2>`), matching the `<app-host>`
   convention the doc already states.
 - **FINDING 5 (minor, `is_default` condition): fixed.** Confirmed
-  `app/api/whoami.py:70` is `is_default=user_id == DEFAULT_USER_ID`. The clause is
+  `app/api/whoami.py:64` is `is_default=user_id == DEFAULT_USER_ID`. The clause is
   replaced with what the code does: `false` for **any** named proxy-supplied id
   (on the very first request), `true` only when no `X-Remote-User-Id` arrives.
 - **FINDING 6 (nit, unreproducible grep claim): fixed.** The reviewer is right —
