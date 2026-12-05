@@ -349,14 +349,24 @@ export interface SurpriseResponse {
   seed: number | null
 }
 
-/** MaStatusOut — GET /api/ma/status (app-distribution U04). The connection truth
- * this process would use, read from the environment by the backend: never a token
- * value, and `stream_base_url` is `null` when it cannot be derived (invariant 18).
- * `token_source` carries the reserved `'signin'` member U05 activates for the
- * stored sign-in credential; U04 can only emit `'option'` or `'none'`. */
+/** MaStatusOut — GET /api/ma/status (app-distribution U04, extended by U05). The
+ * connection truth this process would use: never a token value, and
+ * `stream_base_url` is `null` when it cannot be derived (invariant 18).
+ * `token_source`'s `'signin'` member is the credential the sign-in flow stored in
+ * the app DB (U05); `needs_reauth` is true only when MA refused THAT credential —
+ * the one state the Connect button can fix. */
 export interface MaStatus {
   token_present: boolean
   token_source: 'option' | 'signin' | 'none'
   base_url: string
   stream_base_url: string | null
+  needs_reauth: boolean
+}
+
+/** MaCredentialOut — GET /api/ma/auth/credential (app-distribution U05). Existence
+ * and creation stamp of the stored sign-in credential; the bearer VALUE is never
+ * returned by any GET (the frozen secrecy rule), so there is nothing to leak here. */
+export interface MaCredential {
+  connected: boolean
+  created_at: string | null
 }

@@ -140,7 +140,8 @@ the code without saying so.
 
 - **No live services are required.** Music Assistant is mocked in tests
   (httpx MockTransport / fixture data). The app's MA base URL and access
-  token come from environment with sane defaults.
+  token come from environment with sane defaults, or from the Music Assistant
+  sign-in credential stored in the app DB (intent 10 / app-distribution D3).
 - **Docker is available on the dev host but container verification
   (docker build / `docker compose up`) is manual (human) work**, excluded
   from unattended runs (tests-only device policy, decided 2026-10-12).

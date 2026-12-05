@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stubFetch } from '../test/fetch-stub'
+import type { StubResponse } from '../test/fetch-stub'
 import { grammar422, kind400, ma502, ma503, playlist404, playlistsList } from '../test/fixtures'
 import {
   ApiError,
@@ -10,14 +11,18 @@ import {
   getQueue,
   getStatsHistory,
   getStatsSummary,
+  getMaCredential,
   getMaStatus,
   getSurprise,
   getWhoami,
   listPlayers,
+  maLoginUrl,
   playOn,
   playerCmd,
+  postMaDisconnect,
 } from './api'
 import type {
+  MaCredential,
   MaStatus,
   PlayResponseBody,
   PlayerInfo,
@@ -852,6 +857,7 @@ const MA_STATUS_FIXTURE: MaStatus = {
   token_source: 'none',
   base_url: 'http://homeassistant:2291',
   stream_base_url: null,
+  needs_reauth: false,
 }
 
 function respondMaStatus(url: string): { status: number; body: unknown } {
@@ -887,12 +893,15 @@ describe('getMaStatus request capture (app-distribution U04)', () => {
     expect(apiUrl('/ma/status', '/api/sonduit/')).toBe('/api/sonduit/api/ma/status')
   })
 
-  it('round-trips the frozen four-field body, token value nowhere', async () => {
+  it('round-trips the frozen body, token value nowhere', async () => {
     stubFetch(respondMaStatus)
     const status = await getMaStatus()
     expect(status).toEqual(MA_STATUS_FIXTURE)
+    // U05 added needs_reauth; the key set is pinned so a fifth field cannot appear
+    // without being named here (the backend's published-schema pin is its twin).
     expect(Object.keys(status).sort()).toEqual([
       'base_url',
+      'needs_reauth',
       'stream_base_url',
       'token_present',
       'token_source',
@@ -922,5 +931,65 @@ describe('getMaStatus request capture (app-distribution U04)', () => {
     const err = await getMaStatus().catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).type).toBe('ma_unavailable')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// App-distribution U05: the sign-in routes' request shapes. Same discipline as
+// the U04 block above — this is the only place the URL composition of the
+// Connect/Connected surface is observable, and the criterion names this file's
+// pattern ("the api lib call is covered for both ingress shapes the way
+// lib/api.test.ts does"). Appended; the pins above are UNMODIFIED.
+// ---------------------------------------------------------------------------
+
+const MA_CREDENTIAL_FIXTURE: MaCredential = {
+  connected: true,
+  created_at: '2026-12-05T09:00:00.000000Z',
+}
+
+function respondMaAuth(url: string): StubResponse {
+  if (url.includes('/api/ma/auth/credential')) return { status: 200, body: MA_CREDENTIAL_FIXTURE }
+  if (url.includes('/api/ma/auth/disconnect')) return { status: 200, body: { disconnected: true } }
+  return { status: 200, body: [] }
+}
+
+describe('MA sign-in calls (app-distribution U05)', () => {
+  it('maLoginUrl composes apiUrl(\'/ma/auth/login\') in both ingress shapes', () => {
+    expect(maLoginUrl('/')).toBe('/api/ma/auth/login')
+    expect(maLoginUrl('/api/sonduit/')).toBe('/api/sonduit/api/ma/auth/login')
+    expect(maLoginUrl('/a/b/c')).toBe('/a/b/c/api/ma/auth/login')
+  })
+
+  it('getMaCredential GETs /api/ma/auth/credential in both shapes, headerless', async () => {
+    for (const pathname of ['/', '/api/sonduit/', '/a/b/c/']) {
+      const { calls } = stubFetch(respondMaAuth)
+      setPathname(pathname)
+      const credential = await getMaCredential()
+      expect(credential).toEqual(MA_CREDENTIAL_FIXTURE)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.url).toContain('/api/ma/auth/credential')
+      expect(calls[0]?.init.method ?? 'GET').toBe('GET')
+      const headers = new Headers((calls[0]?.init.headers as HeadersInit | undefined) ?? {})
+      for (const identity of IDENTITY_HEADERS) {
+        expect(headers.has(identity), `${calls[0]?.url} set ${identity}`).toBe(false)
+      }
+    }
+  })
+
+  it('postMaDisconnect POSTs /api/ma/auth/disconnect and answers the frozen body', async () => {
+    const { calls } = stubFetch(respondMaAuth)
+    setPathname('/api/sonduit/')
+    expect(await postMaDisconnect()).toEqual({ disconnected: true })
+    expect(calls.map((call) => call.url)).toEqual(['/api/sonduit/api/ma/auth/disconnect'])
+    expect(calls[0]?.init.method).toBe('POST')
+    // A POST with no body: the route takes no parameters (and no token value is
+    // ever sent — the row is identified by being the only row).
+    expect(calls[0]?.init.body ?? null).toBeNull()
+  })
+
+  it('the credential body carries no token value and no fifth key', async () => {
+    stubFetch(respondMaAuth)
+    const credential = await getMaCredential()
+    expect(Object.keys(credential).sort()).toEqual(['connected', 'created_at'])
   })
 })

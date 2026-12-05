@@ -11,6 +11,7 @@
 // client-supplied value would be spoofable noise over the proxy's.
 
 import type {
+  MaCredential,
   MaStatus,
   PlayResponseBody,
   PlayerCommand,
@@ -180,4 +181,29 @@ export async function getSurprise(limit: number, seed?: number): Promise<Surpris
  * the response, so nothing here can leak it. */
 export async function getMaStatus(): Promise<MaStatus> {
   return apiFetch<MaStatus>('/ma/status')
+}
+
+/** The sign-in entry point (app-distribution U05): the login route answers 302 to
+ * MA's own login page, so the caller NAVIGATES rather than fetches —
+ * `window.location.href = maLoginUrl()`. Exported as a function of the pathname so
+ * the ingress prefix is composed by `apiUrl` exactly like every other call
+ * (invariant 14) and both shapes are pinnable here. */
+export function maLoginUrl(pathname: string = window.location.pathname): string {
+  return apiUrl('/ma/auth/login', pathname)
+}
+
+/** GET /api/ma/auth/credential — existence and creation stamp of the stored
+ * sign-in credential (U05). The bearer VALUE is never in this body: the route is
+ * the Connected state's data, and the frozen secrecy rule keeps the token out of
+ * every GET. */
+export async function getMaCredential(): Promise<MaCredential> {
+  return apiFetch<MaCredential>('/ma/auth/credential')
+}
+
+/** POST /api/ma/auth/disconnect — delete the stored row (U05). MA-side revocation
+ * is a manual Music Assistant → Settings → Profile step: no token id is persisted,
+ * so there is nothing to revoke (intent Non-goals), and the route issues no MA
+ * command. Answers `{"disconnected": true}` and is idempotent. */
+export async function postMaDisconnect(): Promise<{ disconnected: boolean }> {
+  return apiFetch<{ disconnected: boolean }>('/ma/auth/disconnect', { method: 'POST' })
 }
