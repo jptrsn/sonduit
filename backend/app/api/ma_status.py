@@ -34,7 +34,7 @@ adds a branch and not a wire-shape change. The emitted set is pinned to
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.ma.config import MAConfig
 
@@ -42,7 +42,16 @@ router = APIRouter(tags=["ma-status"])
 
 
 class MaStatusOut(BaseModel):
-    """The frozen contract's four fields — no token value, ever."""
+    """The frozen contract's four fields — no token value, ever.
+
+    ``extra="forbid"`` is part of the freeze, not decoration: without it a later
+    unit can hand this model an unexpected keyword and Pydantic drops it silently,
+    so the wire shape looks unchanged while the code says otherwise. With it, the
+    fifth field has to be declared, and declaring it trips the published-schema
+    pin in ``tests/test_ma_status_api.py``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     token_present: bool
     token_source: Literal["option", "signin", "none"]

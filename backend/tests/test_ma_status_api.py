@@ -30,8 +30,10 @@ import json
 import typing
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 import app.api.ma_status as ma_status_module
 from app.api.ma_status import MaStatusOut, ma_status_route
@@ -123,6 +125,51 @@ def test_status_schema_declares_the_frozen_response_model():
     assert set(fields) == {"token_present", "token_source", "base_url", "stream_base_url"}
     assert set(_literal_members(fields["token_source"].annotation)) == {"option", "signin", "none"}
     assert inspect.signature(ma_status_route).return_annotation is MaStatusOut
+
+
+def test_the_published_openapi_schema_is_the_frozen_four_fields(ma_app):
+    """Criterion 1's third half: the shape FastAPI *publishes* for this route.
+
+    The body pin and the model pin above both read what the handler happens to
+    serialize, so a field that is declared but excluded from the dump slips past
+    them. This reads the contract instead: the ``$ref`` under the route's own
+    ``200`` response, resolved against ``components.schemas``. It is also the only
+    pin that sees the schema a client generator or U05's SPA would consume.
+    """
+    client, _ = ma_app
+    schema = client.app.openapi()
+    ref = schema["paths"][STATUS]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]["$ref"]
+    name = ref.rsplit("/", 1)[-1]
+    assert name == "MaStatusOut", f"the route must publish its own model, got {name}"
+    definition = schema["components"]["schemas"][name]
+    assert set(definition["properties"]) == {
+        "token_present",
+        "token_source",
+        "base_url",
+        "stream_base_url",
+    }
+    assert sorted(definition["required"]) == ["base_url", "token_present", "token_source"]
+
+
+def test_the_model_forbids_a_field_no_one_declared():
+    """The freeze has to bind construction, not just serialization.
+
+    Pydantic's default silently drops an unexpected keyword, so a U05 edit that
+    passes a fifth value to ``MaStatusOut(...)`` would look identical on the wire
+    while the code claimed otherwise. ``extra="forbid"`` makes that a hard error;
+    this pins the config is still there and that it actually bites.
+    """
+    assert MaStatusOut.model_config.get("extra") == "forbid"
+    with pytest.raises(ValidationError, match="stream_port"):
+        MaStatusOut(
+            token_present=False,
+            token_source="none",
+            base_url="http://homeassistant:2291",
+            stream_base_url=None,
+            stream_port=8095,
+        )
 
 
 # ------------------------------------------------------------------- token arms
@@ -258,6 +305,47 @@ def test_status_touches_nothing_from_the_ma_client(ma_app):
     )
     forbidden = [name for name in imported if name.startswith(("app.ma.client", "httpx"))]
     assert not forbidden, f"{forbidden} would put an MA call on the status path"
+
+
+async def test_no_outbound_request_leaves_the_process_while_the_route_runs(ma_app, monkeypatch):
+    """The MA-free property's behavioural half — and the one that catches a call
+    smuggled in through a helper rather than an import.
+
+    The MockMA counter only sees traffic that reaches the injected client; an
+    ``httpx.AsyncClient`` constructed inside a helper would bypass it, and the AST
+    scan only reads this module's own imports. So watch the transport layer
+    itself: every ``httpx.AsyncClient.request`` issued while the route runs is
+    recorded. The TestClient rides the ASGI transport (a sync ``httpx.Client``),
+    so nothing about serving the request itself shows up here.
+
+    The negative result is only meaningful if the net can catch something, so the
+    test also dials a real async request and asserts the recorder saw it
+    (.agent/verification-protocol.md: "a negative result is a claim about the
+    feature and the harness").
+    """
+    client, mock = ma_app
+    seen: list[str] = []
+    original = httpx.AsyncClient.request
+
+    async def recording_request(self, method, url, *args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(f"{method} {url}")
+        return await original(self, method, url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", recording_request)
+
+    response = _get(client)
+    assert response.status_code == 200
+    assert seen == [], f"the status route issued outbound requests: {seen}"
+    assert mock.requests == []
+
+    # Harness sanity: the same net does catch a request that really happens.
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200))
+    ) as probe:
+        await probe.get("http://homeassistant:2291/api")
+    assert any("homeassistant:2291" in call for call in seen), (
+        "the tripwire cannot see outbound requests, so the assertion above proves nothing"
+    )
 
 
 # ------------------------------------------------------------------ ingress duality
