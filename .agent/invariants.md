@@ -48,6 +48,7 @@ surface it, do not silently pick a side.
 | 36 | `playback_history` has ONE writer module (`app/db/history.py`) and two deliberate failure disciplines — telemetry swallows and never moves a counter, Subsonic/Sync ride their writer's frame and do not; seed writes zero rows; `user_id` is stored as-is with honest NULL and never resolved from a header | data layer |
 | 37 | `/api/stats` registers no handler, writes nothing, and takes identity only from the header; D4's affinity math and its constants live only in `app/db/history.py` and `AFFINITY_W` keys name the weights | architecture |
 | 38 | `/api/library/surprise` is the same read-only surface as 37 and draws with Efraimidis–Spirakis keys `u ** (1/w)` in DRAW ORDER over the RAW affinity, flooring only the weight; it imports D4's math (never restates it) and reads candidates unpaged | architecture |
+| 39 | The published image comes only from `.github/workflows/build-image.yaml`: root context + the builder's `file: "app/Dockerfile"` input, tags = config version + `latest`, `secrets.GITHUB_TOKEN` auth, the fork guard on every job, and `scripts/test_build_workflow.py` wired into `CI / gates` | build & distribution |
 
 ## Data layer
 
@@ -731,3 +732,39 @@ makes `limit=50` and `limit=10` the same product; a `kind`-blind or `user`-blind
 exclusion lets a skip, or another person's listen, ghost a track; and an open near
 edge is invisible except at the exactly-at-edge row, which is why `t4 EDGE7` exists.
 NULL-user plays exclude nobody — 36's honest NULL, matched by no `user_id = :user_id`.
+
+## Build & distribution
+
+**39. The published image comes from `.github/workflows/build-image.yaml`, and its
+shape is frozen by `scripts/test_build_workflow.py`** (app-distribution unit-03,
+intent D2/F8). Four clauses, each closing a failure mode no other test in this repo
+can see, because the workflow never runs in CI (tests-only verification policy):
+
+(a) **The builder's Dockerfile input is `file`, not `dockerfile`.**
+`home-assistant/builder/actions/build-image/action.yml@2026.09.0` has no
+`dockerfile` key; GitHub silently IGNORES an unknown `with:` input, and the action's
+own fallback is `file="${context}/Dockerfile"` — with `context: "."` that resolves to
+`./Dockerfile`, which does not exist in this monorepo (only `app/Dockerfile`). So the
+unit contract's literal `dockerfile:` spelling is not a cosmetic variant: it builds a
+nonexistent file. "Correcting" the YAML back to the spec's wording is the regression
+this clause exists to prevent; the spec text is the stale side (`.ai-dlc/` is
+human-owned, so the mismatch is carried in the unit-03 phase report's DEVIATIONS).
+Related: `context` must stay the repo root, because `app/Dockerfile` COPYs `backend/`
+and `frontend/` — apps-example's `context: "./app"` is wrong here, and
+`docker-compose.yml` proves root + `app/Dockerfile` is the working pair.
+
+(b) **`app/config.yaml` `version` is the single source of truth for the image tag**,
+via `helpers/info`, and `prepare` fails a `vX.Y.Z` tag push whose tag differs
+(intent D2). `workflow_dispatch` publishes the config version with no tag. The three
+version sources this unit aligns — `config.yaml` `version`, the pushed tag, and
+`io.hass.version` — are additionally pinned by `test_app_packaging.py`; a tag must not
+become a fourth.
+
+(c) **Registry auth is `secrets.GITHUB_TOKEN` and nothing else** (no PAT secret), and
+`packages: write` + `id-token: write` are granted only on the two jobs that touch
+GHCR. The builder documents the token path for GHCR; adding a PAT widens the blast
+radius without enabling anything.
+
+(d) **Every job carries `if: github.repository == 'jptrsn/sonduit'`.** Without it a
+fork that copies this workflow builds on its own tag pushes and attempts to push into
+`ghcr.io/jptrsn/sonduit`.
