@@ -5,9 +5,12 @@ whole contract is "report what the environment says, without asking MA"
 (unit-04 frozen contract), so the assertions are about where the four values
 come from and about what the route must NOT do:
 
-* **the frozen shape** — exactly the four keys, typed, behind a ``response_model``
-  (criterion 1), at the bare path and under ``X-Ingress-Path`` (invariants 10/14,
-  the ``test_health.py`` pattern).
+* **the frozen shape** — the keys the contract names, typed, behind a
+  ``response_model`` (criterion 1), at the bare path and under ``X-Ingress-Path``
+  (invariants 10/14, the ``test_health.py`` pattern). U05 added ``needs_reauth``
+  and made the reserved ``"signin"`` reachable, so this file's key pins are FIVE
+  keys — U05's tests are the declared change, and the published-schema pin below
+  is what forces that declaration.
 * **the two token arms** — a non-blank ``MA_ACCESS_TOKEN`` post-bridge is
   ``token_present: true`` / ``token_source: "option"``; blank, whitespace-only or
   absent is ``false`` / ``"none"`` (criterion 2). The bridge is invariant 20's:
@@ -19,9 +22,11 @@ come from and about what the route must NOT do:
 * **no MA call** — an unreachable ``MA_BASE_URL`` still answers 200 and the
   injected MockMA records zero commands, because the route imports nothing from
   the MA client at all (criterion 1 + NFR-1: it must answer when MA is down).
-* **the emission pin** — the set of ``token_source`` values this unit can emit is
-  exactly ``{"option", "none"}`` while the frozen schema keeps the reserved
-  ``"signin"`` for U05, which adds a branch and not a shape change (criterion 2).
+* **the emission pin** — the set of ``token_source`` values reachable from the
+  token arms this file drives is exactly ``{"option", "none"}``; the stored
+  sign-in credential's ``"signin"`` arm (U05) is pinned in
+  ``tests/test_ma_credentials.py``, so the two files together cover the frozen
+  three-member set without either hard-coding the other's arms (criterion 2).
 """
 
 import ast
@@ -104,14 +109,25 @@ def _handler_body_source() -> str:
 # ------------------------------------------------------------------ frozen shape
 
 
-def test_status_returns_exactly_the_four_frozen_keys(ma_app):
-    """Criterion 1: the response is the frozen four-field object — no token value,
-    no fifth field, and the field set is asserted as a set so an extra key fails."""
+def test_status_returns_exactly_the_frozen_keys(ma_app):
+    """Criterion 1: the response is the frozen object — no token value, no undeclared
+    field, and the field set is asserted as a set so an extra key fails.
+
+    ``needs_reauth`` is U05's addition; the pre-U05 four-key set is the wrong pin
+    now, and the published-schema test below is what makes adding a sixth field a
+    deliberate act rather than a silent one."""
     client, _ = ma_app
     response = _get(client)
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"token_present", "token_source", "base_url", "stream_base_url"}
+    assert set(body) == {
+        "token_present",
+        "token_source",
+        "base_url",
+        "stream_base_url",
+        "needs_reauth",
+    }
+    assert isinstance(body["needs_reauth"], bool)
     assert isinstance(body["token_present"], bool)
     assert isinstance(body["base_url"], str)
     assert body["stream_base_url"] is None or isinstance(body["stream_base_url"], str)
@@ -122,12 +138,18 @@ def test_status_schema_declares_the_frozen_response_model():
     ``token_source`` Literal already carries the reserved ``"signin"`` — that is what
     makes U05 a branch rather than a wire-shape change."""
     fields = MaStatusOut.model_fields
-    assert set(fields) == {"token_present", "token_source", "base_url", "stream_base_url"}
+    assert set(fields) == {
+        "token_present",
+        "token_source",
+        "base_url",
+        "stream_base_url",
+        "needs_reauth",
+    }
     assert set(_literal_members(fields["token_source"].annotation)) == {"option", "signin", "none"}
     assert inspect.signature(ma_status_route).return_annotation is MaStatusOut
 
 
-def test_the_published_openapi_schema_is_the_frozen_four_fields(ma_app):
+def test_the_published_openapi_schema_is_the_frozen_fields(ma_app):
     """Criterion 1's third half: the shape FastAPI *publishes* for this route.
 
     The body pin and the model pin above both read what the handler happens to
@@ -149,8 +171,13 @@ def test_the_published_openapi_schema_is_the_frozen_four_fields(ma_app):
         "token_source",
         "base_url",
         "stream_base_url",
+        "needs_reauth",
     }
+    # ``needs_reauth`` is optional in the schema because it has a default — the
+    # deliberate choice that lets U05 add it without a required-field migration
+    # for a client that has not been updated.
     assert sorted(definition["required"]) == ["base_url", "token_present", "token_source"]
+    assert definition["properties"]["needs_reauth"]["type"] == "boolean"
 
 
 def test_the_model_forbids_a_field_no_one_declared():
@@ -168,6 +195,7 @@ def test_the_model_forbids_a_field_no_one_declared():
             token_source="none",
             base_url="http://homeassistant:2291",
             stream_base_url=None,
+            needs_reauth=False,
             stream_port=8095,
         )
 
@@ -185,6 +213,8 @@ def test_non_blank_token_reports_option(ma_app, monkeypatch):
         "token_source": "option",
         "base_url": DEFAULT_BASE_URL,
         "stream_base_url": "http://homeassistant:2293",
+        # U05: an option-managed token is never the arm a Connect button fixes.
+        "needs_reauth": False,
     }
 
 

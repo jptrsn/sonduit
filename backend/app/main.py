@@ -37,6 +37,9 @@ from app.ha.listener import HAEventListener
 from app.ingress_guard import peer_allowed, resolve_allow_ips
 from app.ma.client import MAError, MusicAssistantClient
 from app.ma.config import MAConfig
+from app.ma.credentials import MaAuthState, apply_ma_token
+from app.ma_auth import install_access_log_redaction
+from app.ma_auth import router as ma_auth_router
 from app.media_source.mirror import MirrorCoordinator
 from app.providers import scope
 from app.subsonic.router import include_subsonic, register_subsonic_error_handlers
@@ -197,6 +200,16 @@ def create_app(
     database = Database(resolve_db_path() if db_path is None else Path(db_path))
     ma = ma_client if ma_client is not None else MusicAssistantClient(MAConfig.from_env())
     ha = ha_config if ha_config is not None else HAConfig.from_env()
+    # U05's credential seam: the in-process needs-reauth flag rides the one
+    # client the app owns, and the resolution order (option → stored sign-in
+    # credential → none) is applied to it at startup below. Attaching does not
+    # clear the flag (only a successful call or a completed sign-in may).
+    ma_auth = MaAuthState()
+    ma.note_auth_state(ma_auth)
+    # D4: MA's sign-in callback carries its session token in a query string, and
+    # uvicorn's access logger records that query — redact it before anything can
+    # write it to the container log.
+    install_access_log_redaction()
 
     # Telemetry loop (unit 03): the pipeline (queue + worker) and the
     # listener are only built when a token is resolvable; otherwise the
@@ -287,6 +300,16 @@ def create_app(
             # the scope reconcile below (unit-03 criterion 6).
             logger.warning("subsonic credential bootstrap failed at startup: %s", exc)
         try:
+            # U05: the stored sign-in credential is only readable once the file
+            # exists, so the live client is pointed at the effective token here
+            # (option still wins; nothing found leaves the boot-time client
+            # untouched, which keeps the tokenless request bytes unchanged).
+            await apply_ma_token(database, ma, ma_auth)
+        except Exception as exc:
+            # Same degradation shape as the two below: a credential the app
+            # cannot read must not block start.
+            logger.warning("MA credential resolution failed at startup: %s", exc)
+        try:
             await scope.reconcile_with_ma(database, ma)
         except MAError as exc:
             # MA may legitimately be down at start (unit 03 criterion 6):
@@ -330,6 +353,9 @@ def create_app(
     application.state.ha_listener = listener
     application.state.ha_bridge = bridge
     application.state.ma_playlist_mirror = mirror
+    # U05's needs-reauth flag + the sign-in state store (lazily built in the
+    # route module); the SPA reads the flag through GET /api/ma/status.
+    application.state.ma_auth = ma_auth
     # D4's media map, resolved ONCE here (the frozen contract's "create_app
     # reads it once at startup"): one manifest is then internally consistent
     # even if the option changes underneath it, the same reason the scan root
@@ -383,6 +409,11 @@ def create_app(
     # design like whoami, so it rides the same `/api` prefix and the same ingress
     # middleware, and registers no exception handler (invariant 23).
     application.include_router(ma_status_router, prefix="/api")
+    # U05's self-service sign-in routes: the same /api mount and the same ingress
+    # middleware as everything else (invariants 10/14), so both ingress shapes
+    # reach login/callback/disconnect/credential. Registers no exception handler —
+    # the routes answer their own failure arms (invariant 23).
+    application.include_router(ma_auth_router, prefix="/api")
     application.include_router(playback_router, prefix="/api")
     application.include_router(playlists_router, prefix="/api")
     application.include_router(providers_router, prefix="/api")

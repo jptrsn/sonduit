@@ -29,7 +29,7 @@ async def test_migrate_is_idempotent(tmp_path):
 
     assert first == second, "second migrate() changed the schema"
     versions = await database.query("SELECT version FROM schema_version ORDER BY version")
-    assert [row["version"] for row in versions] == [4, 5, 6, 7, SCHEMA_VERSION], (
+    assert [row["version"] for row in versions] == [4, 5, 6, 7, 8, SCHEMA_VERSION], (
         "migrate() twice must leave exactly one row per applied version, the current one last"
     )
     await database.close()
@@ -63,8 +63,9 @@ async def test_playlist_covering_index_shape(db):
 
 # --- subsonic_credentials schema v4 (unit-01-rest-envelope-auth) --------------
 # Pins: MIGRATIONS ships the versioned tuples — v4 (here), v5 (below), v6
-# (file_sync_meta, unit-04), v7 (sync_scrobble_events, unit-06) and v8
-# (playback_history, multi-user-ui-stats unit 01) — and nothing else (R7);
+# (file_sync_meta, unit-04), v7 (sync_scrobble_events, unit-06), v8
+# (playback_history, multi-user-ui-stats unit 01) and v9 (ma_credentials,
+# app-distribution unit 05) — and nothing else (R7);
 # they land on fresh and on
 # a pre-existing v3 DB via migrate() only; re-migrate is row-identical.
 # (Each schema bump updates the version-list pins in this file — the docstring
@@ -90,18 +91,18 @@ async def _credential_columns(database) -> set[str]:
     return {row["name"] for row in rows}
 
 
-async def test_migrations_ships_the_v4_through_v8_tuples():
+async def test_migrations_ships_the_v4_through_v9_tuples():
     from app.db.schema import MIGRATIONS
 
-    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7, 8]
+    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7, 8, 9]
 
 
 async def test_versioned_tuples_land_on_fresh_database(db):
     from app.db.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 8
+    assert SCHEMA_VERSION == 9
     assert await _credential_columns(db) == CREDENTIAL_COLUMNS
-    assert await _versions(db) == [4, 5, 6, 7, 8]
+    assert await _versions(db) == [4, 5, 6, 7, 8, 9]
 
 
 async def test_second_migrate_leaves_versioned_rows_identical(tmp_path):
@@ -114,7 +115,7 @@ async def test_second_migrate_leaves_versioned_rows_identical(tmp_path):
 
         await database.migrate()
 
-        assert await _versions(database) == first_versions == [4, 5, 6, 7, 8]
+        assert await _versions(database) == first_versions == [4, 5, 6, 7, 8, 9]
         assert await _snapshot(database) == first_snapshot
     finally:
         # aiosqlite connections are non-daemon threads; an unclosed one on a
@@ -145,12 +146,12 @@ async def test_v3_database_upgrades_to_v5(tmp_path):
 
         await database.migrate()
 
-        assert await _versions(database) == [3, 4, 5, 6, 7, 8]
+        assert await _versions(database) == [3, 4, 5, 6, 7, 8, 9]
         assert await _credential_columns(database) == CREDENTIAL_COLUMNS
         before = await _snapshot(database)
         await database.migrate()
         assert await _snapshot(database) == before
-        assert await _versions(database) == [3, 4, 5, 6, 7, 8]
+        assert await _versions(database) == [3, 4, 5, 6, 7, 8, 9]
     finally:
         await database.close()
 
@@ -182,7 +183,7 @@ async def _user_rating_rows(database) -> list[dict]:
 async def test_starred_at_column_lands_on_fresh_database(db):
     rows = await db.query("PRAGMA table_info(user_ratings)")
     assert {row["name"] for row in rows} == {"track_id", "user_id", "rating", "starred_at"}
-    assert await _versions(db) == [4, 5, 6, 7, 8]
+    assert await _versions(db) == [4, 5, 6, 7, 8, 9]
 
 
 async def test_second_migrate_after_v5_is_a_noop_with_data(tmp_path):
@@ -201,7 +202,7 @@ async def test_second_migrate_after_v5_is_a_noop_with_data(tmp_path):
 
         await database.migrate()
 
-        assert await _versions(database) == first_versions == [4, 5, 6, 7, 8]
+        assert await _versions(database) == first_versions == [4, 5, 6, 7, 8, 9]
         v5_rows = await database.scalar("SELECT COUNT(*) FROM schema_version WHERE version = 5")
         assert v5_rows == 1, "a second migrate() must leave exactly one version-5 row"
         assert await _snapshot(database) == first_snapshot
@@ -227,7 +228,7 @@ async def test_v5_guard_skips_when_column_already_exists(tmp_path):
 
         await database.migrate()
 
-        assert await _versions(database) == [4, 5, 6, 7, 8]
+        assert await _versions(database) == [4, 5, 6, 7, 8, 9]
         rows = await database.query("PRAGMA table_info(user_ratings)")
         assert "starred_at" in {row["name"] for row in rows}
     finally:
@@ -265,7 +266,7 @@ async def test_v4_shaped_database_upgrades_to_v5_keeping_ratings(tmp_path):
 
         await database.migrate()
 
-        assert await _versions(database) == [3, 4, 5, 6, 7, 8]
+        assert await _versions(database) == [3, 4, 5, 6, 7, 8, 9]
         after = await _user_rating_rows(database)
         assert [(r["track_id"], r["user_id"], r["rating"]) for r in after] == [
             (r["track_id"], r["user_id"], r["rating"]) for r in before
@@ -274,6 +275,6 @@ async def test_v4_shaped_database_upgrades_to_v5_keeping_ratings(tmp_path):
         second = await _snapshot(database)
         await database.migrate()
         assert await _snapshot(database) == second
-        assert await _versions(database) == [3, 4, 5, 6, 7, 8]
+        assert await _versions(database) == [3, 4, 5, 6, 7, 8, 9]
     finally:
         await database.close()

@@ -27,6 +27,9 @@
   MIGRATIONS (version 8), never in the base STATEMENTS: the spec §6.1 per-user
   event history — the deferred half of the multi-user model, and user-scoped
   state, so it is a table of its own and NOT columns on tracks (invariant 6).
+- ma_credentials (app-distribution unit 05, D3) likewise arrives through
+  MIGRATIONS (version 9), never in the base STATEMENTS: the single row holding
+  the MA sign-in credential (the stored token that MA_ACCESS_TOKEN overrides).
 - schema_version records which schema version a file has been migrated to.
 
 Every statement is idempotent (IF NOT EXISTS, or PRAGMA-guarded for the
@@ -35,7 +38,7 @@ ALTER); migrate() may run on every startup.
 
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 @dataclass(frozen=True)
@@ -264,6 +267,32 @@ MIGRATIONS: tuple[tuple[int, tuple[str | _GuardedColumn, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS idx_playback_history_user_time"
             " ON playback_history(user_id, occurred_at)",
             "CREATE INDEX IF NOT EXISTS idx_playback_history_track ON playback_history(track_id)",
+        ),
+    ),
+    # The MA sign-in credential (app-distribution unit 05, D3): the ONE row
+    # holding the long-lived token sonduit minted for itself via MA
+    # ``auth/token/create`` when the user signed in (intent F6). ``id`` is
+    # ``INTEGER PRIMARY KEY`` — which in SQLite is the rowid alias, so it can
+    # only ever be 1..N — and CHECK-ed to the literal 1: a second insert is
+    # rejected by the constraint rather than silently coexisting, which is the
+    # single-row semantics the frozen contract asks for (the
+    # ``subsonic_credentials`` bootstrap row is single by a UNIQUE username
+    # instead; there is no natural key here). ``token`` is a bearer secret:
+    # NOT NULL, never returned by any GET, never logged, never in a URL
+    # (invariant 18 as amended by D3, D4). ``created_at`` is stamped by
+    # app.db.now_utc() (invariant 16) and — unlike subsonic_credentials'
+    # updated_at — there is no updated_at: a replacement mints a NEW token and
+    # restamps when it was created, so "connected since" stays truthful.
+    (
+        9,
+        (
+            """
+            CREATE TABLE IF NOT EXISTS ma_credentials (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                token TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
         ),
     ),
 )

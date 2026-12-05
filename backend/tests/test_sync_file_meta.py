@@ -797,7 +797,7 @@ async def test_file_sync_meta_fk_rejects_a_track_that_does_not_exist(tmp_path):
 # ------------------------------------------------------------- schema v6 (R7)
 
 
-def test_migrations_ship_the_v4_through_v8_tuples():
+def test_migrations_ship_the_v4_through_v9_tuples():
     """v6 arrives through MIGRATIONS (R7) and the version list is exactly the
     five tuples (v7 — sync_scrobble_events — added by unit-06, v8 —
     playback_history — by multi-user-ui-stats unit 01; the pins live in
@@ -805,8 +805,8 @@ def test_migrations_ship_the_v4_through_v8_tuples():
     documented bump duty in test_db_migrate.py)."""
     from app.db.schema import MIGRATIONS, SCHEMA_VERSION
 
-    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7, 8]
-    assert SCHEMA_VERSION == 8
+    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7, 8, 9]
+    assert SCHEMA_VERSION == 9
 
 
 async def test_base_statements_alone_never_create_file_sync_meta(tmp_path):
@@ -838,7 +838,7 @@ async def test_base_statements_alone_never_create_file_sync_meta(tmp_path):
             rows = await database.query("SELECT version FROM schema_version ORDER BY version")
             return [row["version"] for row in rows]
 
-        assert await versions() == [3, 4, 5, 6, 7, 8]
+        assert await versions() == [3, 4, 5, 6, 7, 8, 9]
         schema_before = await database.query(
             "SELECT type, name, sql FROM sqlite_master WHERE name = 'file_sync_meta'"
         )
@@ -849,7 +849,7 @@ async def test_base_statements_alone_never_create_file_sync_meta(tmp_path):
             )
             == schema_before
         ), "a second migrate() must not change the v6 table"
-        assert await versions() == [3, 4, 5, 6, 7, 8]
+        assert await versions() == [3, 4, 5, 6, 7, 8, 9]
     finally:
         await database.close()
 

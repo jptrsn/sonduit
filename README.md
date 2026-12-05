@@ -114,7 +114,7 @@ add-on source, then configure:
 | Option | Default | Notes |
 |---|---|---|
 | `MA_BASE_URL` | `http://homeassistant:2291` | Music Assistant base URL |
-| `MA_ACCESS_TOKEN` | — | Long-lived MA token |
+| `MA_ACCESS_TOKEN` | — | **Optional** — long-lived MA token, or use **Connect to Music Assistant** on the app's Status page (`docs/ma-auth.md`). A non-blank option overrides the stored sign-in credential |
 | `MA_STREAM_BASE_URL` | — | MA **stream-server** base (queue-session audio URLs); empty = `MA_BASE_URL` port + 2. No redirect composes a URL from it yet — Subsonic `stream`/`download` 302 to HA's signed `/media` URL |
 | `SONDUIT_DATA_DIR` | `/data` | SQLite location |
 | `SUBSONIC_USERNAME` / `SUBSONIC_PASSWORD` / `SUBSONIC_API_KEYS` | — | Bootstrap the single Subsonic credential row |

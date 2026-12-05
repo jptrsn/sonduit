@@ -20,6 +20,16 @@ from app.ma.config import MAConfig
 BASE = "http://ma.test:2291"
 TOKEN = "test-token"
 
+# The deterministic token ``auth/token/create`` answers with (app-distribution
+# U05). Fixed rather than random so the callback tests can pin "the stored row
+# holds exactly what MA minted" — and so a token value that must never appear in
+# a log, a body, or a redirect is a known string the assertions can search for.
+# Fixture data only: the command's SHAPE is pinned against
+# music-assistant/client v1.8.1 music_assistant_client/auth.py:26-40 in
+# tests/test_ma_credentials.py, never against this mock (AGENTS.md's
+# fixtures-drift trap).
+MINTED_TOKEN = "ma-long-lived-minted-token-0f2a3b4c"
+
 LOCAL = "local--1"
 SPOTIFY = "spotify--s"
 TIDAL = "tidal--t"
@@ -671,6 +681,19 @@ class MockMA:
     ``fail`` simulates MA being down or erroring: "connect" (unreachable),
     "http500", or "http401".
 
+    ``reject_token`` (app-distribution U05) simulates the narrower state the
+    needs-reauth banner exists for: the credential this client already holds has
+    been revoked/expired at MA, so every command answers the 401 plain-text
+    convention EXCEPT ``auth/token/create``, which still accepts any Bearer and
+    mints :data:`MINTED_TOKEN`. That asymmetry is what lets a test drive
+    "the stored token fails, so sign in again, and the new token works" over the
+    real client instead of mocking the client method.
+
+    ``auth/token/create`` itself (U05, intent F6) accepts any Bearer value —
+    including the short-lived session token the sign-in callback carries — and
+    answers the deterministic token string. Fixture data only: the command's
+    shape is pinned against the client 1.8.1 source, not here.
+
     Playlist-mirror commands (unit 04, facts 9/10/12) run over an in-memory
     builtin-playlist store (``playlists``) plus a task registry (``tasks``);
     ``task_running_polls`` makes the first N ``tasks/get`` polls of every new
@@ -686,10 +709,16 @@ class MockMA:
         preview_url: str = PREVIEW_URL,
         providers: list[dict[str, Any]] | None = None,
         task_running_polls: int = 0,
+        reject_token: bool = False,
+        mint: str = MINTED_TOKEN,
     ) -> None:
         self.fail = fail
         self.search_results = search_results
         self.preview_url = preview_url
+        self.reject_token = reject_token
+        # U05: what ``auth/token/create`` answers. Instance-level so a test can
+        # drive the empty-mint arm (``mock.mint = ""``) without a subclass.
+        self.mint = mint
         # Instance-level so tests can simulate MA provider churn (unit 04).
         self.providers = list(PROVIDERS) if providers is None else list(providers)
         self.requests: list[tuple[httpx.Request, dict[str, Any]]] = []
@@ -716,6 +745,19 @@ class MockMA:
         if self.fail == "http500":
             return httpx.Response(500, text="internal error")
         if self.fail == "http401":
+            return httpx.Response(401, text="unauthorized")
+        # -- sign-in seam (app-distribution U05, intent F6) ---------------------
+        if command == "auth/token/create":
+            # MA mints a token for ANY authenticated caller, so any Bearer value
+            # is accepted here — including the short-lived session token the
+            # callback carries. The deterministic reply keeps the mock's
+            # no-randomness rule (unit 01 criterion 7); the command SHAPE is
+            # pinned against the client 1.8.1 source, not against this branch.
+            return httpx.Response(200, json=self.mint)
+        if self.reject_token:
+            # The revoked/expired-credential arm: every OTHER command refuses the
+            # token the client presents (MA's plain-text 401 convention), while
+            # the branch above still mints. Drives the needs_reauth tests.
             return httpx.Response(401, text="unauthorized")
         if command == "providers":
             provider_type = args.get("provider_type")

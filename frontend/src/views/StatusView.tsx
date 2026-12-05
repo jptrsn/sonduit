@@ -42,8 +42,12 @@ function FactRow({ testId, label, value }: { testId: string; label: string; valu
   )
 }
 
-// The U04 Status page (#/status): the MA connection truth, read once per open from
-// GET /api/ma/status.
+// The Status page (#/status): the MA connection truth, read once per open from
+// GET /api/ma/status. U05 added the sign-in/Connected states inside
+// MaConnectAlert (the Connect button and the Disconnect action); this view's own
+// shape — one fetch, Retry, no polling — is unchanged, except that a successful
+// disconnect bumps the same retry tick so the new state is read back rather than
+// assumed.
 //
 // Why it exists (app-distribution U04): a supervised install with no
 // MA_ACCESS_TOKEN otherwise fails opaquely — every MA command surfaces as a
@@ -105,14 +109,16 @@ export function StatusView() {
       {status !== null && error === null && (
         <Card variant="outlined" data-testid="ma-status-card">
           <CardContent>
-            {/* The warning arm is its own component (U05 swaps THAT file for the
-                Connect button); the decision — token_source === 'none' — lives
-                here. */}
-            {status.token_source === 'none' && (
-              <Box sx={{ mb: 2 }}>
-                <MaConnectAlert />
-              </Box>
-            )}
+            {/* U05's credential surface, in its own component file (U04's frozen
+                "one file" rule). Which of its three states renders — and that
+                token_source 'option' renders nothing — is maAlertState's decision,
+                asserted in components/MaConnectAlert's pins; this view only owns
+                the fetch and the refetch after a disconnect. */}
+            <MaConnectAlert
+              tokenSource={status.token_source}
+              needsReauth={status.needs_reauth}
+              onDisconnected={() => setRetryTick((tick) => tick + 1)}
+            />
             <FactRow
               testId="token"
               label="Token"

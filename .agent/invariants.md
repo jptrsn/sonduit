@@ -27,7 +27,7 @@ surface it, do not silently pick a side.
 | 15 | DB file at `$SONDUIT_DATA_DIR/sonduit.db`, else `/data/sonduit.db` if present, else `./data/sonduit.db` | data layer |
 | 16 | All DATETIME columns store UTC ISO-8601 TEXT stamped by `app.db.now_utc()` | data layer |
 | 17 | One shared aiosqlite connection is the single writer and reader | data layer |
-| 18 | MA is reached only through its command API; env config `MA_BASE_URL`/`MA_ACCESS_TOKEN`/`MA_STREAM_BASE_URL` | architecture |
+| 18 | MA is reached only through its command API; config `MA_BASE_URL`/`MA_ACCESS_TOKEN`/`MA_STREAM_BASE_URL` from the environment, with `MA_ACCESS_TOKEN` overridable by the app-DB-stored sign-in credential (app-distribution D3, 2026-12-03) | architecture |
 | 19 | Provider scope: `provider_config` tracks exactly the active MA music providers; missing row ⇒ in scope; enforced in browse/search | architecture |
 | 20 | HA app options are consumed by the app itself: the image entrypoint (`app/ha_options.py`) reads `/data/options.json` and applies non-empty options to the environment before execing uvicorn | architecture |
 | 21 | HA event transport: `app/ha/` is the sole HA WebSocket client (websockets asyncio API); D8 config resolution; `old_state is None` is the bootstrap/seed marker | architecture |
@@ -461,7 +461,10 @@ off (invariant 20), and every mutation trigger rides
 `app.media_source.request_mirror_sync` — the six `/api/playlists` hook
 lines (seven actions) AND the three subsonic playlist mutators (review
 r1 Minor 1); a future mutating playlist path that skips the glue silently
-stales MA until the next trigger.
+stales MA until the next trigger. The MA-write-surface claim scopes
+library/playlist mutations; `auth/token/create` is a credential-creation write
+on the auth surface, reachable only from the sign-in callback
+(app-distribution D5).
 WHY: the write-storm regression is invisible to a warm-test process and
 would ship through every gate; the subsonic bypass shipped once already
 as a review finding. `test_cold_process_reconcile_writes_nothing` +
