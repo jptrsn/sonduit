@@ -356,11 +356,19 @@ kept or changed on the reviewer's assertion alone.
   `git grep -c 2.10.14 8287b89` → **one** file, the unit-spec line. (Measured:
   7 hits in this report, 3 in the runbook, 1 in the spec.)
 
-- **GATES re-run tails** (after all five edits, on the new head): see the PR
-  comment; the backend trio plus the doc-structure audit are re-quoted there
-  verbatim. No code changed, so the trio is expected to be byte-identical to the
-  GATES block above — and the re-run is what establishes that rather than
-  assuming it.
+- **GATES re-run tails** (after all five edits, on head `1b3536e`):
+  `cd backend && uv run pytest -q` → `1867 passed, 5 warnings in 203.42s (0:03:23)`;
+  `uv run ruff check .` → `All checks passed!`;
+  `uv run ruff format --check .` → `144 files already formatted`;
+  `python3 scripts/check_contract_consistency.py --unit <this spec>` →
+  `PASS: 3 contract-consistency finding(s) across 64 spec documents` (exit 0,
+  same 3 pre-existing WARNs for other units' fields);
+  `python3 scripts/test_factory_gate.py` → `ALL PASS`;
+  `python3 scripts/test_build_workflow.py` → `ALL PASS`;
+  `uv run pytest tests/test_app_packaging.py -q` → `14 passed`.
+  `git diff --name-status 2ba42c2..HEAD` = `docs/install-ha.md` + this report
+  only, so the frontend quartet stays N/A — but the re-run, not that assertion,
+  is what establishes the counts are unchanged.
 - **OBSERVED additions:** the four-arm `/api/sync/ping` table in FINDING 1 (real
   `create_app`, real `MockMA`, four env permutations) and the two GitHub-API
   probes in FINDING 2 (`default_branch`, `repository.yaml?ref=main` → 404) are
