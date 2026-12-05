@@ -293,3 +293,78 @@ BLOCKERS — anything raised in .agent/blockers.md or escalated
     resolvable from primary sources this repo already contains, and neither
     changes what the operator does. They are declared, not resolved locally in
     the spec chain (`.ai-dlc/` is human-owned and untouched).
+
+## Review round 1 (review `6204385928`, COMMENTED, head `2ba42c27`, 2026-12-05T16:32Z)
+
+Six findings, five accepted and fixed, one corrected-and-fixed. All three majors
+were verified against the code **before** editing — none of the doc's claims was
+kept or changed on the reviewer's assertion alone.
+
+- **FINDING 1 (major, §4.3 credentials): fixed.** Reproduced the reviewer's
+  result against the real module (`inspect.getfile` → this worktree's
+  `app/main.py`, fixture `tests/ma_fixtures.MockMA`, `create_app` + `TestClient`,
+  fresh DB) and extended it to two arms the reviewer did not run:
+  `A) SUBSONIC_API_KEYS only -> 401 {"error":{"type":"sync_unauthorized",…}}`
+  `B) all three set          -> 200 {"ok":true,"user_id":"default"}`
+  `C) username+key, no pass  -> 401 …`   (the AND in `app/main.py:102-109`)
+  `D) row exists, key <32    -> 401 …` + the log line
+  `SUBSONIC_API_KEYS entry for sonduit is shorter than 32 characters; skipped`.
+  D is the second, independent way the step can 401, which is why §4.3 now also
+  states the ≥32-character admission rule and how to split the two causes. §4.3
+  rewritten to set all three options (with the exact `bootstrap skipped` WARNING
+  to look for), and the `SUBSONIC_USERNAME`/`SUBSONIC_PASSWORD`/`SUBSONIC_API_KEYS`
+  rows in §4's table now say what the code enforces instead of "Empty until you
+  test a Subsonic client".
+- **FINDING 2 (major, §2.2 wrong ref): fixed, with the mechanism corrected.**
+  Accepted that curling `develop` proves nothing about what gets cloned. The
+  reviewer's fix ("the Supervisor clones the default branch — never `develop`")
+  is **half right**, and the primary source settles it:
+  `supervisor/validate.py:40` is `RE_REPOSITORY = ^(?P<url>[^#]+)(?:#(?P<branch>[\w\-]+))?$`
+  and `supervisor/store/git.py:62-78` clones with `branch=self.branch` — so with
+  **no `#branch` suffix `branch is None` and git clones HEAD**, i.e. whatever the
+  repo's default branch currently is. This repo's default branch **is** `develop`
+  (`GET /repos/jptrsn/sonduit` → `default_branch: develop`), so a bare paste
+  clones exactly the ref §2.2 was curling. §2.2 now (a) derives the ref from
+  §3.1's paste instead of asserting one, (b) makes the operator *read* it with
+  `git ls-remote --symref … HEAD`, and (c) documents the trap the reviewer's
+  `#main` suggestion would have walked into: `main` is `cb367322`, a
+  pre-factory-transition commit with **no `repository.yaml` and no `app/`**
+  (`GET /contents/repository.yaml?ref=main` → **404**), so `#main` before #79's
+  release merge installs nothing. Verified on the GitHub API, not inferred.
+- **FINDING 3 (major, §5.8 unobtainable token): fixed.** Confirmed
+  `app/ma_auth.py:310-317` — `GET /api/ma/auth/credential` returns
+  `{connected, created_at}` and never the token — so on the primary path there is
+  nothing to read out of the app. The prereq now asks for what the check actually
+  needs (a long-lived token **belonging to the MA account that owns the scanned
+  library**, created in MA's Settings → Profile), says explicitly that this is
+  *neither* the `MA_ACCESS_TOKEN` option *nor* the Connect-button token, and
+  names the failure mode the reviewer identified: a wrong-account token can
+  answer curl 1 with a refusal/empty browse, which per §1 would be misread as
+  "MA changed under the pinned facts" and trigger a needless re-pin.
+- **FINDING 4 (minor, `$MA`/`$MA_TOKEN` undefined): fixed.** The prereq is now a
+  numbered list whose step 3 assigns both variables (`MA=http://<ma-host>:8095`,
+  `MA_TOKEN=<long-lived token from step 2>`), matching the `<app-host>`
+  convention the doc already states.
+- **FINDING 5 (minor, `is_default` condition): fixed.** Confirmed
+  `app/api/whoami.py:70` is `is_default=user_id == DEFAULT_USER_ID`. The clause is
+  replaced with what the code does: `false` for **any** named proxy-supplied id
+  (on the very first request), `true` only when no `X-Remote-User-Id` arrives.
+- **FINDING 6 (nit, unreproducible grep claim): fixed.** The reviewer is right —
+  `grep -rn 2.10.14 .` on this branch also hits this report and `docs/install-ha.md`
+  itself, which makes the original sentence unfalsifiable as written. Replaced
+  with the revision-scoped form, which is exact and reproducible:
+  `git grep -c 2.10.14 8287b89` → **one** file, the unit-spec line. (Measured:
+  7 hits in this report, 3 in the runbook, 1 in the spec.)
+
+- **GATES re-run tails** (after all five edits, on the new head): see the PR
+  comment; the backend trio plus the doc-structure audit are re-quoted there
+  verbatim. No code changed, so the trio is expected to be byte-identical to the
+  GATES block above — and the re-run is what establishes that rather than
+  assuming it.
+- **OBSERVED additions:** the four-arm `/api/sync/ping` table in FINDING 1 (real
+  `create_app`, real `MockMA`, four env permutations) and the two GitHub-API
+  probes in FINDING 2 (`default_branch`, `repository.yaml?ref=main` → 404) are
+  new behaviour evidence for claims the first pass asserted from reading alone.
+- **No invariant, blocker, or frozen-contract text touched.** `.ai-dlc/`,
+  `.agent/invariants.md` and `.agent/blockers.md` are unchanged in this round —
+  the B1/B3 pointer lines from round 0 stand.

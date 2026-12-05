@@ -76,10 +76,11 @@ amendment's fact-refresh procedure first:
    human edit, and #79 tracks the MA version-hold duty).
 
 > Note on the version number: the unit spec's frozen contract says the B3
-> amendment "ran live on 2.10.14". Every record in this repository says the
-> add-on observed on 2026-11-25 was **2.10.13** (amendment §2 and §5, invariant
-> 32, B3's closure text), and no repo record mentions 2.10.14 — #79's
-> version-hold duty says the installed add-on is 2.10.14 today. Treat **2.10.13**
+> amendment "ran live on 2.10.14". Every record this repo held before this
+> runbook says the add-on observed on 2026-11-25 was **2.10.13** (amendment §2 and
+> §5, invariant 32, B3's closure text) — `git grep -c 2.10.14 8287b89` hits exactly
+> one file, that unit-spec line — while #79's version-hold duty says the installed
+> add-on is 2.10.14 today. Treat **2.10.13**
 > as the version the facts were verified against, and the version hold as
 > "don't move off what is installed during the trial"; confirm the installed
 > version in Settings → Apps → Music Assistant before you start, and report it
@@ -113,18 +114,46 @@ git ls-remote https://github.com/jptrsn/sonduit.git HEAD
 
 **Expected:** one line, `<sha>	HEAD`, and no credential prompt.
 
-### 2.2 `repository.yaml` is present at the root
+### 2.2 `repository.yaml` is present at the root **of the ref the install clones**
 
 Without it the Supervisor does not load the repo as an app source at all, so
-nothing in `app/` is reachable from the store.
+nothing in `app/` is reachable from the store — and the file it reads is the one
+on **the ref it cloned**, not the one on `develop` because that is where you
+happen to be working.
+
+The clone ref is settled by what you paste in §3.1. The Supervisor parses the
+source string with
+[`RE_REPOSITORY = ^(?P<url>[^#]+)(?:#(?P<branch>[\w\-]+))?$`](https://github.com/home-assistant/supervisor/blob/4ac7f7dcf08abb6ae5a018536e57d078ace046c8/supervisor/validate.py#L40)
+and then runs
+`git.Repo.clone_from(url, …, branch=self.branch, depth=1)`
+([`store/git.py`](https://github.com/home-assistant/supervisor/blob/4ac7f7dcf08abb6ae5a018536e57d078ace046c8/supervisor/store/git.py#L62-L78)).
+**No `#branch` ⇒ `branch=None` ⇒ git clones the repository's HEAD**, i.e. its
+*default* branch — which is not necessarily `main`, and for this repository today
+is `develop`. So:
 
 ```sh
+# what the default branch actually is — the ref a bare paste clones
+git ls-remote --symref https://github.com/jptrsn/sonduit.git HEAD
+
+# the manifest ON THAT REF (substitute the ref the line above reports)
 curl -fsSL https://raw.githubusercontent.com/jptrsn/sonduit/develop/repository.yaml
 ```
 
-**Expected:** `name: "Sonduit"`, `url: "https://github.com/jptrsn/sonduit"`, and a
+**Expected:** `ref: refs/heads/develop` (the fallback for an unnamed paste), and
+then `name: "Sonduit"`, `url: "https://github.com/jptrsn/sonduit"`, and a
 `maintainer:` line. (Landed with U02; the file is pinned by
 `backend/tests/test_app_packaging.py`.)
+
+**Do not add `#branch` casually.** It is the single most consequential character
+in §3.1's paste. Today `main` is a pre-factory-transition commit (`cb367322`) that
+has **no `repository.yaml` and no `app/`** — check it yourself with
+`curl -fsSL https://raw.githubusercontent.com/jptrsn/sonduit/main/repository.yaml`,
+which answers `404`. An installer who typed `…sonduit#main` before #79's
+`release/v1.0.0` merge gets a source that loads nothing, and the store reports it
+as a repository error, not a missing manifest. Keep the paste unbranched (HEAD)
+until the release merge puts `repository.yaml` on `main`; after that, an
+explicit `#main` is the *more* reproducible choice, because HEAD is whatever the
+maintainer last set as default.
 
 ### 2.3 The image tag was pushed **by tag**
 
@@ -262,9 +291,9 @@ MVP trial on your own instance.
 | `MA_ACCESS_TOKEN` | `""` | **Leave empty** — use the Connect button ([4.2](#42-connecting-to-music-assistant)) | A non-blank option *overrides* the stored sign-in credential outright (invariant 18). It is the documented override for operators who prefer to manage the token by hand. |
 | `MA_STREAM_BASE_URL` | `""` → `MA_BASE_URL` with port +2 | **Leave empty** unless LAN players must reach the stream server directly | MA's stream server (unauthenticated, session-token-in-URL) default. Nothing shipped composes a URL from it today; the first reader is the Status page's `stream_base_url` field, and the queue-session URLs it will feed are blocker B2's territory. Set it only when you know the derived value is wrong (e.g. a reverse proxy in front of MA). |
 | `SONDUIT_DATA_DIR` | `/data` | `/data` (leave it) | SQLite location; the Supervisor mounts the app's `data:` share there, so the DB survives updates (invariant 15). |
-| `SUBSONIC_USERNAME` | `""` | Empty until you test a Subsonic client | One of the three that bootstrap the single Subsonic credential row. |
-| `SUBSONIC_PASSWORD` | `""` | Empty until you test a Subsonic client | Pair with the username. Password-typed option (never echoed to the log by name). |
-| `SUBSONIC_API_KEYS` | `""` | **A 40-hex key** (see [4.3](#43-subsonic-and-sync-credentials)) | The credential the `/api/sync` routes and `/rest/*` accept as `Authorization: Bearer <apiKey>`. Sync clients need this one. |
+| `SUBSONIC_USERNAME` | `""` | **Any name you like** (e.g. `sonduit`) to run 5.8–5.10 | One of the **three** that bootstrap the single Subsonic credential row — and the row is written **only when this AND `SUBSONIC_PASSWORD` are both non-blank** (`password_secret` is NOT NULL: the recoverable secret is the point, `app/main.py`'s bootstrap). Left empty, no row exists and every `/api/sync/*` call is a 401. |
+| `SUBSONIC_PASSWORD` | `""` | **Any value** (it is the stored secret, not a login you type) | The other half of the row's existence condition. Password-typed option (never echoed to the log by name). |
+| `SUBSONIC_API_KEYS` | `""` | **A 40-hex key** (see [4.3](#43-subsonic-and-sync-credentials)) | The credential the `/api/sync` routes and `/rest/*` accept as `Authorization: Bearer <apiKey>`. Sync clients need this one. Entries under 32 characters are skipped with a WARNING, so a row can exist with **no** working key. |
 | `SONDUIT_INGRESS_ALLOWLIST` | `""` (gate off) | **`172.30.32.2,<the sync client's LAN IP>`** — see [4.4](#44-sonduit_ingress_allowlist-blocker-b1-operator-duty) | Blocker B1's operator duty: restrict ingress to the HA host plus the sync clients that call the app directly. |
 | `SONDUIT_HA_PLAYBACK_EVENTS` | `"true"` | `"true"` | Gates `sonduit_playback` events (title/artist/album leave the container to HA — privacy-relevant). The smoke check in 5.7 needs it on. Telemetry counters are unaffected either way. |
 | `SONDUIT_MA_PLAYLIST_MIRROR` | `"false"` | `"false"` for the base trial; `"true"` to run 5.6's mirror check | The intent's **only** MA-write surface (writes sonduit playlists into MA builtin playlists), so it is opt-in (invariant 20/30). |
@@ -365,14 +394,28 @@ out.
 
 ### 4.3 Subsonic and sync credentials
 
-To exercise the sync/`/rest` legs (5.8–5.10), set `SUBSONIC_API_KEYS` to a
-40-hex-character key — any 40 hex digits you generate yourself, e.g.
+To exercise the sync/`/rest` legs (5.8–5.10) you need **all three** `SUBSONIC_*`
+options set, not just the key. The credential row that authenticates
+`/api/sync/*` is bootstrapped at startup **only when `SUBSONIC_USERNAME` and
+`SUBSONIC_PASSWORD` are both non-blank** (`password_secret` is NOT NULL — the
+recoverable secret is the point); `SUBSONIC_API_KEYS` alone creates nothing, and
+the only clue is a `subsonic credential bootstrap skipped: SUBSONIC_USERNAME and
+SUBSONIC_PASSWORD must both be set` WARNING in the app's Log tab. The username and
+password are yours to pick — they are stored credentials, not a login you type
+here — but they must be non-empty:
+
+| Option | Set to |
+|---|---|
+| `SUBSONIC_USERNAME` | any name, e.g. `sonduit` |
+| `SUBSONIC_PASSWORD` | any value |
+| `SUBSONIC_API_KEYS` | a 40-hex key — any 40 hex digits you generate yourself |
 
 ```sh
 openssl rand -hex 20
 ```
 
-Save, restart the app, then:
+Entries shorter than 32 characters are dropped with a WARNING, so use the full
+40 hex characters the command above produces. Save, restart the app, then:
 
 ```sh
 curl -s -H "Authorization: Bearer <that-key>" http://<app-host>:8099/api/sync/ping
@@ -382,8 +425,11 @@ curl -s -H "Authorization: Bearer <that-key>" http://<app-host>:8099/api/sync/pi
 credential row's user (blocker-independent, invariant 33: header identity is
 never consulted on `/api/sync`).
 
-A wrong or missing key answers the one 401 body for every refusal, so a probe
-can't tell the arms apart:
+If you get the 401 instead, check which of the two causes it is: a missing/blank
+username **or** password means the row was never created (read the Log tab for
+the `bootstrap skipped` WARNING), while a wrong or short key means the row exists
+but your bearer value is not among its keys. Both answer the one 401 body, so a
+probe can't tell the arms apart:
 `{"error":{"type":"sync_unauthorized","detail":"Valid sync credentials are required"}}`.
 
 Prefer Bearer over `Authorization: Basic` — Basic carries the password
@@ -534,9 +580,31 @@ It answers the two questions the synthetic
 test library could not: does a **real** track mapping still look like the pinned
 wire shape, and is your real scan root under `/media`.
 
-Prereqs: MA holds your real library, you know the scan root, and `MA_ACCESS_TOKEN`
-(or MA's own long-lived token from [4.2](#42-connecting-to-music-assistant)'s
-override path) is in hand — these two calls go to **MA**, not to sonduit.
+Prereqs, in order:
+
+1. **MA holds your real library** (a `filesystem_local` provider has scanned it)
+   and you know its scan root as sonduit's container sees it.
+2. **A long-lived access token belonging to the MA account that owns that
+   library.** These two calls go to **MA**, not to sonduit, so MA answers as
+   whoever the token belongs to — and the library you are checking is the one the
+   **admin** account you onboarded MA with can browse. Create it in MA's own UI:
+   **Settings → Profile → Long-lived access tokens**, on that account.
+   *This is deliberately not `MA_ACCESS_TOKEN` and not §4.2's Connect-button
+   token.* The token that button mints is stored in sonduit's database and is
+   **never returned by any GET** (`GET /api/ma/auth/credential` reports
+   `connected`/`created_at` only), so there is nothing to read out of the app
+   even when the option is set by hand; and it may belong to a different MA user
+   than the one holding the library. A token for the wrong account can answer
+   curl 1 with a refusal or an empty browse — which per §1 you would read as
+   "MA changed under the pinned facts" and act on. Do not: verify the identity
+   first.
+3. Set the two shell variables the curls below use (same convention as
+   `<app-host>` in §5):
+
+   ```sh
+   MA=http://<ma-host>:8095          # MA's webserver, e.g. http://192.168.1.12:8095
+   MA_TOKEN=<long-lived token from step 2>
+   ```
 
 **Curl 1 — the track mapping's wire shape.** Pick any local track URI (MA's UI
 shows `library://track/<n>` style URIs; the command API's
@@ -672,10 +740,13 @@ curl -s http://<app-host>:8099/api/whoami -H 'X-Remote-User-Id: 01kd3n8r2y4f7a1c
 
 **Expected:** `{"user_id":"01kd3n8r2y4f7a1c5e6b9d0f2a4c7e13","display_name":"Marlene","is_default":false}`.
 Through the **panel**, HA's proxy injects those headers and you see *your* HA
-user's id and display name, with `is_default: false` once more than one person
-has playlists — the SPA never sets an identity header itself (invariant 25), so a
-whoami that shows the browser's value instead of the proxy's would mean the trust
-model is broken. No header at all → the default user (`is_default: true`).
+user's id and display name, with `is_default: false` for **any** named
+proxy-supplied id — the field is `user_id == DEFAULT_USER_ID`
+(`app/api/whoami.py`), so it goes false on the very first request from a signed-in
+user and says nothing about whether anyone else has playlists. `true` only when no
+`X-Remote-User-Id` arrives at all. The point of the check is that the SPA never
+sets an identity header itself (invariant 25): a whoami showing the browser's
+value instead of the proxy's would mean the trust model is broken.
 
 ---
 
