@@ -43,6 +43,9 @@ Format for new entries (append at the bottom, keep numbers):
   (real connection peers via ASGITransport, never forwarded headers).
   The OPERATOR duty transfers here: store submission / first real
   deploy must ship with the option set — an empty option reopens B1.
+- Operator duty tracked in the runbook: set the option to `172.30.32.2`
+  plus the sync client's exact LAN IP (D7 comma-separated, no CIDR) —
+  step 4.4 of `docs/install-ha.md`.
 
 ## B2 — Full-track stream URLs require the queue flow in MA 2.10.x (2026-10-13)
 - Status: open
@@ -163,3 +166,7 @@ Format for new entries (append at the bottom, keep numbers):
   Residual OPERATOR smoke (non-blocking): re-run the two-curl check against
   the real library once MA holds it; confirm the real scan root is under
   `/media`.
+- Operator duty tracked in the runbook: step 5.8 of `docs/install-ha.md`
+  carries the two curl commands (`music/item_by_uri` expect `url: null` +
+  relative `item_id`; `config/providers/get` expect no `setup_data`/`values.path`)
+  with `SONDUIT_MA_LOCAL_PATH` set to the real scan root.
