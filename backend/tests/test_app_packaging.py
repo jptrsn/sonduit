@@ -4,12 +4,19 @@ Guards requirements that live in the HA app docs, not in the app code:
 
 - home-assistant-apps docs, "App Dockerfile": when the image is not built by
   the Home Assistant GitHub builder actions, the Dockerfile must carry the
-  `io.hass.version` / `io.hass.type` / `io.hass.arch` labels. The builder
-  does not exist in this repo (`.github/workflows/ci.yaml` runs gates only),
-  so the Dockerfile is the only image source and the labels must be in it.
+  `io.hass.version` / `io.hass.type` / `io.hass.arch` labels. The builder now
+  exists (`.github/workflows/build-image.yaml`, app-distribution unit-03: the
+  pinned `home-assistant/builder` actions build and push the image on a `v*`
+  tag push or `workflow_dispatch`), so the builder supplies those labels for
+  the published image — but they must STILL be present in the Dockerfile,
+  because manual and `docker compose` builds remain the supported non-builder
+  path and are the only way this image gets built outside that workflow. The
+  pins below them are therefore unchanged.
 - Same docs, "App configuration": `config.yaml` `version` must match the tag
   of the image the app uses — for a manual build that tag is the version the
-  `io.hass.version` label resolves to.
+  `io.hass.version` label resolves to, and for a builder build it is the tag
+  the pushed image gets (`build-image.yaml` pins both to the same
+  `helpers/info`-reported version and refuses a `vX.Y.Z` tag that differs).
 - The compose build context is the repo root and `COPY backend/ ./` runs
   after `uv sync --frozen --no-dev`, so dev-host state inside `backend/`
   (the venv with its host interpreter symlinks, tool caches, tests) would

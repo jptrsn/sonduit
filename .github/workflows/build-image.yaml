@@ -1,0 +1,223 @@
+name: Build image
+
+# Publishes the image app/config.yaml names (`image: ghcr.io/jptrsn/sonduit`) —
+# intent D2/F8. Before this file no image had ever been pushed (GitHub Packages
+# 404, verified 2026-12-03), so a store install failed at pull.
+#
+# Modelled on home-assistant/apps-example `.github/workflows/build-app.yaml`
+# (the F8 primary source, 2026-12-03): helpers/info reads ./app, the builder's
+# prepare-multi-arch-matrix turns `arch:` into per-arch runners, build-image
+# pushes one image per arch, publish-multi-arch-manifest combines them into the
+# unprefixed manifest. Registry auth is secrets.GITHUB_TOKEN only — the builder
+# documents that path for GHCR and no PAT secret is added (D2).
+#
+# Two deliberate departures from apps-example, both from this being a monorepo
+# whose version has three consumers:
+#   - the build context is the repository root, not `./app`: app/Dockerfile
+#     COPYs `backend/` and `frontend/`, so the root is the only workable context
+#     (the shape docker-compose.yml already uses);
+#   - the version guard below: app/config.yaml `version`, the pushed image tag
+#     and the io.hass.version label must stay one value, and a tag is not allowed
+#     to introduce a fourth.
+#
+# The shape of this file is pinned by scripts/test_build_workflow.py, which CI /
+# gates runs. That script is the only automated check on the fork guard, the
+# pinned action refs, the root context, the tag list, the workflow-level
+# permissions default and the per-job GHCR permissions — this workflow never runs
+# in CI (tests-only verification policy), and the first real publish is
+# human-verified in the distribution-duties issue #79.
+#
+# Runner OS is left to the matrix: prepare-multi-arch-matrix emits ubuntu-24.04
+# for amd64 and ubuntu-24.04-arm for aarch64, matching the pinned-runner
+# convention ci.yaml follows.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# Least privilege overall; the two jobs that touch GHCR widen it themselves.
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare
+    # The apps-example guard: without it a fork that copies this file builds on
+    # its own tag pushes and tries to push into ghcr.io/jptrsn/sonduit.
+    if: github.repository == 'jptrsn/sonduit'
+    runs-on: ubuntu-24.04
+    outputs:
+      architectures: ${{ steps.info.outputs.architectures }}
+      image: ${{ steps.normalize.outputs.image }}
+      image_name: ${{ steps.normalize.outputs.image_name }}
+      name: ${{ steps.normalize.outputs.name }}
+      description: ${{ steps.normalize.outputs.description }}
+      url: ${{ steps.normalize.outputs.url }}
+      registry_prefix: ${{ steps.normalize.outputs.registry_prefix }}
+      version: ${{ steps.normalize.outputs.version }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Get app information
+        id: info
+        # Pinned to a commit, not a release name: this action's `version` output
+        # is what the image tag and the io.hass.version label are built from.
+        uses: home-assistant/actions/helpers/info@07f46fd2e19967768b5fd3000f91f857452b767c # 2026.11.0
+        with:
+          path: "./app"
+
+      - name: Version guard (tag must match app/config.yaml version)
+        # intent D2: "A tag push must match app/config.yaml version (fail
+        # otherwise)". Runs before any of the outputs below are produced or
+        # consumed, so a mismatched tag fails here rather than after a per-arch
+        # image has been pushed under a tag nothing else names. workflow_dispatch
+        # publishes the config version instead: app/config.yaml stays the single
+        # source of truth for a rebuild without a new tag.
+        #
+        # helpers/info emits its values JSON-quoted (yq -o=json), so the quotes
+        # are stripped before comparing — otherwise every tag push would compare
+        # 1.0.0 against "1.0.0" and fail.
+        env:
+          CONFIG_VERSION: ${{ steps.info.outputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "workflow_dispatch: publishing the app/config.yaml version (single source of truth, intent D2)."
+            exit 0
+          fi
+          config_version="${CONFIG_VERSION%\"}"
+          config_version="${config_version#\"}"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$config_version" ]; then
+            echo "::error::Tag '${GITHUB_REF_NAME}' does not match version '${config_version}' in app/config.yaml. Bump that version key to '${tag}' (or retag) so the image tag, the manifest version and the io.hass.version label stay one value (intent D2)."
+            exit 1
+          fi
+          echo "Tag ${GITHUB_REF_NAME} matches the app/config.yaml version ${config_version}."
+
+      - name: Normalize app information
+        id: normalize
+        # apps-example's derivation: the builder takes the registry prefix and
+        # the bare image name separately and names each per-arch image itself.
+        #
+        # The helpers/info values reach bash through `env:` (as the version guard
+        # above does), never inline `${{ }}` in the script text: app/config.yaml
+        # name/description/image/url are config-file strings, and interpolating
+        # them into a run: body lets shell metacharacters in them execute here
+        # (zizmor template-injection). env: values are not re-parsed by bash, so
+        # `$(...)`/backticks stay data. The trailing `"`-strip is what drops
+        # helpers/info's JSON quotes (env values keep the literal quotes a plain
+        # `var=$VAR` assignment would not remove).
+        env:
+          INFO_IMAGE: ${{ steps.info.outputs.image }}
+          INFO_VERSION: ${{ steps.info.outputs.version }}
+          INFO_NAME: ${{ steps.info.outputs.name }}
+          INFO_DESCRIPTION: ${{ steps.info.outputs.description }}
+          INFO_URL: ${{ steps.info.outputs.url }}
+        run: |
+          image=$INFO_IMAGE; image=${image%\"}; image=${image#\"}
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "image_name=${image##*/}" >> "$GITHUB_OUTPUT"
+          echo "registry_prefix=${image%/*}" >> "$GITHUB_OUTPUT"
+          version=$INFO_VERSION; version=${version%\"}; version=${version#\"}
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          name=$INFO_NAME; name=${name%\"}; name=${name#\"}
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          description=$INFO_DESCRIPTION; description=${description%\"}; description=${description#\"}
+          echo "description=${description}" >> "$GITHUB_OUTPUT"
+          url=$INFO_URL; url=${url%\"}; url=${url#\"}
+          if [ -n "$url" ] && [ "$url" != "null" ]; then
+            echo "url=${url}" >> "$GITHUB_OUTPUT"
+          fi
+
+  prepare-matrix:
+    name: Prepare build matrix
+    if: github.repository == 'jptrsn/sonduit'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    outputs:
+      build_matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Prepare build matrix
+        id: matrix
+        uses: home-assistant/builder/actions/prepare-multi-arch-matrix@2026.09.0
+        with:
+          architectures: ${{ needs.prepare.outputs.architectures }}
+          image-name: ${{ needs.prepare.outputs.image_name }}
+          registry-prefix: ${{ needs.prepare.outputs.registry_prefix }}
+
+  build:
+    name: Build ${{ matrix.arch }} image
+    # `prepare` is listed as well as prepare-matrix: the tags and version below
+    # read needs.prepare.outputs, and GitHub only resolves `needs.` for jobs
+    # actually declared here.
+    needs: [prepare, prepare-matrix]
+    if: github.repository == 'jptrsn/sonduit'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read # to check out the code
+      packages: write # to push built images to GHCR
+      id-token: write # the builder signs each image with an OIDC token (cosign)
+    strategy:
+      # One bad architecture must not cancel the other: an aarch64 failure that
+      # silently un-pushes a good amd64 image is worse than two visible reds.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare-matrix.outputs.build_matrix) }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false # the build needs no git credentials
+
+      - name: Build image
+        uses: home-assistant/builder/actions/build-image@2026.09.0
+        with:
+          arch: ${{ matrix.arch }}
+          # Root context: app/Dockerfile COPYs backend/ and frontend/, so the
+          # monorepo root is the only workable context (docker-compose.yml uses
+          # the same pair).
+          context: "."
+          # This action's Dockerfile input is named `file`
+          # (actions/build-image/action.yml@2026.09.0 has no `dockerfile` key).
+          # GitHub silently ignores an unknown `with:` input and the action's
+          # fallback is `${context}/Dockerfile` = ./Dockerfile, which does not
+          # exist in this repo — so the unit contract's `dockerfile:` spelling
+          # would build a nonexistent file. Keep `file:`.
+          file: "app/Dockerfile"
+          container-registry: ghcr.io
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+          image: ${{ matrix.image }}
+          image-tags: |
+            ${{ needs.prepare.outputs.version }}
+            latest
+          labels: |
+            io.hass.type=app
+            io.hass.name=${{ needs.prepare.outputs.name }}
+            io.hass.description=${{ needs.prepare.outputs.description }}
+            ${{ needs.prepare.outputs.url && format('io.hass.url={0}', needs.prepare.outputs.url) || '' }}
+          push: true
+          version: ${{ needs.prepare.outputs.version }}
+
+  manifest:
+    name: Publish multi-arch manifest
+    needs: [prepare, build]
+    # A tag push or a manual dispatch is the publish decision (apps-example gates
+    # this same job on its `publish` input); pinning the event names means a
+    # trigger added to `on:` later cannot reach the registry implicitly.
+    if: github.repository == 'jptrsn/sonduit' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write # to push the multi-arch manifest to GHCR
+      id-token: write # cosign signing of the manifest
+    steps:
+      - name: Publish multi-arch manifest
+        uses: home-assistant/builder/actions/publish-multi-arch-manifest@2026.09.0
+        with:
+          architectures: ${{ needs.prepare.outputs.architectures }}
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+          image-name: ${{ needs.prepare.outputs.image_name }}
+          image-tags: |
+            ${{ needs.prepare.outputs.version }}
+            latest
+          registry-prefix: ${{ needs.prepare.outputs.registry_prefix }}

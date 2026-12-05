@@ -18,6 +18,13 @@ name: CI
 #                 the release PR ran the gates on its merge ref, and the v*
 #                 tag run is the only CI on the landed commit. Tag runs are a
 #                 release-quality signal only; they gate nothing on main.
+#   The v* tag push is also what publishes the image: build-image.yaml (not this
+#   workflow — CI never builds or pushes an image) runs the home-assistant builder
+#   actions and pushes ghcr.io/jptrsn/sonduit:<version> + :latest. Its prepare job
+#   fails a tag push whose tag does not equal app/config.yaml `version`, which is
+#   what keeps the image tag, the manifest version and the io.hass.version label
+#   one value (intent D2); the gates job below pins that shape, since the
+#   workflow itself is never executed here.
 #
 # Factory gate: the delivery watchdog merges a factory PR only when the
 # commit statuses software-factory/review and software-factory/tests are
@@ -88,6 +95,16 @@ jobs:
         # factory PR, so its result is part of software-factory/tests.
         working-directory: .
         run: python3 scripts/test_factory_gate.py
+      - name: Build image workflow shape
+        # Same discipline: stdlib-only, and it tests a workflow CI never runs.
+        # build-image.yaml is the only thing that publishes
+        # ghcr.io/jptrsn/sonduit, and its fork guard, pinned action refs, root
+        # build context, tag list and GHCR permissions have no other automated
+        # reader — a silent regression there is a broken or un-pullable image
+        # discovered at install time. Part of software-factory/tests, like the
+        # step above.
+        working-directory: .
+        run: python3 scripts/test_build_workflow.py
       - name: Detect backend
         id: detect
         # job-level if cannot use hash-files, so the greenfield guard lives
