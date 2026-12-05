@@ -95,7 +95,7 @@ onboarded.
    Settings → Apps → Sonduit → Configuration. Every option, its default and
    why it matters is in the [option table](#as-a-home-assistant-app-the-real-target)
    below; the full first-install runbook with recommended values and a smoke
-   checklist is `docs/install-ha.md` (lands with unit U06 of this intent).
+   checklist is [`docs/install-ha.md`](docs/install-ha.md).
 
 **Availability note:** the store path also needs the image to be built and
 published at `ghcr.io/jptrsn/sonduit` with the ghcr package public — that is
