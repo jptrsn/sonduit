@@ -26,6 +26,7 @@ const CONNECTED: MaStatus = {
   token_source: 'option',
   base_url: 'http://homeassistant:2291',
   stream_base_url: 'http://homeassistant:2293',
+  needs_reauth: false,
 }
 
 const NOT_CONNECTED: MaStatus = {
@@ -33,6 +34,7 @@ const NOT_CONNECTED: MaStatus = {
   token_source: 'none',
   base_url: 'http://homeassistant:2291',
   stream_base_url: null,
+  needs_reauth: false,
 }
 
 function statusStub(body: MaStatus | StubResponse) {

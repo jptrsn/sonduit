@@ -14,12 +14,14 @@ full-track stream URLs are queue-session URLs minted at playback start
 
 import uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Literal
 
 import httpx
 
 from . import normalize
 from .config import MAConfig
+from .credentials import MaAuthState
 from .models import (
     BrowseItem,
     PlayerInfo,
@@ -56,8 +58,17 @@ class MAAuthenticationError(MAAPIError):
 class MusicAssistantClient:
     """Minimal async client for the MA commands sonduit needs (unit 03)."""
 
-    def __init__(self, config: MAConfig, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        config: MAConfig,
+        transport: httpx.AsyncBaseTransport | None = None,
+        auth_state: MaAuthState | None = None,
+    ) -> None:
         self._config = config
+        # Kept for with_access_token(): a sibling client has to ride the SAME
+        # transport, or a test-injected MockTransport would not see it (and a
+        # production client would silently grow a second connection pool).
+        self._transport = transport
         headers: dict[str, str] = {}
         if config.has_token:
             headers["Authorization"] = f"Bearer {config.access_token}"
@@ -67,6 +78,63 @@ class MusicAssistantClient:
             timeout=config.timeout,
             transport=transport,
         )
+        # U05's needs-reauth observability (None = this client is not wired to
+        # the status surface, e.g. the standalone client-level tests): every
+        # command then behaves exactly as it did before U05.
+        self._auth_state = auth_state
+
+    def note_auth_state(self, state: MaAuthState | None) -> None:
+        """Attach (or detach) the process-wide needs-reauth flag (U05).
+
+        A method rather than a constructor argument because ``create_app`` may
+        build the client at import/module scope in tests — the injected
+        ``ma_client=`` override and a per-app ``MaAuthState`` have to be able to
+        meet after construction. Attaching is not evidence of anything, so it
+        never clears the flag (see ``MaAuthState.attach``).
+        """
+        self._auth_state = state
+
+    @property
+    def auth_state(self) -> MaAuthState | None:
+        """The attached needs-reauth flag, if any (tests and the factory seam)."""
+        return self._auth_state
+
+    def with_access_token(self, access_token: str) -> "MusicAssistantClient":
+        """A SIBLING client on the same base URL and transport, as ``access_token``.
+
+        U05's callback needs to speak to MA with MA's short-lived *session* token
+        while the app's own client stays on the stored/option credential, and it
+        must not grow a second connection pool or dodge a test-injected
+        ``MockTransport`` — so the sibling reuses this client's transport rather
+        than re-resolving anything. The sibling carries no ``MaAuthState``: a
+        session-token exchange says nothing about whether the live credential
+        works, so it must not move the needs-reauth flag.
+        """
+        return MusicAssistantClient(
+            MAConfig(
+                base_url=self._config.base_url,
+                access_token=access_token,
+                stream_base_url=self._config.stream_base_url,
+                timeout=self._config.timeout,
+            ),
+            transport=self._transport,
+        )
+
+    def set_access_token(self, access_token: str) -> None:
+        """Point this client at ``access_token`` (U05's resolution seam).
+
+        Called by :func:`app.ma.credentials.apply_ma_token` at startup and after a
+        completed sign-in or disconnect, so the live client always carries what
+        the resolution order says. Empty/blank removes the ``Authorization``
+        header entirely — invariant 18's "header omitted when the token is
+        empty", which is what keeps the tokenless request bytes unchanged.
+        """
+        token = access_token.strip()
+        self._config = replace(self._config, access_token=token)
+        if token:
+            self._http.headers["Authorization"] = f"Bearer {token}"
+        else:
+            self._http.headers.pop("Authorization", None)
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -87,9 +155,17 @@ class MusicAssistantClient:
         except httpx.TransportError as exc:
             raise MAConnectionError(f"could not reach MA: {exc}") from exc
         if response.status_code in (401, 403):
+            # U05's needs-reauth observability: 401/403 is the only signal MA
+            # gives that the credential itself is dead, and the flag is raised
+            # here — the single point every command passes through — rather than
+            # at each call site.
+            if self._auth_state is not None:
+                self._auth_state.note_auth_error()
             raise MAAuthenticationError(response.status_code, response.text, command)
         if response.status_code >= 400:
             raise MAAPIError(response.status_code, response.text, command)
+        if self._auth_state is not None:
+            self._auth_state.note_success()
         return response.json()
 
     async def list_providers(self, provider_type: str | None = None) -> list[ProviderInfo]:
@@ -259,6 +335,34 @@ class MusicAssistantClient:
         ``queue_play_media``), which the method discards.
         """
         await self._command(f"players/cmd/{action}", {"player_id": player_id})
+
+    # -- auth surface (app-distribution unit 05, intent F6 / D5) ----------------
+    # ONE command, and the intent's only credential-creation write. Invariant 2
+    # / invariant 30's D5 qualification: this is not the playlist-mirror write
+    # surface — it is reachable only from the sign-in callback
+    # (``app/ma_auth.py``), and there is no ``auth/token/revoke`` (no token id is
+    # persisted, so revocation stays a manual MA Settings → Profile step).
+
+    async def create_token(self, name: str) -> str:
+        """Mint a long-lived access token (``auth/token/create`` command).
+
+        Shape source: ``music-assistant/client`` v1.8.1
+        ``music_assistant_client/auth.py:26-40``::
+
+            async def create_token(self, name: str, user_id: str | None = None) -> str:
+                result: str = await self.client.send_command(
+                    "auth/token/create", name=name, user_id=user_id
+                )
+                return result
+
+        Read at that tag on 2026-12-05: ``name`` is required and ``user_id`` is
+        **admin-only**, so it is deliberately absent from this signature — a
+        non-admin minting tokens for other users would be a privilege escalation,
+        and sonduit only ever needs its own. MA returns the token STRING as raw
+        JSON (the client returns it verbatim; do not log it, intent D4).
+        """
+        result = await self._command("auth/token/create", {"name": name})
+        return result if isinstance(result, str) else ""
 
     # -- playlist mirror surface (unit 04, intent facts 9/10/11/12) ----------
     # One command per method: the client never polls or waits (the

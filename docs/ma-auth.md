@@ -21,17 +21,21 @@ GET /api/ma/status HTTP/1.1
   "token_present": false,
   "token_source": "none",
   "base_url": "http://homeassistant:2291",
-  "stream_base_url": "http://homeassistant:2293"
+  "stream_base_url": "http://homeassistant:2293",
+  "needs_reauth": false
 }
 ```
 
-`token_present` is whether a non-blank `MA_ACCESS_TOKEN` reached the process
-after the app-options bridge; `token_source` names where it came from
-(`"option"`, `"none"`, and — after the sign-in flow lands — `"signin"`);
+`token_present` is whether a non-blank token reached the process; `token_source`
+names where it came from — `"option"` (the `MA_ACCESS_TOKEN` option, after the
+app-options bridge), `"signin"` (the credential stored in the app database by
+the **Connect to Music Assistant** flow below), or `"none"`;
 `base_url`/`stream_base_url` are the effective `MAConfig` values, with
-`stream_base_url` `null` when it cannot be derived. The token **value** is
-never in this response, and the route makes **no** MA call, so it still answers
-when MA is down — which is exactly the state you are diagnosing. With a token
+`stream_base_url` `null` when it cannot be derived. `needs_reauth` is true only
+when MA refused a **stored sign-in** credential, i.e. only when the Connect
+button can actually fix what you are seeing. The token **value** is never in
+this response, and the route makes **no** MA call, so it still answers when MA
+is down — which is exactly the state you are diagnosing. With the option
 configured:
 
 ```json
@@ -39,7 +43,21 @@ configured:
   "token_present": true,
   "token_source": "option",
   "base_url": "http://homeassistant:2291",
-  "stream_base_url": "http://homeassistant:2293"
+  "stream_base_url": "http://homeassistant:2293",
+  "needs_reauth": false
+}
+```
+
+And with a stored sign-in credential that MA has stopped accepting — the arm
+the Status page turns into a **Connect to Music Assistant** button:
+
+```json
+{
+  "token_present": true,
+  "token_source": "signin",
+  "base_url": "http://homeassistant:2291",
+  "stream_base_url": "http://homeassistant:2293",
+  "needs_reauth": true
 }
 ```
 
@@ -160,10 +178,46 @@ they surface on sonduit's surfaces as the generic `ma_error`
 
 ## Two ways to give sonduit a token
 
-sonduit resolves its MA credential in this order: the `MA_ACCESS_TOKEN` option
-→ (once the sign-in flow lands) the stored sign-in credential → none.
+sonduit resolves its MA credential in this order — one helper, used wherever the
+MA client is built:
 
-### 1. The option — available today
+1. a non-blank `MA_ACCESS_TOKEN` (after the app-options bridge);
+2. else the token stored in the app database's `ma_credentials` table by the
+   in-app sign-in;
+3. else none, which is the unauthenticated behaviour sonduit has always had.
+
+### 1. In-app sign-in — the primary path
+
+Open the **Status** page. When no token is configured (`token_source: "none"`)
+— or when MA has stopped accepting the stored credential (`needs_reauth: true`)
+— the warning is a **Connect to Music Assistant** button. It performs exactly
+F6's flow:
+
+1. The browser is redirected to `{MA_BASE_URL}/login?return_url=…&device_name=sonduit`.
+2. You sign in at Music Assistant itself — sonduit never sees your password.
+3. MA redirects the browser back to `GET /api/ma/auth/callback` with a session
+   token, and sonduit exchanges it for a long-lived token of its own with the
+   `auth/token/create` command (name fixed to `sonduit`).
+4. That token is stored as the single row of the app database's `ma_credentials`
+   table, the browser lands back on the panel, and the Status page reads
+   `token_source: "signin"`.
+
+The stored state, and how to undo it:
+
+- **When was it created?** `GET /api/ma/auth/credential` answers
+  `{"connected": true, "created_at": "2026-12-05T09:00:00.000000Z"}` — existence
+  and date only. The token value is never returned by any GET, never logged, and
+  never appears in a URL.
+- **Disconnect** (the button beside the Connected state) calls
+  `POST /api/ma/auth/disconnect`, which deletes the row. Sonduit holds no token
+  id, so it cannot revoke on MA's behalf: **MA-side revocation is a manual
+  Music Assistant → Settings → Profile step**, where the `sonduit` token is
+  listed beside your own long-lived tokens.
+- A sign-in that fails (MA down, or MA refused the exchange) redirects back with
+  `?ma_auth=error` and leaves any previously stored credential untouched — a
+  broken MA never logs you out.
+
+### 2. The option — the override
 
 Home Assistant **Settings → System → Music Assistant** (the app, not the
 integration) → **Configuration** → `MA_ACCESS_TOKEN`, paste the token, restart
@@ -190,23 +244,18 @@ Notes worth knowing:
   `MA_STREAM_BASE_URL` (default: `MA_BASE_URL` with its port + 2) are options
   too — see the Status page for what this install resolved.
 
-### 2. In-app sign-in — after U05
-
-Once the sign-in flow (app-distribution unit 05) is available, the Status
-page's warning is replaced by a **Connect to Music Assistant** button: it
-performs exactly F6's flow — your browser signs in at MA, sonduit exchanges the
-returned session token for its own long-lived token via `auth/token/create`,
-and stores it in the app database. No copying tokens out of MA's profile page.
-
-**The option always wins.** A configured `MA_ACCESS_TOKEN` overrides the stored
-credential, so an operator who prefers to manage the token explicitly can keep
-doing so and the sign-in flow stays unused.
+**The option always wins.** A non-blank `MA_ACCESS_TOKEN` overrides the stored
+credential outright, and `POST /api/ma/auth/disconnect` clears only the stored
+row — so an operator who prefers to manage the token explicitly can keep doing
+so, and the sign-in flow stays unused. That precedence is pinned by
+`backend/tests/test_ma_credentials.py`.
 
 ## Troubleshooting from the Status page
 
 | Status page says | Meaning | What to do |
 |---|---|---|
-| `Music Assistant is not connected — set MA_ACCESS_TOKEN …` | No token reached the process: the option is empty/blank, or it was set without restarting the app | Set the option (above) and restart the app; re-open Status |
+| `Music Assistant is not connected — set MA_ACCESS_TOKEN …` + a **Connect to Music Assistant** button | No token reached the process (`token_source: "none"`): the option is empty/blank and nobody has signed in | Press **Connect** and sign in at Music Assistant; or set the option (above) and restart the app |
+| The warning turns into **"…refused the stored sign-in credential — sign in again"** / `needs_reauth: true` on the route | MA refuses the **stored** token — revoked or expired in MA's profile page. Only the sign-in arm can produce this | Press **Connect** to sign in again; or revoke/clear it with Disconnect and set the option instead |
 | `Token: present (option)` but commands still fail with `ma_error` | The token exists but MA refuses it — revoked, wrong MA server, or copied incompletely | Create a fresh long-lived token in MA → Settings → Profile; check `base_url` on this page points at the MA you mean; MA's own logs have the reason |
 | `ma_unavailable` / `Could not load the Music Assistant status` | Not an auth problem — MA is unreachable at `base_url` (the status route itself answers regardless, so this line means the *app* is unreachable) | Is the app running? Is MA running? `MA_BASE_URL` correct? See [`docs/ha-bridge.md`](ha-bridge.md)'s `ma_unreachable` row |
 | `Stream base URL: —` | No port in `MA_BASE_URL`, so the port+2 default cannot be derived | Set `MA_STREAM_BASE_URL` explicitly if you use queue-session audio |
@@ -225,6 +274,12 @@ under this repo's tests-only device policy:
 - A live MA round trip: that a token created in MA's profile page actually
   authenticates, and that a revoked one produces the auth failure this page
   claims (the client/MA behaviour is cited from source, not exercised).
+- The sign-in round trip itself: that the browser really lands on MA's login
+  page, that the token minted by `auth/token/create` is visible in MA
+  **Settings → Profile**, and that its identity is the user who signed in
+  (U06's install smoke plus the distribution-duties issue). MA's session-token
+  TTL and the long-lived token's own expiry are likewise unexercised — the
+  `needs_reauth` banner is the designed re-entry, not a verified timer.
 - The docs link resolving from inside the HA panel (it points at the GitHub
   blob for this file, since the runtime image ships only `backend/` plus the
   built SPA — `docs/` is not in the image).

@@ -83,12 +83,12 @@ async def _schema_object(database: Database, name: str) -> list[dict]:
     return await database.query("SELECT type, name, sql FROM sqlite_master WHERE name = ?", (name,))
 
 
-def test_migrations_ship_the_v4_through_v8_tuples():
-    """D1 arrives as MIGRATIONS version 8 and SCHEMA_VERSION is 8 — the
-    version list is exactly the five tuples (each bump extends these pins
-    and the test_db_migrate.py / test_sync_* ones, per that duty)."""
-    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7, 8]
-    assert SCHEMA_VERSION == 8
+def test_migrations_ship_the_v4_through_v9_tuples():
+    """D1 arrives as MIGRATIONS version 8 and SCHEMA_VERSION tracks the list —
+    exactly the six tuples (each bump extends these pins and the
+    test_db_migrate.py / test_sync_* ones, per that duty)."""
+    assert [version for version, _ in MIGRATIONS] == [4, 5, 6, 7, 8, 9]
+    assert SCHEMA_VERSION == 9
 
 
 async def test_playback_history_lands_on_a_fresh_database(db):
@@ -105,7 +105,7 @@ async def test_playback_history_lands_on_a_fresh_database(db):
         ("source", "TEXT", 1, 0),
         ("occurred_at", "DATETIME", 1, 0),
     ]
-    assert await _versions(db) == [4, 5, 6, 7, 8]
+    assert await _versions(db) == [4, 5, 6, 7, 8, 9]
 
     fks = await db.query("PRAGMA foreign_key_list(playback_history)")
     assert len(fks) == 1
@@ -151,7 +151,7 @@ async def test_second_migrate_is_a_noop_with_history_rows(tmp_path):
 
         assert await database.query("SELECT * FROM playback_history") == first_rows
         assert await _schema_object(database, "playback_history") == first_schema
-        assert await _versions(database) == first_versions == [4, 5, 6, 7, 8]
+        assert await _versions(database) == first_versions == [4, 5, 6, 7, 8, 9]
         eights = await database.scalar("SELECT COUNT(*) FROM schema_version WHERE version = 8")
         assert eights == 1, "a second migrate() must leave exactly one version-8 row"
     finally:
@@ -176,7 +176,7 @@ async def test_base_statements_alone_never_create_playback_history(tmp_path):
 
         await database.migrate()
 
-        assert await _versions(database) == [4, 5, 6, 7, 8]
+        assert await _versions(database) == [4, 5, 6, 7, 8, 9]
         assert await _schema_object(database, "playback_history") != []
     finally:
         await database.close()
@@ -208,7 +208,7 @@ async def test_a_pre_v8_database_upgrades_gaining_the_table(tmp_path):
 
         await database.migrate()
 
-        assert await _versions(database) == [4, 5, 6, 7, 8]
+        assert await _versions(database) == [4, 5, 6, 7, 8, 9]
         await history.record(database, None, 1, "skip", "subsonic")
         rows = await database.query("SELECT user_id, kind, source FROM playback_history")
         assert rows == [{"user_id": None, "kind": "skip", "source": "subsonic"}]
