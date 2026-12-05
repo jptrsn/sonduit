@@ -332,6 +332,22 @@ INVARIANTS touched (numbers re-read against the index table in
       a null projection, so the em dash for an unconfigured `stream_base_url`
       follows that precedent rather than asserting this route is 36's surface.
 
+UNKNOWN — behaviour I could not explain
+  - `check_contract_consistency.py` prints 3 findings on this head and printed 4 on
+    `develop`. I could not explain the drop from the spec side, so I measured it:
+    the corpus is unchanged, and the only variable that moves the number is whether
+    `tests/test_ma_status_docs_auth.py` mentions `get_authenticated_user` (renaming
+    it returns the count to 4). `NON_CONTRACT` (`scripts/check_contract_consistency.py:54`)
+    excludes `^docs/`, which is why the docs page cannot be the corroborator even
+    though it names the field. Why a single-mention `get_authenticated_user` counts
+    as a finding at all — it is MA's own auth-middleware function name, cited as
+    intent F4's primary evidence, and appears nowhere under `backend/app/` — is
+    the script's stem-similarity heuristic (`stems()` at `:68`) treating it as a
+    shape field beside a corroborated sibling. Advisory-only, so nothing gates on it; left
+    alone rather than silenced, since changing the heuristic is outside this unit.
+  - none otherwise: nothing in this unit's behaviour stayed unexplained after the
+    observations above.
+
 ## Review round 1
 
 Reviewer: `openhandsbot`, review `6201129716`, CHANGES REQUESTED at head
