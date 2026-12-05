@@ -368,7 +368,9 @@ kept or changed on the reviewer's assertion alone.
   `uv run pytest tests/test_app_packaging.py -q` → `14 passed`.
   `git diff --name-status 2ba42c2..HEAD` = `docs/install-ha.md` + this report
   only, so the frontend quartet stays N/A — but the re-run, not that assertion,
-  is what establishes the counts are unchanged.
+  is what establishes the counts are unchanged. Re-run once more on the final
+  round-1 head: `1867 passed, 5 warnings in 205.40s (0:03:25)` /
+  `All checks passed!` / `144 files already formatted`.
 - **OBSERVED additions:** the four-arm `/api/sync/ping` table in FINDING 1 (real
   `create_app`, real `MockMA`, four env permutations) and the two GitHub-API
   probes in FINDING 2 (`default_branch`, `repository.yaml?ref=main` → 404) are
