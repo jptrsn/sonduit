@@ -137,9 +137,18 @@ def parse_steps(block):
 
 def with_map(step):
     """{key: value} for a step's `with:` mapping; a block scalar becomes a list."""
+    return _map_for(step, "with")
+
+
+def env_map(step):
+    """{key: value} for a step's `env:` mapping (the safe route for ${{ }} values)."""
+    return _map_for(step, "env")
+
+
+def _map_for(step, key):
     lines = step["body"].splitlines()
     try:
-        start = next(i for i, l in enumerate(lines) if l.strip() == "with:")
+        start = next(i for i, l in enumerate(lines) if l.strip() == f"{key}:")
     except StopIteration:
         return {}
     key_indent = indent_of(lines[start]) + 2
@@ -149,7 +158,7 @@ def with_map(step):
         line = lines[i]
         if not line.strip() or indent_of(line) < key_indent:
             break
-        key, _, rest = line.strip().partition(":")
+        k, _, rest = line.strip().partition(":")
         rest = rest.strip()
         if rest.startswith("|"):
             block = []
@@ -158,11 +167,31 @@ def with_map(step):
                 if lines[i].strip():
                     block.append(lines[i].strip())
                 i += 1
-            out[key] = block
+            out[k] = block
         else:
-            out[key] = rest.split(" #")[0].strip()
+            out[k] = rest.split(" #")[0].strip()
             i += 1
     return out
+
+
+def run_body(step):
+    """The shell text of a step's `run:` block scalar ('' when it uses `with:`).
+
+    Needed because a step body also carries `with:`/`env:` lines full of `${{ }}`,
+    which are not shell text — an injection assertion must look at the script only.
+    """
+    lines = step["body"].splitlines()
+    try:
+        start = next(i for i, ln in enumerate(lines) if ln.strip().startswith("run:"))
+    except StopIteration:
+        return ""
+    key_indent = indent_of(lines[start])
+    out = []
+    for line in lines[start + 1:]:
+        if line.strip() and indent_of(line) <= key_indent:
+            break
+        out.append(line)
+    return "\n".join(out)
 
 
 def step_using(steps, pattern):
@@ -258,6 +287,30 @@ check("prepare: derives image_name with ${image##*/}", "${image##*/}" in prep,
       "apps-example's derivation")
 check("prepare: derives registry_prefix with ${image%/*}", "${image%/*}" in prep,
       "apps-example's derivation")
+# Hardening: helpers/info's values are config-file strings (app/config.yaml
+# name/description/image/url). Interpolated straight into a `run:` body, shell
+# metacharacters in them execute in prepare (zizmor template-injection). They
+# must arrive through `env:` (as the guard already does), so the script text
+# stays free of `${{ ... }}` and `$(...)` stays data.
+normalize_steps = step_named(prep_steps, r"Normalize app information")
+normalize = normalize_steps[0] if normalize_steps else {"body": ""}
+normalize_body = run_body(normalize)
+_run_bodies = "\n".join(run_body(s) for s in prep_steps)
+check("prepare: no ${{ }} interpolated into any run: shell text",
+      "${{" not in _run_bodies,
+      "inline ${{ }} in a run: body is shell injection over app/config.yaml; "
+      "route the values through env:")
+# Pin the safe route itself, not just the absence of the unsafe one: each of the
+# five config-file values must be bound in env: to its helpers/info output and
+# read back as a variable, so a helper that "fixes" the injection by deleting
+# the env block (leaving the body reading unset vars) also goes red.
+normalize_env = env_map(normalize)
+for _key in ("image", "version", "name", "description", "url"):
+    _var = f"INFO_{_key.upper()}"
+    check(f"prepare: normalize binds {_key} in env: to steps.info.outputs.{_key}",
+          _var in normalize_env and f"steps.info.outputs.{_key}" in normalize_env[_var]
+          and re.search(rf"\b{_var}\b", normalize_body) is not None,
+          f"env {list(normalize_env) or '(no env: block)'}")
 
 print("\n-- version guard (D2: the tag must equal app/config.yaml version) --")
 guard_steps = step_named(prep_steps, r"version guard|tag must match")
@@ -292,6 +345,21 @@ check("prepare: guard exits non-zero on a mismatch",
 check("prepare: guard keeps workflow_dispatch on the config version",
       "workflow_dispatch" in guard and "GITHUB_EVENT_NAME" in guard,
       "dispatch publishes the config version; no tag needed")
+# Pin the dispatch arm as an early return, not just the presence of the two
+# literals: a guard whose dispatch comparison target is renamed still contains
+# both substrings but would fall through to the tag check and fail every manual
+# run. Require the comparison line and its exit 0, line-scoped before the tag
+# comparison (so the mismatch arm's exit 1 cannot satisfy it).
+dispatch_ok = False
+_gl = guard.splitlines()
+for i, line in enumerate(_gl):
+    if "GITHUB_EVENT_NAME" in line and re.search(r'=\s*"workflow_dispatch"', line):
+        if any(re.search(r"\bexit 0\b", nxt) for nxt in _gl[i + 1:i + 4]):
+            dispatch_ok = True
+        break
+check("prepare: guard returns 0 on the dispatch comparison, before the tag check",
+      dispatch_ok,
+      "workflow_dispatch must early-return (exit 0) keyed on GITHUB_EVENT_NAME")
 guard_at = prep_steps.index(guard_steps[0]) if guard_steps else 99
 consume_at = min([next((i for i, s in enumerate(prep_steps)
                         if re.search(p, s["name"], re.I)), 99)
@@ -441,6 +509,13 @@ else:
         check(name, False, "the publish-multi-arch-manifest step is missing")
 
 print("\n-- GHCR permissions (least privilege) --")
+# The workflow-level default decides what prepare/prepare-matrix get without a
+# job-level block; the header comment calls it "Least privilege overall", so pin
+# it (write-all there is the ability for those jobs to publish to GHCR).
+_tl = [ln.split("#")[0].strip() for ln in top_block(TEXT, "permissions").splitlines() if ln.strip()]
+check("workflow-level permissions are contents: read only",
+      _tl == ["contents: read"],
+      f"got {_tl} — the default grants prepare/prepare-matrix whatever this says")
 for job in ("build", "manifest"):
     perms = job_permissions(JOBS_MAP.get(job, ""))
     for perm in GHCR_PERMS:

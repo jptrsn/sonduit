@@ -37,8 +37,8 @@ GO/NO-GO CHECK
   What you observed: the shape test was written FIRST and ran red with
   `.github/workflows/build-image.yaml does not exist — the workflow that
   publishes ghcr.io/jptrsn/sonduit is missing entirely`; after authoring the
-  workflow it reports `ALL PASS` (exit 0) over 80 named assertions. A
-  65-case mutation harness (in /tmp, not committed) flipped **every** frozen
+  workflow it reports `ALL PASS` (exit 0) over 88 named assertions. A
+  44-case mutation harness (in /tmp, not committed) flipped **every** frozen
   element individually and each one turned the matching assertion red with
   exit 1, then the tree was restored byte-identical and green. The version
   guard's shell was executed directly (not eyeballed): matching tag → exit 0;
@@ -46,6 +46,14 @@ GO/NO-GO CHECK
   key; `v1.0.0-rc1` → exit 1; `workflow_dispatch` → exit 0 on the config
   version. Full backend trio green (tails below), 1761 passed — the same count
   as `develop`, because the only test-module change is a docstring.
+
+  Two additions came from the first review round: a workflow-level
+  `permissions:` assertion (a reviewer showed top-level `write-all` stayed
+  green) and a normalize-`env:`-binding set plus a dispatch-arm `exit 0` pin
+  (my own re-run of the harness found the dispatch comparison and the `env:`
+  bindings were existence-only). The normalize step now reads the five
+  helpers/info values through `env:` rather than inline `${{ }}` — shell
+  metacharacters in `app/config.yaml` no longer execute in `prepare`.
 
 OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/HA)
   - Wrote `scripts/test_build_workflow.py` before the workflow existed and ran
@@ -93,7 +101,9 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/
     plus `url=…` when it does not. That is the evidence that the manifest target
     is `ghcr.io/jptrsn/sonduit:1.0.0` + `:latest`, i.e. what F10's human check
     expects.
-  - Negative harness, 65 mutations, one element at a time, each asserted to turn
+  - Negative harness, 44 mutations re-run against this head after the
+    review-round edits (each mutation written, the script run, the file restored),
+    one element at a time, each asserted to turn
     a *named* assertion red and exit 1 (full list in the PR description):
     the guard neutralised on each of the four jobs (4 cases), `v*` tags dropped,
     `workflow_dispatch` dropped, helpers/info pinned to a wrong SHA / floated on
@@ -110,7 +120,11 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/
     `registry_prefix` / the `version` output / `build_matrix` each deleted,
     each GHCR permission dropped on each of the two jobs, a fourth permission
     added on each, `packages: write` granted to `prepare`, `id-token: write`
-    granted to `prepare-matrix`, `GITHUB_TOKEN` swapped for a PAT on each job,
+    granted to `prepare-matrix`, `GITHUB_TOKEN` swapped for a PAT on each job, the workflow-level
+    `permissions:` default widened to `write-all` / given `packages: write` (NEW —
+    the gap review finding #2 exposed), a normalize `${{ }}` re-injected into the
+    run body and an `env:` binding dropped (NEW — closes review finding #3), the
+    dispatch arm's comparison target renamed and its `exit 0` turned to `true`,
     `manifest` no longer needing build, each manifest input dropped, the CI step
     deleted / its run line swapped / run from the wrong directory, the ci.yaml
     header claim removed, the `gates` job renamed, `e2e` dropped from
@@ -146,14 +160,16 @@ OBSERVED — actions you took and results you saw (tests, TestClient, mocked MA/
     all pass unmodified.
   - `python3 scripts/check_contract_consistency.py --unit
     .ai-dlc/app-distribution/unit-03-ghcr-image-pipeline.md` →
-    `PASS: 6 contract-consistency finding(s) across 64 spec documents` — the
-    same six pre-existing WARNs U01/U02 reported (`bridge_disabled`,
-    `get_authenticated_user`, `get_homeassistant_system_user`, `image_name`,
-    `ma_credentials`, `token_present`). The `image_name` WARN names *this* unit's
-    contract; checked against the primary source rather than ticked off: the
-    builder's own `prepare-multi-arch-matrix/action.yml` names its input
-    `image-name` and `apps-example` names its job output `image_name`, so the
-    name is corroborated by two external sources and is not drift.
+    `PASS: 5 contract-consistency finding(s) across 64 spec documents` — five
+    pre-existing WARNs in other documents (`bridge_disabled`,
+    `get_authenticated_user`, `get_homeassistant_system_user`, `ma_credentials`,
+    `token_present`), none naming this unit. (U01/U02's report quoted six,
+    including `image_name`; that WARN no longer fires because the checker
+    excludes `reports/` — `check_contract_consistency.py:50` — so the
+    `image_name` mentions in earlier reports no longer corroborate it. The name
+    is still right on the primary sources: the builder's
+    `prepare-multi-arch-matrix/action.yml` names its input `image-name` and
+    `apps-example` names its job output `image_name`, so it is not drift.)
   - `python3 scripts/test_factory_gate.py` → `ALL PASS` (the neighbouring step I
     must not disturb).
   - **Red-before-artifact proven outside my own checkout** (the U02 precedent, so
@@ -215,19 +231,25 @@ DEVIATIONS — anything not done as the unit specified
     shape test, which goes **red if someone restores the spec's spelling** (the
     assertion pins `file` == `app/Dockerfile` AND `dockerfile` absent; both
     mutations were demonstrated). One line in the intent, for the maintainer.
-  - **A `prepare` job does the matrix step too, and `prepare-matrix` is a
-    separate job, as the contract requires — so the action runs twice.** The
-    frozen contract names a `prepare` job that includes "Prepare build matrix"
-    (the apps-example shape) *and* a distinct `prepare-matrix` job. I kept both
-    literally rather than silently dropping one: `prepare` runs it (with its
-    outputs exported, as apps-example does) and `prepare-matrix` runs it again
-    from `needs.prepare.outputs.*`, which is what `build` consumes. Consequence:
-    one redundant composite step per run (seconds, no registry traffic), and
-    `build` reads the matrix from `prepare-matrix` so the dependency the contract
-    asks for (`build` needs prepare-matrix) is real. Deleting the `prepare` job's
-    own matrix step would satisfy the contract's `build`/`prepare-matrix` wording
-    and is the smaller diff if a reviewer prefers it — I did not do it because
-    the contract's `prepare` bullet lists it.
+  - **`prepare` does NOT run the matrix action; it runs exactly once, in
+    `prepare-matrix`.** (Corrected after review: an earlier draft of this entry
+    and the PR body claimed `prepare` ran it too and "the action runs twice".
+    That was wrong — on this head `prepare` has four steps (checkout,
+    helpers/info, version guard, normalize), exports no `build_matrix`, and
+    `grep -c prepare-multi-arch-matrix build-image.yaml` returns `1`. The claim
+    described an intent that was never in the diff.) Reading the frozen contract
+    directly: its `prepare` bullet (`.ai-dlc/…/unit-03-…md:28-33`) lists only
+    `actions/checkout`, `helpers/info` with `path: "./app"`, the six outputs, and
+    the `image_name`/`registry_prefix` derivations — **no** matrix step. The
+    `prepare-multi-arch-matrix` action appears solely under the separate `Job
+    prepare-matrix` bullet (`:34-36`), and `build` reads its matrix from there.
+    (apps-example has no `prepare-matrix` job at all — its `build` reads
+    `needs.prepare.outputs.build_matrix`; this repo's contract deliberately split
+    the action into its own job.) Single-use is therefore contract-correct, and
+    the reviewer's suggested "add the step to `prepare`" would have added a step
+    the contract does not ask for and re-introduced the apps-example topology the
+    contract moved away from. No code change; the false statement is corrected
+    here and in the PR body.
   - **Assertions beyond the frozen list.** The contract enumerates: triggers, the
     guard on every job, the pinned refs, `context` + Dockerfile, the three
     permissions, the guard's existence, and the tag list. I added, each with a
@@ -306,15 +328,16 @@ GATES
     136 files already formatted
     (136 = the count at `develop`; no new pytest module was added)
   `python3 scripts/test_build_workflow.py` (standalone, same pass):
-    ALL PASS — exit 0, 80 named checks
+    ALL PASS — exit 0, 88 named checks
   `python3 scripts/test_factory_gate.py` (the neighbouring gates step):
     ALL PASS
   `python3 scripts/check_contract_consistency.py --unit
   .ai-dlc/app-distribution/unit-03-ghcr-image-pipeline.md`:
-    `PASS: 6 contract-consistency finding(s) across 64 spec documents` — the six
-    pre-existing WARNs in other documents, as U01/U02 reported. Advisory; the one
-    naming this unit (`image_name`) was checked against the primary sources and is
-    not drift (OBSERVED).
+    `PASS: 5 contract-consistency finding(s) across 64 spec documents` — five
+    pre-existing WARNs in other documents (the `image_name` WARN U01/U02 listed no
+    longer fires: the checker excludes `reports/`, so those earlier mentions no
+    longer corroborate it; the name is still right on the builder's own
+    `action.yml` + apps-example). Advisory; none names this unit.
   `git diff -U0 .github/workflows/ci.yaml | grep -c '^-[^-]'` → `0` (additions
   only); `git diff --stat` → `ci.yaml | 17 +`, `test_app_packaging.py | 15 +-`,
   `invariants.md | 36 +`, plus two new files.
@@ -370,9 +393,11 @@ BLOCKERS — anything raised in .agent/blockers.md or escalated
        "exposes `context` and `dockerfile` inputs"; at `2026.09.0` the second is
        named `file`. One sentence, human-owned file — the fix belongs in the
        spec, and invariant 39(a) + this report carry it meanwhile.
-    2. The contract asks for the matrix action in BOTH `prepare` and
-       `prepare-matrix` (see DEVIATIONS). If the maintainer meant only the
-       separate job, deleting `prepare`'s own matrix step is the correction.
+    2. (Corrected) The frozen contract places the matrix action ONLY in
+       `prepare-matrix`; `prepare` has no matrix step, and the workflow uses the
+       action exactly once (see DEVIATIONS). There is no double-run and nothing
+       for the maintainer to delete. The earlier draft of this entry that said
+       otherwise was wrong and is fixed here.
     3. `app/config.yaml` has no `url` key, so the pushed image carries no
        `io.hass.url` label (the conditional mirrors apps-example). Adding `url`
        to the manifest is a one-line, human-side choice that would light up the

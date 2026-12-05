@@ -22,9 +22,10 @@ name: Build image
 #
 # The shape of this file is pinned by scripts/test_build_workflow.py, which CI /
 # gates runs. That script is the only automated check on the fork guard, the
-# pinned action refs, the root context, the tag list and the GHCR permissions —
-# this workflow never runs in CI (tests-only verification policy), and the first
-# real publish is human-verified in the distribution-duties issue #79.
+# pinned action refs, the root context, the tag list, the workflow-level
+# permissions default and the per-job GHCR permissions — this workflow never runs
+# in CI (tests-only verification policy), and the first real publish is
+# human-verified in the distribution-duties issue #79.
 #
 # Runner OS is left to the matrix: prepare-multi-arch-matrix emits ubuntu-24.04
 # for amd64 and ubuntu-24.04-arm for aarch64, matching the pinned-runner
@@ -98,20 +99,34 @@ jobs:
         id: normalize
         # apps-example's derivation: the builder takes the registry prefix and
         # the bare image name separately and names each per-arch image itself.
-        # The unquoted assignment is what strips helpers/info's JSON quotes.
+        #
+        # The helpers/info values reach bash through `env:` (as the version guard
+        # above does), never inline `${{ }}` in the script text: app/config.yaml
+        # name/description/image/url are config-file strings, and interpolating
+        # them into a run: body lets shell metacharacters in them execute here
+        # (zizmor template-injection). env: values are not re-parsed by bash, so
+        # `$(...)`/backticks stay data. The trailing `"`-strip is what drops
+        # helpers/info's JSON quotes (env values keep the literal quotes a plain
+        # `var=$VAR` assignment would not remove).
+        env:
+          INFO_IMAGE: ${{ steps.info.outputs.image }}
+          INFO_VERSION: ${{ steps.info.outputs.version }}
+          INFO_NAME: ${{ steps.info.outputs.name }}
+          INFO_DESCRIPTION: ${{ steps.info.outputs.description }}
+          INFO_URL: ${{ steps.info.outputs.url }}
         run: |
-          image=${{ steps.info.outputs.image }}
+          image=$INFO_IMAGE; image=${image%\"}; image=${image#\"}
           echo "image=${image}" >> "$GITHUB_OUTPUT"
           echo "image_name=${image##*/}" >> "$GITHUB_OUTPUT"
           echo "registry_prefix=${image%/*}" >> "$GITHUB_OUTPUT"
-          version=${{ steps.info.outputs.version }}
+          version=$INFO_VERSION; version=${version%\"}; version=${version#\"}
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-          name=${{ steps.info.outputs.name }}
+          name=$INFO_NAME; name=${name%\"}; name=${name#\"}
           echo "name=${name}" >> "$GITHUB_OUTPUT"
-          description=${{ steps.info.outputs.description }}
+          description=$INFO_DESCRIPTION; description=${description%\"}; description=${description#\"}
           echo "description=${description}" >> "$GITHUB_OUTPUT"
-          url=${{ steps.info.outputs.url }}
-          if [[ -n "$url" && "$url" != "null" ]]; then
+          url=$INFO_URL; url=${url%\"}; url=${url#\"}
+          if [ -n "$url" ] && [ "$url" != "null" ]; then
             echo "url=${url}" >> "$GITHUB_OUTPUT"
           fi
 
