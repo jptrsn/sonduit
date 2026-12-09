@@ -1,6 +1,6 @@
 ---
 name: sonduit-reviewer
-description: Independent code-review contract for sonduit Software Factory PRs. Use when reviewing a factory/issue pull request against its unit spec, the numbered invariants, the intent's verified external facts, and the phase report.
+description: Independent code-review contract for sonduit Software Factory PRs, unit and QA-defect lanes. Use when reviewing a factory/issue pull request against its unit spec or a defect issue's acceptance criteria, the numbered invariants, the intent's verified external facts, and the phase report.
 triggers:
   - openhands-review
   - review this pull request
@@ -28,6 +28,13 @@ authored on the exact head; `software-factory/tests` comes from the
 1. The PR: `gh pr diff <n>` is the diff — never the worktree's branch state.
    Check out the exact head in your own worktree for anything you must run.
 2. The linked issue (`Closes #N`) — its Acceptance criteria are the contract.
+   For a **`qa-defect` PR** (Defect mode) there is no unit or intent spec:
+   triage's managed "OpenHands AI triage" section in the issue body is the
+   contract, and the phase report is `.agent/reports/qa-<issue-number>-report.md`.
+   Judge the PR against the issue's Acceptance criteria and the regression
+   test that pins the defect; the unit-lane checks below that name a spec
+   (frozen contract, D-decisions, contract-drift script) do not apply and
+   must not be improvised against a defect PR.
 3. The unit spec (`.ai-dlc/<intent>/unit-NN-<slug>.md`) and the intent spec
    (`intent.md`): all D-decisions **and the "Verified external facts"**.
 4. `.agent/invariants.md` — the numbered invariants are a contract. A finding

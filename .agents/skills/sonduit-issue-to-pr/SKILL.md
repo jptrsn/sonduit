@@ -1,6 +1,6 @@
 ---
 name: sonduit-issue-to-pr
-description: Build discipline for sonduit Software Factory developer agents implementing a ready-for-dev unit issue. Use when implementing a GitHub issue on a factory/issue branch, running the project gates, or opening the unit PR.
+description: Build discipline for sonduit Software Factory developer agents implementing a ready-for-dev unit issue or qa-defect issue. Use when implementing a GitHub issue on a factory/issue branch, running the project gates, or opening the unit or QA-fix PR.
 triggers:
   - ready-for-dev
   - factory/issue
@@ -8,21 +8,53 @@ triggers:
 
 # Sonduit issue-to-PR (developer)
 
-You implement exactly one elaborated unit issue end to end: branch, code,
-tests, gates, phase report, PR. The issue is a pointer into the AI-DLC spec
-chain — the spec files are authoritative, the issue body is a projection of
-them.
+You implement exactly one issue end to end: branch, code, tests, gates,
+phase report, PR. The issue is either a pointer into the AI-DLC spec chain —
+the spec files are authoritative, the issue body is a projection of them — or
+a **QA defect report** (`qa-defect` label), which has no spec and is built
+under Defect mode below.
 
 Mechanics (branch shape, base branch, labels, statuses, who merges) are
 settled in `docs/openhands-factory.md`; this skill is the build discipline on
 top of them. If the issue body contradicts that file, apply `needs-human` —
 do not pick a side.
 
+## Defect mode (`qa-defect` issues)
+
+A `qa-defect` issue carries **no** `Intent spec:` / `Unit spec:` pointers and
+is not part of the frozen-contract chain. Build it in the same
+`factory/issue-<n>` branch and through the same review → gate → watchdog
+loop, with three substitutions:
+
+1. **Reproduce first.** Before any fix, reproduce the defect from the issue's
+   steps and environment at the cited build (tests-only policy: a failing
+   regression test *is* the reproduction). Record the red run in the report.
+   A defect you cannot reproduce becomes a finding: comment, `needs-human`.
+2. **The acceptance criteria are the issue's**, as stated by triage (the
+   managed "OpenHands AI triage" section), not a unit spec's frozen
+   Completion Criteria. `check_contract_consistency.py` has no unit to check
+   — skip it and say so in DEVIATIONS. Invariants still apply: a fix that
+   conflicts with one is fact-checked against its WHY or escalated.
+3. **The regression test is the deliverable's spine.** Add or update a test
+   that pins the fixed behaviour (red before the fix, green after), cite the
+   issue number in the test's name or docstring, and put the report at
+   `.agent/reports/qa-<issue-number>-report.md` instead of the
+   `unit-NN-<slug>` name. PR title `QA fix: <one-line symptom> (#<n>)`;
+   the body still ends with `Closes #<n>` and the disclosure line.
+
+The unit lane's discipline — build steps, frozen contracts, spec citations,
+phase-report naming — does not apply here and must not be improvised back.
+Everything else (gates, label rules, never-list, escalation) is identical.
+
 ## Read before writing anything (in this order)
 
 1. `AGENTS.md` at the repo root (routes you to the project documents).
-2. The issue body: `Intent spec:` and `Unit spec:` paths, Frozen contract,
-   Scope, Build steps, Acceptance criteria, Gates block, and the
+2. The issue body. **Defect lane (`qa-defect`)**: the report's steps,
+   expected/actual behaviour, cited build and environment, plus triage's
+   managed "OpenHands AI triage" section — its Acceptance Criteria are your
+   contract; there is no spec, no Gates block and no `Depends on:` line.
+   Unit lane: `Intent spec:` and `Unit spec:` paths, Frozen contract, Scope,
+   Build steps, Acceptance criteria, Gates block, and the
    `Depends on: #N` line. If a dependency is named and that issue is not
    CLOSED as *completed*, you are building on an interface that does not
    exist yet: stop, comment, `needs-human`.

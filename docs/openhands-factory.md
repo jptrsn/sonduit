@@ -51,6 +51,10 @@ forever and never merge.
 [human]                python3 scripts/emit_unit_issues.py --intent <slug> --dry-run → read → re-run
                           ↓ issues labelled `sonduit-unit`, unlabelled beyond that
 [github-issue-triage]  sonduit-triage-gate gates them one at a time → `ready-for-dev`
+[github-issue-triage]  `qa-defect` issues (human-filed via the QA defect
+                       template) → defect lane: verify, dedupe, type=Bug,
+                       assessed priority → `ready-for-dev` even while a
+                       unit build is in flight
 [github-issue-to-pr]   sonduit-issue-to-pr builds it → push `factory/issue-<n>` → PR (ready)
                           → adds `openhands-review` to the PR
 [github-pr-reviewer]   sonduit-reviewer verdict on the exact head (+ deletes `openhands-review`)
@@ -66,7 +70,8 @@ forever and never merge.
 | Label | Applied by | Meaning |
 |---|---|---|
 | `sonduit-unit` | `scripts/emit_unit_issues.py` | issue projected from an elaborated unit spec |
-| `ready-for-dev` | `github-issue-triage` only, gated | the single in-flight unit; developer trigger |
+| `qa-defect` | the reporter, via `.github/ISSUE_TEMPLATE/qa-defect.yml` | a QA-reported defect; triage's defect lane gates it |
+| `ready-for-dev` | `github-issue-triage` only, gated | developer trigger; one build in flight per scan |
 | `openhands-review` | developer on its PR; developer re-applies it after a revision | reviewer trigger; the reviewer **deletes** it after publishing |
 | `needs-human` | any agent | escalation; terminal until a human clears it |
 | `priority:low` / `medium` / `high` | `github-issue-triage` | catalog triage's own labels, cosmetic here |
@@ -75,7 +80,18 @@ forever and never merge.
 An agent cannot revoke either, so a human who labels something `ready-for-dev`
 has started a build they cannot stop from the label alone.
 
-### Serialization — what actually enforces it
+### The two intake lanes
+
+1. **QA defects** (label `qa-defect`, human-filed) → triage's defect lane →
+   developer's **Defect mode**: reproduce, minimal fix, regression test →
+   same `factory/issue-<n>` → review → gate → watchdog path, merging to
+   `develop` and riding the next `release/v*`. Defects are **not serialized
+   against the unit lane** — gitflow keeps them independent, and the
+   watchdog's `mergeable` check is what stops two fixes colliding.
+2. **Unit issues** (AI-DLC spec chain via `emit_unit_issues.py`) → the
+   serialization rules below, unchanged.
+
+### Serialization — what actually enforces it (unit lane)
 
 One unit in flight is a process **invariant**, not a preference: a unit builds
 on the merged interface of its predecessor, so parallel units corrupt the
@@ -289,6 +305,10 @@ creates two definitions of green that will drift.
 
 - **Elaborate** the intent — attended, primary-source verified, forks approved.
 - **Emit** issues from the elaborated chain; never hand-author a unit issue.
+- **File QA defects** through the `qa-defect` issue template during QA runs —
+  one defect per issue, observed behaviour with repro steps. Triage verifies,
+  sets the issue type to `Bug`, assesses the applied priority (the template's
+  severity field is advisory), and releases the fix through the factory.
 - **Close** the merged issue as *completed*, then sync the unit spec's
   `status: pending → completed` and the backlog row
   (`.ai-dlc/<intent>/.issue-map.json` holds slug → issue number; it is
