@@ -36,25 +36,37 @@ COPY backend/ ./
 # computes repo root as parents[2] = /app and serves /app/frontend/dist.
 COPY --from=frontend /build/dist /app/frontend/dist
 
-RUN useradd --uid 1000 --create-home sonduit \
-    && mkdir -p /data \
-    && chown sonduit:sonduit /data
-USER sonduit
+# No USER directive: the runtime user is the base image's root (#86, owner
+# fork (a) 2026-12-09). The Supervisor creates the host-side data directory
+# as root (`supervisor/apps/app.py` `setup_data`) and bind-mounts it over
+# /data with no chown anywhere in the mount path (`supervisor/docker/app.py`),
+# and it writes /data/options.json 0600 owned by root
+# (`supervisor/utils/json.py`). A uid-1000 runtime therefore cannot create
+# the SQLite file under the mount (v1.0.0's `sqlite3.OperationalError: unable
+# to open database file`, app state `error` on every Supervised install) and
+# cannot read the configured options at all. Root is also the HA add-on
+# convention: the base images in the HA app tutorials drop no privileges.
+# `mkdir -p /data` stays for the compose and dev-host path; there is nothing
+# left to chown, because a bind mount shadows whatever this directory's
+# ownership is.
+RUN mkdir -p /data
 
 EXPOSE 8099
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/api/health', timeout=3)"]
 
-# Entrypoint (runs as the sonduit user, like everything above it):
+# Entrypoint (as root, like everything above it):
 # app/ha_options.py applies /data/options.json — the file the Supervisor
 # writes the configured options to (HA app docs, "App script") — to
 # the environment, then execs uvicorn in this exact form. A run without
 # /data/options.json (dev host) is a no-op: plain env vars, invariants 15/18.
-# --no-sync is load-bearing: the venv is baked by a root-owned RUN layer and
-# `uv sync` ran before COPY backend/, so at runtime (uid 1000) uv's
-# freshness check sees a stale editable install and attempts a re-sync that
-# dies with EACCES on the root-owned .venv (container restart loop, found in
-# container verification 2026-10-13). The runtime environment is immutable
-# by design; --no-sync says exactly that. See invariant 20.
+# --no-sync is load-bearing: the venv is baked by a `RUN uv sync` layer that
+# ran before COPY backend/, so at runtime uv's freshness check sees a stale
+# editable install and attempts a re-sync that would rewrite what the image
+# built for itself. The runtime environment is immutable by design; --no-sync
+# says exactly that. (Under the v1.0.0 uid-1000 runtime that re-sync died
+# with EACCES on the root-owned .venv — a container restart loop found in
+# container verification 2026-10-13; #86's root runtime removes the failure
+# mode, not the requirement. See invariant 20.)
 CMD ["uv", "run", "--frozen", "--no-sync", "python", "-m", "app.ha_options"]

@@ -12,20 +12,58 @@ app/long_description.md".
 """
 
 import json
+import logging
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
 from app.ha_options import UVICORN_ARGS, apply_options_file, main
 
+OPTIONS_LOGGER = "app.ha_options"
 
-def test_missing_options_file_leaves_environment_untouched(tmp_path):
+
+def test_missing_options_file_leaves_environment_untouched(tmp_path, caplog):
     # Dev host: no /data/options.json exists — plain env vars, as today.
+    # #86's WARNING is scoped to present-but-unreadable: an absent file must
+    # stay silent, or every dev-host start pays for a warning it cannot act on.
     environ = {"MA_BASE_URL": "http://env:2291", "SONDUIT_DATA_DIR": "/data"}
+    caplog.set_level(logging.WARNING, logger=OPTIONS_LOGGER)
     applied = apply_options_file(tmp_path / "options.json", environ)
     assert applied == {}
     assert environ == {"MA_BASE_URL": "http://env:2291", "SONDUIT_DATA_DIR": "/data"}
+    assert [r for r in caplog.records if r.name == OPTIONS_LOGGER] == []
+
+
+def test_present_but_unreadable_options_file_warns_once_and_degrades(tmp_path, caplog):
+    """#86 failure 2 / invariant 20: a file the runtime cannot read is a
+    *different* story from an absent one — the Supervisor writes it 0600
+    root-owned, so every configured option would be ignored with nothing in
+    the log. The app must still start on the environment (a broken options
+    file never blocks app start) and say why it did."""
+    path = tmp_path / "options.json"
+    path.write_text(json.dumps({"MA_BASE_URL": "http://opt:2291"}), encoding="utf-8")
+    if os.name != "posix":
+        pytest.skip("POSIX permission bits do not apply on this platform")
+    # The gate itself: a uid cannot read another user's 0600 file, but root
+    # bypasses the check — under #86's root runtime this test proves the
+    # harness, not the Supervisor's permission failure. Skip rather than
+    # assert a warning that cannot happen here.
+    if Path(path).stat().st_uid == 0 and os.geteuid() == 0:
+        pytest.skip("root ignores the permission bits; nothing is unreadable to read")
+    path.chmod(0o000)
+    try:
+        environ = {"MA_BASE_URL": "http://env:2291"}
+        caplog.set_level(logging.WARNING, logger=OPTIONS_LOGGER)
+        applied = apply_options_file(path, environ)
+    finally:
+        path.chmod(0o600)
+    assert applied == {}
+    assert environ == {"MA_BASE_URL": "http://env:2291"}
+    warnings = [r for r in caplog.records if r.name == OPTIONS_LOGGER]
+    assert len(warnings) == 1
+    assert str(path) in warnings[0].getMessage()
 
 
 def test_non_blank_options_override_existing_environment(tmp_path):
