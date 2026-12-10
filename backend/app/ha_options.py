@@ -71,9 +71,11 @@ def apply_options_file(path: str | Path, environ: dict[str, str] | None = None) 
         # below are ignored and the environment defaults stay in effect —
         # never block app start — but say so, so an operator can tell an
         # ignored options file from a consumed one from the log alone.
-        # Order matters: UnicodeDecodeError is an OSError subclass, and an
-        # undecodable file is a different operator story from an unreadable
-        # one (the sibling malformed-JSON shape above, not a permissions one).
+        # Clause order matters only against the FileNotFoundError arm above:
+        # that one is an OSError subclass and must be caught first.
+        # UnicodeDecodeError is a ValueError subclass — disjoint from OSError
+        # — so the split exists for the operator story (an undecodable file
+        # is not a permissions failure), not for dispatch order.
         logger.warning(
             "app options file %s could not be read (%s); using the environment as-is", path, exc
         )

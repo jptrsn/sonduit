@@ -66,6 +66,26 @@ def test_present_but_unreadable_options_file_warns_once_and_degrades(tmp_path, c
     assert str(path) in warnings[0].getMessage()
 
 
+def test_non_utf8_options_file_warns_once_and_degrades(tmp_path, caplog):
+    """#89 review finding F2: the undecodable arm has its own operator story.
+    The file is present and readable but not valid UTF-8, so the WARNING must
+    say so — not the permissions-shaped "could not be read" — and the app
+    must still start on the environment (a broken options file never blocks
+    app start). Without this pin the branch is unexercised: every other test
+    writes valid UTF-8."""
+    path = tmp_path / "options.json"
+    path.write_bytes(b'{"MA_BASE_URL": "\xff\xfe"}')
+    environ = {"MA_BASE_URL": "http://env:2291"}
+    caplog.set_level(logging.WARNING, logger=OPTIONS_LOGGER)
+    applied = apply_options_file(path, environ)
+    assert applied == {}
+    assert environ == {"MA_BASE_URL": "http://env:2291"}
+    warnings = [r for r in caplog.records if r.name == OPTIONS_LOGGER]
+    assert len(warnings) == 1
+    assert "not valid UTF-8" in warnings[0].getMessage()
+    assert str(path) in warnings[0].getMessage()
+
+
 def test_non_blank_options_override_existing_environment(tmp_path):
     path = tmp_path / "options.json"
     path.write_text(
