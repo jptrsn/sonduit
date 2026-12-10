@@ -87,7 +87,9 @@ has started a build they cannot stop from the label alone.
    same `factory/issue-<n>` → review → gate → watchdog path, merging to
    `develop` and riding the next `release/v*`. Defects are **not serialized
    against the unit lane** — gitflow keeps them independent, and the
-   watchdog's `mergeable` check is what stops two fixes colliding.
+   watchdog's `mergeable` check is what stops two fixes colliding; when it
+   skips a non-mergeable head, the rebase that follows is a human or
+   attended act — no station dispatches on merge conflicts.
 2. **Unit issues** (AI-DLC spec chain via `emit_unit_issues.py`) → the
    serialization rules below, unchanged.
 
@@ -98,9 +100,12 @@ on the merged interface of its predecessor, so parallel units corrupt the
 frozen-contract chain. Four mechanisms hold it, and it matters which one does
 the work:
 
-1. **The triage gate's first rule.** If any open PR's head ref starts with
-   `factory/issue-`, or any open issue already carries `ready-for-dev`, the
-   gate applies nothing that scan. This is the primary mechanism.
+1. **The triage gate's first rule.** The gate applies nothing that scan when
+   any open PR's head ref starts with `factory/issue-` for an issue that is
+   not a `qa-defect` issue (an unlabeled or unreadable link fails closed), or
+   any open issue carries `ready-for-dev` and is not a `qa-defect` issue.
+   This is the primary mechanism. Defect-lane artifacts do not count toward
+   the unit invariant — that is the lane independence promised above.
 2. **`github-issue-to-pr`'s own selection** — it builds an issue only when the
    trigger label is present *and* no open PR has head ref
    `factory/issue-<that number>`, and it dispatches in ascending issue number

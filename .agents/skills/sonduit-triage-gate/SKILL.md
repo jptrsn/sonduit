@@ -47,12 +47,17 @@ Consider only issues with `sonduit-unit`, without `ready-for-dev`, without a
 linked PR, open. Walk them in ascending number order (the chain is created in
 serial order, so the lowest number is the next unit).
 
-1. **Single in-flight invariant (the serialization mechanism).** If any open
-   PR exists whose head branch starts with `factory/issue-`, or any open issue
-   already carries `ready-for-dev`, then apply nothing this poll and stop.
-   The factory runs exactly one unit at a time. This is a process invariant,
-   not a preference — parallel development breaks the frozen-contract chain
-   (a unit builds on the merged interface of the previous one).
+1. **Single in-flight invariant (the serialization mechanism — unit lane).**
+   Apply nothing this poll and stop if either holds: any open PR exists whose
+   head branch starts with `factory/issue-` and whose linked issue does
+   **not** carry `qa-defect` (an unlabeled or unreadable link fails closed
+   and counts as a unit); or any open issue carries `ready-for-dev` and is
+   not a `qa-defect` issue. The factory runs exactly one unit at a time —
+   this is a process invariant, not a preference: parallel development
+   breaks the frozen-contract chain (a unit builds on the merged interface
+   of the previous one). A `qa-defect` issue's `ready-for-dev`, and a PR
+   whose linked issue carries `qa-defect`, are the defect lane's business
+   and do not count here.
 2. **Dependency.** The body's `Depends on: #N` line must reference an issue
    CLOSED with reason *completed* (a `not planned` close does not count). No
    such line means first unit. Unmet → leave unlabeled (a later poll retries);
@@ -107,11 +112,18 @@ number. For each:
    impression, not a binding input. Apply the priority rubric below to the
    verified evidence.
 6. If all gates pass: set the issue type to `Bug` (GraphQL
-   `updateIssueIssueType`), comment one summary line (verified claims, dedupe
-   result, applied priority), and apply `ready-for-dev` through the
-   publisher. If a gate fails: `decision-needed` with the specific question.
+   `updateIssueIssueType` — if the write is refused, e.g. issue types are not
+   enabled on this repo, note that in the comment and continue; metadata must
+   never stall the release). Comment the triage summary: one line with the
+   verified claims, dedupe result and applied priority, **followed by a
+   `## Acceptance criteria` checklist of the fixed behaviour derived from
+   the report** — that checklist is the defect build's contract: the
+   developer reads it when the publisher wrote no managed triage section,
+   and the reviewer judges against it. Then apply `ready-for-dev` through
+   the publisher. If a gate fails: `decision-needed` with the specific
+   question.
 
-## Priority rubric (defect lane — extends the unit rubric)
+## Priority rubric (defect lane)
 
 Medium or high need recorded user pain, customer/support evidence, production
 impact, or a failure reproduced in the actual product. **A defect observed by
@@ -120,7 +132,7 @@ in the actual product, with a version and repro steps, qualifies — assess the
 applied priority from the evidence's weight (data loss, unusable core journey,
 or a broken install → high; degraded but usable behaviour with a workaround →
 medium; cosmetic or edge-of-use-case → low). Code inspection alone, with no
-observed failure, stays low as always.
+observed failure, stays low.
 
 ## Rules
 

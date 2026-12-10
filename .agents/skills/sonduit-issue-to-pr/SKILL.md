@@ -30,11 +30,13 @@ loop, with three substitutions:
    steps and environment at the cited build (tests-only policy: a failing
    regression test *is* the reproduction). Record the red run in the report.
    A defect you cannot reproduce becomes a finding: comment, `needs-human`.
-2. **The acceptance criteria are the issue's**, as stated by triage (the
-   managed "OpenHands AI triage" section), not a unit spec's frozen
-   Completion Criteria. `check_contract_consistency.py` has no unit to check
-   — skip it and say so in DEVIATIONS. Invariants still apply: a fix that
-   conflicts with one is fact-checked against its WHY or escalated.
+2. **The acceptance criteria are the issue's**, as stated by triage — the
+   `## Acceptance criteria` checklist in its triage summary comment, or the
+   managed "OpenHands AI triage" section when the publisher wrote one — not a
+   unit spec's frozen Completion Criteria. `check_contract_consistency.py`
+   has no unit to check — skip it and say so in DEVIATIONS. Invariants still
+   apply: a fix that conflicts with one is fact-checked against its WHY or
+   escalated.
 3. **The regression test is the deliverable's spine.** Add or update a test
    that pins the fixed behaviour (red before the fix, green after), cite the
    issue number in the test's name or docstring, and put the report at
@@ -51,8 +53,11 @@ Everything else (gates, label rules, never-list, escalation) is identical.
 1. `AGENTS.md` at the repo root (routes you to the project documents).
 2. The issue body. **Defect lane (`qa-defect`)**: the report's steps,
    expected/actual behaviour, cited build and environment, plus triage's
-   managed "OpenHands AI triage" section — its Acceptance Criteria are your
-   contract; there is no spec, no Gates block and no `Depends on:` line.
+   stated acceptance criteria — the `## Acceptance criteria` checklist in its
+   summary comment, or the managed "OpenHands AI triage" section when one
+   exists. If neither is present the contract dangles: stop, comment the
+   exact state, `needs-human`. There is no spec, no Gates block and no
+   `Depends on:` line.
    Unit lane: `Intent spec:` and `Unit spec:` paths, Frozen contract, Scope,
    Build steps, Acceptance criteria, Gates block, and the
    `Depends on: #N` line. If a dependency is named and that issue is not
