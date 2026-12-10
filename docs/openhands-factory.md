@@ -320,6 +320,15 @@ creates two definitions of green that will drift.
   gitignored — GitHub owns the truth).
 - **Re-add `openhands-review`** when a review was skipped on red CI, or when a
   revision conversation died before re-applying it.
+- **Re-pin the triage readiness pin** after any merge that changes the blob of
+  `.agents/skills/sonduit-triage-gate/SKILL.md`. The publisher pins that file
+  by blob SHA in `publisher-config.json` on the station host — outside version
+  control, so no CI job can carry it — and a stale pin fails closed silently:
+  `ready-for-dev` is withheld from every issue and both lanes stall. Resolve
+  the blob against the **default branch**, not `develop` by name:
+  `writer_policy_allows()` fetches the file with no `ref`, so they coincide
+  only while `develop` *is* the default branch. Re-verify whenever the default
+  branch changes.
 - **Own** `invariants.md`, `blockers.md`, and spec changes — including approving
   any invariant a PR proposes to append (the reviewer flags it, because it binds
   every future session).
