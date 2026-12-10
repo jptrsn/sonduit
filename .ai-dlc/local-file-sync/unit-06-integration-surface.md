@@ -1,5 +1,5 @@
 ---
-status: pending
+status: completed
 workflow: default
 depends_on: [unit-05-sync-file-redirect]
 discipline: backend

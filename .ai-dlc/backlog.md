@@ -19,7 +19,18 @@ human-led, primary-source verified, forks human-approved before issues are
 emitted. The "Resume playbook" below describes the **retired** AI-DLC
 overnight pipeline — history and provenance, not the live flow.
 
-## Next up (updated 2026-11-10, intent 7 `ha-media-player-bridge` **CONSTRUCTION COMPLETE** — U1–U5 all merged as PRs #30–#34 (`1dc949b`, `baabef7`, `1aab9bb`, `c9e760f`, `794b8c1`); human smoke checklist `docs/ha-bridge.md` pending; ledger `.agent/reports/overnight-ledger-ha-media-player-bridge.md`; intent 6 `subsonic-api` CONSTRUCTION COMPLETE — U1–U5 all merged as PRs #24–#28. Scrobble ingestion: elaborated 2026-11-10, mechanism validated, then **PARKED POST-MVP by human decision** (polling-only, no push — see Parked list). Next intent is the human's sequencing call — candidates: `local-file-sync`, `multi-user-ui-stats`; **BOTH ELABORATED + APPROVED 2026-11-24** (attended session; reports `.agent/reports/local-file-sync-elaboration-report.md` and `.agent/reports/multi-user-ui-stats-elaboration-report.md`; 12 issues emitted `sonduit-unit`, triage holds one `ready-for-dev`; `multi-user-ui-stats` U1 pinned behind `local-file-sync` U6 via `Depends on:`; blocker **B3** recorded — the fact-10 top-level-`url` finding, fixed by intent 8 U1; `scrobble-ingestion` now **DEAD** — Last.fm charging for API access, see Parked)
+## Next up (updated 2026-12-10 — **all 11 intents CONSTRUCTED**; the project is pre-release)
+
+Every elaborated intent in `.ai-dlc/` is merged through the factory: intents 1–9 (table at the end of Prior runs), intent 10 `app-distribution` (U1–U6 as PRs #80–#85, 2026-12-04/05; elaborated in `7d93c7f`), intent 11 `haos-root-runtime` (field report #86 → unit-01, PR #89 merged 2026-12-10 as `8ee8569`; spec chain `8bc8968`). Unit-spec statuses are synced to `completed`; the table mirrors reality. Elaboration provenance: `.agent/reports/*-elaboration-report.md`; factory mechanics and human duties: `docs/openhands-factory.md`.
+
+**What remains is release, not construction** — all human duties, in order:
+
+1. **Amend invariant 20** — owner edit; the verbatim replacement text is in `.ai-dlc/haos-root-runtime/unit-01-root-runtime.md`'s frozen contract. The unit PR deliberately left it (AGENTS.md reserves `invariants.md`; deviation recorded in `.agent/reports/unit-86-haos-root-runtime-report.md`).
+2. **Cut 1.0.1**: `release/v1.0.1` off `develop`; bump `app/config.yaml` `version` and `app/Dockerfile` `ARG BUILD_VERSION` to `1.0.1` there — the bump rides the release branch, not `develop`, because `build-image.yaml`'s guard requires tag == config version (rationale: unit-86 report). Merge to `main`, tag `v1.0.1`; the builder re-publishes ghcr multi-arch on tag push (app-distribution U3). `main` is never an agent write.
+3. **Re-run the MVP trial** (#79) against 1.0.1 on the operator's HAOS install, then close #79.
+4. Optional before the cut: PR #89's two minor review findings — the `ha_options.py` except-clause rationale comment (`UnicodeDecodeError` is a `ValueError` subclass, not an `OSError` one) and the missing test pin for the present-but-unreadable WARNING branch.
+
+After 1.0.1 the next sequencing call is the human's: post-MVP candidates sit in the Parked list below; `scrobble-ingestion` is **DEAD**. Intent 7's human smoke checklist (`docs/ha-bridge.md`) remains NOT VERIFIED.
 
 Intent 6 `subsonic-api` was **elaborated 2026-11-02** (attended session;
 report `.agent/reports/subsonic-api-elaboration-report.md`):
@@ -384,10 +395,12 @@ already exist from intent 1 (schema v2), verified during elaboration.
 | 3 | `playlist-engine` | Static playlist CRUD + smart playlist JSON→SQL rule compiler | **done** (PRs #9–#11 merged, 2026-10-20) |
 | 4 | `ingress-ui` | React/MUI three-pane Ingress UI, virtualized table, rule editor, context menus | **done** (PRs #12–#18 merged, 2026-10-30; manual container item closed) |
 | 5 | `playback-plan-api` | Provider-agnostic playback plan + MA queue delegation (stream-URL resolution), per-user source preference | **done** (PRs #19–#23 merged, 2026-11-01) |
-| 6 | `subsonic-api` | Full Subsonic-compatible API layer | queued |
+| 6 | `subsonic-api` | Full Subsonic-compatible API layer | **done** (U1–U5 merged 2026-11-02/03 as PRs #24–#28) |
 | 7 | `ha-media-player-bridge` | Playlists as HA media sources, `play_playlist` service, playback events | **construction complete** (U1–U5 merged 2026-11-09/10 as PRs #30–#34: `1dc949b`, `baabef7`, `1aab9bb`, `c9e760f`, `794b8c1`; NOT VERIFIED human smoke checklist lives in `docs/ha-bridge.md`) |
-| 8 | `local-file-sync` | Manifest-based offline sync of local-library files to clients | queued |
-| 9 | `multi-user-ui-stats` | Per-user surfacing, affinity score + "Surprise me", listening stats | queued |
+| 8 | `local-file-sync` | Manifest-based offline sync of local-library files to clients | **done** (U1–U6 merged 2026-11-25→2026-12-01 as PRs #53, #61–#65) |
+| 9 | `multi-user-ui-stats` | Per-user surfacing, affinity score + "Surprise me", listening stats | **done** (U1–U6 merged 2026-12-01/02 as PRs #66, #68–#72) |
+| 10 | `app-distribution` | HA store repo layout, ghcr image pipeline, config UI parity, MA connection truth + sign-in credential, first-install runbook | **done** (U1–U6 merged 2026-12-04/05 as PRs #80–#85) |
+| 11 | `haos-root-runtime` | Root runtime for HAOS — field report #86's `/data` bind-mount crash + silent option-drop; options WARNING (D2) | **construction complete** (PR #89 merged 2026-12-10 as `8ee8569`; 1.0.1 release cut + #79 trial re-run stay human; invariant-20 amendment pending owner edit) |
 
 ## Parked (explicitly out of v1 sequence)
 
