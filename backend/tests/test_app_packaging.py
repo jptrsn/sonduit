@@ -28,6 +28,11 @@ Guards requirements that live in the HA app docs, not in the app code:
   environment. The image CMD must therefore run the bridge entrypoint
   (`app.ha_options`), not uvicorn directly, and the entrypoint must exec
   uvicorn in the exact form the image was verified with (unit-01 report).
+- The Supervisor's file model (#86, owner fork (a) 2026-12-09): the data
+  directory is created root-owned on the host and bind-mounted over `/data`,
+  and `options.json` is written 0600 root-owned, so the image must not drop
+  privileges. The runtime-user pin lives in
+  `test_dockerfile_runs_as_root_for_the_supervisor_file_model`.
 """
 
 import ast
@@ -86,8 +91,10 @@ def test_dockerfile_cmd_runs_the_options_bridge_entrypoint():
     match = re.search(r"^CMD\s+(\[.*\])\s*$", text, re.M)
     assert match, "CMD missing from app/Dockerfile"
     cmd = json.loads(match.group(1))
-    # --no-sync is load-bearing (invariant 20): without it the non-root
-    # runtime hits EACCES re-syncing the root-owned baked venv.
+    # --no-sync is load-bearing (invariant 20): the venv is baked before
+    # COPY backend/, so a runtime re-sync would rewrite what the image built
+    # for itself. (#86's root runtime removes the old EACCES/restart-loop
+    # reason it was pinned, not the requirement — see the Dockerfile.)
     assert cmd == [
         "uv",
         "run",
@@ -114,6 +121,37 @@ def test_entrypoint_execs_the_verified_uvicorn_form():
         "0.0.0.0",
         "--port",
         "8099",
+    )
+
+
+def test_dockerfile_runs_as_root_for_the_supervisor_file_model():
+    """#86 (owner fork (a) 2026-12-09): no USER directive and no sonduit
+    system user. The Supervisor creates the host-side data directory as root
+    (`supervisor/apps/app.py` `setup_data`) and bind-mounts it over /data with
+    no chown anywhere in the mount path (`supervisor/docker/app.py`), and it
+    writes /data/options.json 0600 root-owned (`supervisor/utils/json.py`).
+    A uid-1000 runtime could neither create the SQLite file nor read the
+    configured options — v1.0.0's `error` app state on every Supervised
+    install. The root user is also the HA add-on convention (the tutorials'
+    base images drop no privileges). Pinning the absence, not the presence,
+    is the point: re-adding a non-root USER is what broke 1.0.0 and nothing
+    else in the suite could see it (compose mounts a named volume, which
+    inherits the image's own ownership; a bind mount does not)."""
+    text = DOCKERFILE.read_text()
+    directives = [
+        line for line in text.splitlines() if re.match(r"^\s*(USER|useradd|chown)\b", line)
+    ]
+    assert not directives, (
+        "app/Dockerfile drops privileges again ("
+        + "; ".join(directives)
+        + ") — see #86: a non-root runtime cannot write the root-owned, "
+        "bind-mounted /data nor read the 0600 /data/options.json"
+    )
+    # Harness self-check (AGENTS.md negative-result rule): the scan above is
+    # only a claim about absence if it sees a known-present directive.
+    assert re.search(r"^\s*RUN\s+mkdir\s+-p\s+/data\s*$", text, re.M), (
+        "mkdir -p /data missing from app/Dockerfile — the compose and dev-host "
+        "path depends on it, and it is the anchor this test's self-check reads"
     )
 
 

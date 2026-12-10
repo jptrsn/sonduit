@@ -15,6 +15,12 @@ env vars, invariants 15/18) or a value is empty, blank, or not a string
 (the environment default stays in effect), and a malformed file is logged
 and skipped rather than blocking app start (unit-03 criterion 6: an
 unreachable dependency must never block app start).
+
+A file that is *present but unreadable* is logged too (#86 failure 2): the
+Supervisor writes it 0600 root-owned, so the failure shape is a real one,
+and an install whose options are ignored must not look identical to a dev
+host with no options file. Absence stays silent — it is the expected dev-host
+shape and logging it would add noise to every local start.
 """
 
 import json
@@ -53,7 +59,24 @@ def apply_options_file(path: str | Path, environ: dict[str, str] | None = None) 
         environ = os.environ
     try:
         raw = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
+        # The expected dev-host shape (no /data/options.json): silent, so a
+        # local start gains no noise. See the module docstring.
+        return {}
+    except UnicodeDecodeError:
+        logger.warning("app options file %s is not valid UTF-8; using the environment as-is", path)
+        return {}
+    except OSError as exc:
+        # Present but unreadable (#86 failure 2, invariant 20): the options
+        # below are ignored and the environment defaults stay in effect —
+        # never block app start — but say so, so an operator can tell an
+        # ignored options file from a consumed one from the log alone.
+        # Order matters: UnicodeDecodeError is an OSError subclass, and an
+        # undecodable file is a different operator story from an unreadable
+        # one (the sibling malformed-JSON shape above, not a permissions one).
+        logger.warning(
+            "app options file %s could not be read (%s); using the environment as-is", path, exc
+        )
         return {}
     try:
         payload = json.loads(raw)
