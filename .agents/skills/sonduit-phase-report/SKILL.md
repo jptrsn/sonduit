@@ -13,7 +13,9 @@ operative copy for agents that cannot open that file first; the two must not
 drift — if they differ, `.agent/verification-protocol.md` wins.
 
 Location: `.agent/reports/unit-NN-<slug>-report.md` — one file per unit;
-build steps add `## Step <k>` sections; review rounds append below. Every
+defect-lane builds use `.agent/reports/qa-<issue-number>-report.md` instead
+(same template, same mandatory section order; the "unit" is the issue).
+Unit build steps add `## Step <k>` sections; review rounds append below. Every
 field is mandatory; write "none" where it applies. Do not summarise the
 structure away.
 

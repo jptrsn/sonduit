@@ -1,0 +1,81 @@
+name: QA defect
+description: A defect found while running QA on a built or released version. Goes through the Software Factory triage gate like any issue.
+labels: ["qa-defect"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report what you observed, not what you think the fix is. Triage verifies
+        the report, sets the issue type (`Bug`), assesses the applied priority,
+        and releases the fix through the factory like any other issue.
+        Check [open issues](https://github.com/jptrsn/sonduit/issues) and
+        `.agent/blockers.md` first — a deliberately-open blocker is not a new defect.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: One defect per issue. Title it as the observable symptom.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / build under test
+      description: develop SHA, tag, or image reference the defect was observed on.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Where it was reproduced (Home Assistant / addon / host), with the versions of the components involved.
+      placeholder: |
+        - Sonduit: v1.0.0 (or develop@<sha>)
+        - Home Assistant: 2026.x.x / add-on 1.x
+        - Music Assistant: 2.x
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of actions that reproduces the defect, starting from a clean state.
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the exact error, log lines, or UI state. Paste, do not paraphrase.
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Reported severity (advisory)
+      description: >
+        Your QA impression only. Triage assesses the applied priority
+        independently and is not bound by this field.
+      options:
+        - low
+        - medium
+        - high
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Links to logs, screenshots, recordings, or failing runs. Optional but strongly encouraged.
+    validations:
+      required: false

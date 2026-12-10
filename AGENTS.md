@@ -61,7 +61,8 @@ Elaboration (spec + unit specs + human-approved forks) stays attended and
 human-led; the factory executes what elaboration produced.
 
 - **Role skills** (`.agents/skills/`): `sonduit-triage-gate` (labels the
-  queue), `sonduit-issue-to-pr` (developer), `sonduit-phase-report`
+  queue, both lanes — units and `qa-defect`), `sonduit-issue-to-pr`
+  (developer, unit lane + Defect mode), `sonduit-phase-report`
   (evidence), `sonduit-reviewer` (independent review + verdict).
 - **Branch model is gitflow**: `main` is release-only and never an agent
   write; `develop` is the factory's base branch; units land on `develop` by
@@ -76,8 +77,16 @@ human-led; the factory executes what elaboration produced.
 - **Serialization is an invariant, not a preference**: at most one unit is
   in flight (triage enforces the single-`ready-for-dev` rule; units build on
   the merged interfaces of their predecessors). Do not parallelize.
+- **QA defects are a second intake lane** (`qa-defect` label, filed by the
+  operator through `.github/ISSUE_TEMPLATE/qa-defect.yml`): triage verifies
+  the report, sets the issue type to `Bug`, assesses the applied priority
+  (the reported severity is advisory), and releases `ready-for-dev` **without
+  waiting for the unit lane** — gitflow keeps defect fixes independent, they
+  merge to `develop` and ride the next `release/v*`. Triage's defect lane and
+  the developer's Defect mode carry the rules.
 - **Human duties**: emit issues from elaborated specs, approve forks before
-  emitting, close the merged issue as *completed*, sync unit
+  emitting, file QA defects through the `qa-defect` issue template, close the
+  merged issue as *completed*, sync unit
   `status: pending → completed` + the backlog, re-add `openhands-review` only
   when a review was skipped on red CI, and own `invariants.md` / `blockers.md`
   / spec changes.
