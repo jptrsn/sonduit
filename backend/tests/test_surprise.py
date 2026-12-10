@@ -875,11 +875,18 @@ async def test_the_empty_catalog_answers_an_empty_draw(ma_app):
     assert await _dump(client) == before
 
 
-async def test_a_fully_excluded_user_answers_an_empty_draw(ma_app):
+async def test_a_fully_excluded_user_answers_an_empty_draw(ma_app, monkeypatch):
     """The other empty path: every candidate sits inside the exclusion window, so the
     draw is empty even though the catalog is not. Still a 200, still ``seed`` echoed,
-    still zero writes."""
+    still zero writes.
+
+    The fixture clock is frozen here too: the seeded corpus stamps from ``NOW``, and
+    the route reads the exclusion window against the real ``now_utc()``. Without the
+    freeze the test passes only while wall-clock time is within ``SURPRISE_EXCLUDE_DAYS``
+    of ``NOW`` — after that the seeded "recent" plays age out of the window and the
+    draw stops being empty (observed 2026-12-09, ten days after ``NOW``)."""
     client, mock = ma_app
+    monkeypatch.setattr(history, "now_utc", lambda: NOW)
     ids = await _seed_tracks(client.app.state.db, _CURATED)
     await _seed_history(
         client.app.state.db,
